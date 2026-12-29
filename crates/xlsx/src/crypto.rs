@@ -1,7 +1,7 @@
 //! Password-encrypted workbooks. Excel wraps the ordinary OOXML package in a compound file with
 //! two streams, `EncryptionInfo` and `EncryptedPackage`. `craft-offcrypto` reads them (Agile and
 //! Standard encryption; RC4, Extensible, certificate-only and rights-managed files are named as
-//! unsupported); this module keeps GridCraft's error type.
+//! unsupported) and writes Agile encryption as Excel does; this module keeps GridCraft's error type.
 
 /// Why an encrypted workbook couldn't be decrypted.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -30,6 +30,35 @@ impl From<craft_offcrypto::Error> for DecryptError {
 /// The plain OOXML package (a zip) inside an encrypted workbook.
 pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, DecryptError> {
     craft_offcrypto::decrypt(bytes, Some(password)).map_err(DecryptError::from)
+}
+
+/// Wraps a plain OOXML package in an encrypted workbook that `password` opens: Agile encryption
+/// with AES-256 and SHA-512, as Excel's Encrypt with Password writes it.
+pub fn encrypt(package: &[u8], password: &str) -> Result<Vec<u8>, EncryptError> {
+    craft_offcrypto::encrypt(package, password).map_err(EncryptError::from)
+}
+
+/// Refuses a password an encrypted workbook can't have.
+pub fn check_password(password: &str) -> Result<(), EncryptError> {
+    craft_offcrypto::check_password(password).map_err(EncryptError::from)
+}
+
+/// Why a workbook couldn't be encrypted.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EncryptError {
+    #[error("{0}")]
+    Password(String),
+    #[error("the workbook couldn't be encrypted ({0})")]
+    Failed(String),
+}
+
+impl From<craft_offcrypto::Error> for EncryptError {
+    fn from(e: craft_offcrypto::Error) -> Self {
+        match e {
+            craft_offcrypto::Error::BadPassword(why) => EncryptError::Password(why),
+            e => EncryptError::Failed(e.to_string()),
+        }
+    }
 }
 
 /// Whether the right password could decrypt this encrypted workbook, checked without one. An

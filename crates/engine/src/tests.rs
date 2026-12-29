@@ -7563,7 +7563,7 @@ fn encrypted_workbooks_open_with_their_password() {
     }
     assert!(s.documents().is_empty());
 
-    // The right password opens it: no save path, the file name as title, the notice first.
+    // The right password opens it: the file name as title, the notice first.
     let r = open(&mut s, Some(PW)).unwrap();
     assert_eq!(r["warnings"][0], crate::io::DECRYPTED_NOTICE);
     assert_eq!(r["title"], "Secret.xlsx");
@@ -7577,23 +7577,36 @@ fn encrypted_workbooks_open_with_their_password() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_decrypted_workbook_never_overwrites_its_encrypted_original() {
-    const PW: &str = "synthetic-pw-5522";
+fn a_workbook_is_saved_with_its_password() {
+    const PW: &str = "synthetic-pw-5522 ñ";
     let nonce = unique_nonce();
     let dir = std::env::temp_dir().join(format!("gridcraft-encrypted-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("Secret.xlsx");
-    let bytes = encrypted_book(PW);
-    std::fs::write(&path, &bytes).unwrap();
+    std::fs::write(&path, encrypted_book(PW)).unwrap();
+    let read = |path: &std::path::Path, pw: Option<&str>| {
+        crate::io::open_bytes_with_password("a.xlsx", &std::fs::read(path).unwrap(), pw).map(|(wb, _)| wb.sheets[0].value(CellRef::new(0, 0)))
+    };
 
     let mut s = s();
     s.execute("file.open", json!({"path": path, "password": PW})).unwrap();
-    assert_eq!(s.doc().unwrap().path, None);
-    s.take_ui_requests();
     s.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
     s.execute("file.save", json!({})).unwrap();
-    assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "saveAs")));
-    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the encrypted original is untouched");
+    assert!(read(&path, None).is_err(), "never replaced by an unprotected copy");
+    assert_eq!(read(&path, Some(PW)).unwrap(), Value::Number(43.0));
+    assert!(!format!("{:?}", s.doc().unwrap().password).contains(PW));
+
+    // Another password, then none.
+    for pw in [Some("other"), None] {
+        assert!(!s.doc().unwrap().is_dirty());
+        s.execute("file.setPassword", json!({"password": pw})).unwrap();
+        assert!(s.doc().unwrap().is_dirty(), "the file still has the old one");
+        s.execute("file.save", json!({})).unwrap();
+        assert_eq!(read(&path, pw).unwrap(), Value::Number(43.0));
+        assert_eq!(read(&path, None).is_err(), pw.is_some());
+    }
+    assert!(s.execute("file.setPassword", json!({"password": "x".repeat(256)})).is_err());
+    assert!(!serde_json::to_string(&s.journal).unwrap().contains("other"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

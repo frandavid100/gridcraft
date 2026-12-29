@@ -61,7 +61,8 @@ pub const MODIFY_PASSWORD_REQUIRED: &str = "is reserved by its author. Enter the
 /// The error for a wrong password contains this.
 pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
-pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
+pub const DECRYPTED_NOTICE: &str =
+    "This workbook is protected with a password. Saving it as an Excel workbook keeps the password; other formats can't have one.";
 
 /// How the open warning about Google Sheets formulas that kept their saved values begins.
 pub use gridcraft_xlsx::GOOGLE_SHEETS_ADVISORY_PREFIX;
@@ -627,6 +628,30 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
+    }
+}
+
+/// Encrypts an encoded .xlsx workbook, which then opens only with `password`. The files of the
+/// other formats can't have one.
+pub fn encrypt(xlsx: &[u8], password: &Password) -> Result<Vec<u8>> {
+    gridcraft_xlsx::encrypt(xlsx, &password.0).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// The password a workbook's file is encrypted with. It is not written in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(String);
+
+impl Password {
+    /// Refuses one a workbook can't have: empty, or longer than Excel's 255 characters.
+    pub fn new(password: &str) -> Result<Password> {
+        gridcraft_xlsx::check_password(password).map_err(|e| EngineError::Other(e.to_string()))?;
+        Ok(Password(password.to_string()))
+    }
+}
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password(…)")
     }
 }
 

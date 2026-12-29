@@ -205,6 +205,9 @@ pub enum Mode {
 pub struct DocState {
     pub wb: Arc<Workbook>,
     pub calc: Calc,
+    /// What the workbook's file is encrypted with (File › Encrypt with Password): saving as
+    /// .xlsx keeps it.
+    pub password: Option<io::Password>,
     pub selection: Selection,
     pub undo: Vec<HistoryEntry>,
     pub redo: Vec<HistoryEntry>,
@@ -404,6 +407,7 @@ impl DocState {
             saved: wb.clone(),
             wb,
             calc,
+            password: None,
             selection: sel,
             undo: vec![],
             redo: vec![],

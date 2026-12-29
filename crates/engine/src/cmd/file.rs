@@ -15,6 +15,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
+        cmd!(noundo "file.setPassword", "Encrypt with Password", ["File"], None, "{password?} → {encrypted}: the file opens only with this password once it is saved as .xlsx; without one, or with an empty one, it opens without. A workbook opened with a password keeps it", has_doc, set_password),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
@@ -117,10 +118,11 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     } else {
         std::path::Path::new(&name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("Book").to_string()
     };
-    // An import has no save target: ordinary Save must ask for a new destination. Neither does a
-    // workbook decrypted with its password, so Save never replaces the encrypted original with
-    // an unprotected copy.
-    let path = str_param(p, "path").filter(|_| !imported && !encrypted && !read_only).map(str::to_string);
+    // The password goes with the workbook, so Save never replaces the encrypted file with an
+    // unprotected copy.
+    let password = str_param(p, "password").filter(|_| encrypted).map(crate::io::Password::new).transpose()?;
+    // An import has no save target: ordinary Save must ask for a new destination.
+    let path = str_param(p, "path").filter(|_| !imported && !read_only).map(str::to_string);
     // Replace an untouched blank Book1 like Excel does.
     if s.documents().len() == 1
         && s.active().is_some_and(|d| d.path.is_none() && !d.is_dirty() && d.undo.is_empty() && d.wb.sheets.iter().all(|sh| sh.cells.is_empty()))
@@ -129,6 +131,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
+    doc.password = password;
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
@@ -183,6 +186,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let bytes = match kind {
         Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
         None => crate::io::save_bytes(wb, &path)?,
+    };
+    let bytes = match &d.password {
+        Some(password) if kind == Some(crate::io::FileKind::Xlsx) => crate::io::encrypt(&bytes, password)?,
+        _ => bytes,
     };
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
@@ -249,10 +256,27 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
     let bytes = crate::io::save_bytes(&d.wb, &name)?;
+    let bytes = match &d.password {
+        Some(password) if crate::io::FileKind::from_path(&name) == Some(crate::io::FileKind::Xlsx) => crate::io::encrypt(&bytes, password)?,
+        _ => bytes,
+    };
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
     Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}))
+}
+
+/// Sets, changes or removes the password the workbook's file is saved with. It isn't an undo step,
+/// as in Excel, but the workbook has to be saved for the file to change.
+fn set_password(s: &mut Session, p: &Json) -> Result<Json> {
+    let password = str_param(p, "password").filter(|x| !x.is_empty()).map(crate::io::Password::new).transpose()?;
+    let d = s.doc_mut()?;
+    if d.password != password {
+        d.password = password;
+        // Not the open workbook any more, so it reads as changed.
+        d.saved = std::sync::Arc::new((*d.saved).clone());
+    }
+    Ok(json!({"encrypted": d.password.is_some()}))
 }
 
 /// File › Close closes the active window; the workbook closes with its last window.
