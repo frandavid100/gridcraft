@@ -606,6 +606,10 @@ pub enum QuartileMethod {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Series {
+    /// Points with a fill of their own (`c:dPt`), by their place in the series: a pie's slices, or
+    /// single bars and bubbles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub point_colors: Vec<(u32, Color)>,
     /// Formula text for the series name (`Sheet1!$B$1`) or a literal.
     pub name: Option<String>,
     pub categories: Option<String>,
@@ -747,6 +751,9 @@ pub struct Chart {
     /// Pie/doughnut first slice angle in degrees clockwise from 12 o'clock (0–359).
     #[serde(default)]
     pub first_slice_angle: u16,
+    /// What a pie or doughnut's data labels show besides the value (`data_labels`).
+    #[serde(default, skip_serializing_if = "PieLabels::is_empty")]
+    pub pie_labels: PieLabels,
     pub x_title: Option<String>,
     pub y_title: Option<String>,
     /// Source range when created from a selection (for Switch Row/Column).
@@ -756,6 +763,24 @@ pub struct Chart {
     /// whenever the PivotTable is refreshed or its layout changes.
     #[serde(default)]
     pub pivot: Option<String>,
+}
+
+/// What the data labels of a pie or a doughnut show besides the value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PieLabels {
+    /// Each slice's share of the total, in this number format.
+    pub percent: Option<String>,
+    /// The slice's category.
+    pub category: bool,
+}
+
+impl PieLabels {
+    /// Excel's format for a percentage without one of its own.
+    pub const PERCENT: &str = "0%";
+
+    pub fn is_empty(&self) -> bool {
+        self.percent.is_none() && !self.category
+    }
 }
 
 /// Whether a series of kind `b` can be drawn in a chart of kind `a` without making it a combo:
@@ -1513,6 +1538,7 @@ mod series_kind_tests {
             style: 2,
             hole_size: 75,
             first_slice_angle: 0,
+            pie_labels: Default::default(),
             x_title: None,
             y_title: None,
             source: None,
@@ -1676,6 +1702,7 @@ mod tests {
             style: 1,
             hole_size: 75,
             first_slice_angle: 0,
+            pie_labels: Default::default(),
             x_title: None,
             y_title: None,
             source: None,

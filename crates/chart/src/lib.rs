@@ -158,6 +158,9 @@ pub struct SeriesData {
     /// Bubble sizes.
     pub sizes: Option<Vec<Option<f64>>>,
     pub color: Rgba,
+    /// Points with a colour of their own, by their place in `values`, in order.
+    #[serde(default)]
+    pub point_colors: Vec<(usize, Rgba)>,
     /// The kind this series is drawn as. `resolve` sets it from `Chart::series_kind`. `render`
     /// reads it for every series of a vertical cartesian or scatter chart, so a hand-built
     /// `ChartData` sets it too (`SeriesData::default()` gives `ColumnClustered`).
@@ -179,6 +182,13 @@ pub struct TrendlineData {
     pub color: Rgba,
 }
 
+impl SeriesData {
+    /// The colour point `j` has of its own.
+    pub fn point_color(&self, j: usize) -> Option<Rgba> {
+        self.point_colors.binary_search_by_key(&j, |(p, _)| *p).ok().and_then(|i| self.point_colors.get(i)).map(|(_, c)| *c)
+    }
+}
+
 impl Default for SeriesData {
     fn default() -> Self {
         SeriesData {
@@ -187,6 +197,7 @@ impl Default for SeriesData {
             x: None,
             sizes: None,
             color: [0x15, 0x60, 0x82, 0xFF],
+            point_colors: vec![],
             kind: ChartKind::ColumnClustered,
             secondary: false,
             smooth: false,

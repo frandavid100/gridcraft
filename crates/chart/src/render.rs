@@ -149,6 +149,7 @@ pub(crate) fn sanitize(d: &ChartData) -> ChartData {
                 x: s.x.as_deref().map(sanitize_vals),
                 sizes: s.sizes.as_deref().map(sanitize_vals),
                 color: s.color,
+                point_colors: s.point_colors.iter().filter(|(j, _)| *j < MAX_POINTS).copied().collect(),
                 // `resolve` gives each series the kind it is drawn as (`Chart::series_kind`); a
                 // caller's combo kind is drawn as a combo's defaults: a column first, then lines.
                 kind: match s.kind {

@@ -104,6 +104,7 @@ fn sales(s: &mut Session) -> bool {
                 name: Some("Sales!$G$4".into()),
                 categories: Some("Sales!$B$5:$B$10".into()),
                 values: "Sales!$G$5:$G$10".into(),
+                point_colors: vec![],
                 bubble_sizes: None,
                 color: None,
                 secondary: false,

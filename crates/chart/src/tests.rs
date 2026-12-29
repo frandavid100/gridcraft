@@ -56,6 +56,7 @@ fn chart(kind: ChartKind) -> Chart {
         style: 0,
         hole_size: 75,
         first_slice_angle: 0,
+        pie_labels: Default::default(),
         x_title: Some("Quarter".into()),
         y_title: Some("Revenue".into()),
         source: None,
@@ -71,6 +72,7 @@ fn series(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesDat
         x: Some(values.iter().enumerate().map(|(i, _)| Some(i as f64 * 1.5 + 2.0)).collect()),
         sizes: Some(values.iter().map(|v| Some(v.abs() + 1.0)).collect()),
         color,
+        point_colors: vec![],
         kind,
         secondary: false,
         smooth: false,
@@ -740,6 +742,7 @@ fn resolve_from_workbook() {
             name: Some("Sales!$B$1".into()),
             categories: Some("Sales!$A$2:$A$4".into()),
             values: "Sales!$B$2:$B$4".into(),
+            point_colors: vec![],
             bubble_sizes: None,
             color: None,
             secondary: false,
@@ -755,6 +758,7 @@ fn resolve_from_workbook() {
             name: None,
             categories: None,
             values: "=Sales!$C$2:$C$4".into(),
+            point_colors: vec![],
             bubble_sizes: None,
             color: Some(Color::rgb(1, 2, 3)),
             secondary: true,
@@ -769,6 +773,7 @@ fn resolve_from_workbook() {
             name: Some("Literal".into()),
             categories: None,
             values: "{1,2,3,4}".into(),
+            point_colors: vec![],
             bubble_sizes: None,
             color: None,
             secondary: false,
@@ -811,6 +816,7 @@ fn resolve_from_workbook() {
             name: None,
             categories: None,
             values: "Sales!B2:B4".into(),
+            point_colors: vec![],
             bubble_sizes: None,
             color: None,
             secondary: false,
@@ -825,6 +831,7 @@ fn resolve_from_workbook() {
             name: None,
             categories: None,
             values: "Sales!B2:B4".into(),
+            point_colors: vec![],
             bubble_sizes: None,
             color: None,
             secondary: true,
@@ -844,6 +851,7 @@ fn resolve_from_workbook() {
         name: None,
         categories: Some("Sales!B2:B4".into()),
         values: "Sales!B2:B4".into(),
+        point_colors: vec![],
         bubble_sizes: Some("{1,2,3}".into()),
         color: None,
         secondary: false,
@@ -864,6 +872,7 @@ fn resolve_from_workbook() {
         name: Some("=Nope!A1".into()),
         categories: Some("((".into()),
         values: "Missing!A1:A3".into(),
+        point_colors: vec![],
         bubble_sizes: Some("".into()),
         color: None,
         secondary: false,
@@ -1156,6 +1165,7 @@ fn fuzz_random_data_and_sizes() {
         };
         let series: Vec<SeriesData> = (0..nser)
             .map(|i| SeriesData {
+                point_colors: vec![],
                 name: format!("S{i}"),
                 values: (0..npts).map(|_| val(&mut r)).collect(),
                 x: if r.next().is_multiple_of(2) { Some((0..npts).map(|_| val(&mut r)).collect()) } else { None },
@@ -1799,6 +1809,7 @@ fn pie_points_follow_workbook_theme() {
         name: None,
         categories: None,
         values: "{5,3}".into(),
+        point_colors: vec![],
         bubble_sizes: None,
         color: None,
         secondary: false,
@@ -2223,6 +2234,7 @@ fn a_series_named_by_a_name_on_a_sheet_with_an_apostrophe_resolves() {
         name: Some("'Bob''s'!Title".into()),
         categories: None,
         values: "'Bob''s'!$A$2:$A$3".into(),
+        point_colors: vec![],
         bubble_sizes: None,
         color: None,
         secondary: false,
@@ -2261,6 +2273,7 @@ fn a_series_named_by_a_name_on_a_sheet_with_a_bang_resolves() {
         name: Some("'a!b'!Title".into()),
         categories: None,
         values: "'a!b'!$A$2:$A$3".into(),
+        point_colors: vec![],
         bubble_sizes: None,
         color: None,
         secondary: false,
@@ -2284,6 +2297,7 @@ fn volatile_series_formulas_are_detected() {
             name: name.map(Into::into),
             categories: None,
             values: values.into(),
+            point_colors: vec![],
             bubble_sizes: None,
             color: None,
             secondary: false,
@@ -2316,6 +2330,7 @@ fn volatile_defined_names_are_followed() {
             name: None,
             categories: None,
             values: values.into(),
+            point_colors: vec![],
             bubble_sizes: None,
             color: None,
             secondary: false,
@@ -2656,4 +2671,34 @@ fn narrow_style_9_bars_retain_visible_fill() {
         assert_eq!(narrow_bars.len(), count, "Direct unmerged path must emit all {count} bars individually for {kind:?}");
         assert!(narrow_bars.iter().all(Option::is_none), "Narrow style 9 bars must omit the 1 px white outline: {narrow_bars:?}");
     }
+}
+
+/// Slices take the colours they have of their own, in the legend too, and show their share.
+#[test]
+fn slices_with_their_own_colors_and_percentages() {
+    const RED: Rgba = [192, 0, 0, 255];
+    const GREEN: Rgba = [112, 173, 71, 255];
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.data_labels = false;
+        c.hole_size = 50;
+        c.pie_labels.percent = Some("0%".into());
+        let mut only = series("Only", &[1.0, 1.0, 2.0], [20, 96, 130, 255], kind);
+        only.point_colors = vec![(0, RED), (2, GREEN)];
+        let d = ChartData { categories: ["A", "B", "C"].map(String::from).to_vec(), series: vec![only], ..ChartData::default() };
+        let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+        let fills: Vec<Rgba> = prims.iter().filter_map(|p| if let Prim::Wedge { fill, .. } = p { Some(*fill) } else { None }).collect();
+        assert_eq!((fills.first(), fills.last()), (Some(&RED), Some(&GREEN)), "{kind:?}");
+        let texts: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect();
+        assert_eq!(texts.iter().filter(|t| t.ends_with('%')).collect::<Vec<_>>(), [&"25%", &"25%", &"50%"], "{kind:?}");
+        let legend: Vec<Rgba> = legend_entries(&c, &d).into_iter().map(|e| e.1).collect();
+        assert_eq!((legend[0], legend[2]), (RED, GREEN));
+    }
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.data_labels = false;
+    let mut d = sample(ChartKind::ColumnClustered);
+    d.series[0].point_colors = vec![(3, RED)];
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some(RED), .. } | Prim::Polygon { fill: RED, .. })).count(), 1);
 }

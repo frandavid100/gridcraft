@@ -9,10 +9,10 @@ use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, PieLabels, Series, Trendline, TrendlineKind, Workbook};
 
 use crate::drawing::{dml_color, srgb};
-use crate::xml::{El, esc, num};
+use crate::xml::{El, esc, esc_attr, num};
 
 // ---------------------------------------------------------------- reading
 
@@ -488,6 +488,26 @@ thread_local! {
     pub(crate) static VAL_AXIS_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// What the labels of a pie or doughnut show besides the value: the first series' settings, or its
+/// group's.
+fn read_pie_labels(root: &El) -> PieLabels {
+    let Some(g) = root
+        .path(&["chart", "plotArea"])
+        .and_then(|p| p.children.iter().find(|g| matches!(g.name.as_str(), "pieChart" | "doughnutChart" | "pie3DChart" | "ofPieChart")))
+    else {
+        return PieLabels::default();
+    };
+    let sets = [g.path(&["ser", "dLbls"]), g.child("dLbls")];
+    // A flag without `val` is on, as in the schema.
+    let on = |name: &str| sets.into_iter().flatten().find_map(|d| d.child(name)).is_some_and(|c| c.flag("val", true));
+    let format = sets.into_iter().flatten().find_map(|d| d.child("numFmt")).filter(|n| !n.flag("sourceLinked", false));
+    PieLabels {
+        percent: on("showPercent")
+            .then(|| format.and_then(|n| n.attr("formatCode")).filter(|c| c.contains('%')).unwrap_or(PieLabels::PERCENT).to_string()),
+        category: on("showCatName"),
+    }
+}
+
 pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut ChartReadBudget) -> (Chart, Vec<PivotSeriesCache>) {
     let plot = root.and_then(|r| r.path(&["chart", "plotArea"]));
     let groups: Vec<&El> = plot.map(|p| p.children.iter().filter(|g| g.name.ends_with("Chart")).collect()).unwrap_or_default();
@@ -582,7 +602,30 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 .flat_map(|e| e.kids("trendline").take(16))
                 .filter(|e| e.child("trendlineType").and_then(|c| c.attr("val")).and_then(TrendlineType::from_xml).is_some());
             let values_el = sel.and_then(|e| e.child("val").or_else(|| e.child("yVal")));
+            // A pie's slices, or single bars and bubbles; on a line it is a marker's or a segment's.
+            let filled = matches!(
+                drawn,
+                ChartKind::Pie
+                    | ChartKind::Doughnut
+                    | ChartKind::Bubble
+                    | ChartKind::ColumnClustered
+                    | ChartKind::ColumnStacked
+                    | ChartKind::ColumnStacked100
+                    | ChartKind::BarClustered
+                    | ChartKind::BarStacked
+                    | ChartKind::BarStacked100
+            );
+            let point_colors = s
+                .point_fills
+                .iter()
+                .filter(|_| filled)
+                .filter_map(|(j, f)| match f {
+                    DmlFill::Solid { color } => Some((u32::try_from(*j).ok()?, map_dml_color(color)?)),
+                    _ => None,
+                })
+                .collect();
             let series = Series {
+                point_colors,
                 name: s.refs.name.as_deref().map(chart_ref_from_file).or_else(|| (!s.name.is_empty()).then(|| literal_name_from_file(s.name))),
                 categories: s
                     .refs
@@ -679,6 +722,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             .unwrap_or(Chart::DEFAULT_STYLE),
         hole_size,
         first_slice_angle: dc.first_slice_angle,
+        pie_labels: root.map(read_pie_labels).unwrap_or_default(),
         x_title: axis_titles.0,
         y_title: axis_titles.1,
         source: None,
@@ -1048,6 +1092,13 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
         G::Bubble => x.push_str("<c:invertIfNegative val=\"0\"/>"),
         _ => {}
     }
+    if matches!(g, G::Pie | G::Doughnut | G::Bar { .. } | G::Bubble) {
+        for (j, c) in &s.point_colors {
+            if let Some(c) = srgb(c, &wb.theme) {
+                let _ = write!(x, "<c:dPt><c:idx val=\"{j}\"/><c:bubble3D val=\"0\"/><c:spPr><a:solidFill>{c}</a:solidFill></c:spPr></c:dPt>");
+            }
+        }
+    }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
     if !matches!(g, G::Pie | G::Doughnut | G::Radar) {
@@ -1139,10 +1190,14 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
     x
 }
 
-fn dlbls(show: bool) -> String {
+fn dlbls(show: bool, pie: &PieLabels) -> String {
+    let format = pie.percent.as_deref().filter(|c| *c != PieLabels::PERCENT);
+    let format = format.map(|c| format!("<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(c))).unwrap_or_default();
     format!(
-        "<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
-        show as u8
+        "<c:dLbls>{format}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"{}\"/><c:showSerName val=\"0\"/><c:showPercent val=\"{}\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
+        u8::from(show),
+        u8::from(pie.category),
+        u8::from(pie.percent.is_some())
     )
 }
 
@@ -1150,7 +1205,8 @@ fn dlbls(show: bool) -> String {
 fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
     let sers: String =
         series.iter().map(|(i, s)| series_xml(s, *i, g, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
-    let dl = dlbls(ch.data_labels);
+    let none = PieLabels::default();
+    let dl = dlbls(ch.data_labels, if matches!(g, G::Pie | G::Doughnut) { &ch.pie_labels } else { &none });
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
         G::Bar { bar, grouping } => {

@@ -470,6 +470,23 @@ fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba) {
     }
 }
 
+/// Whether the slices of a pie or a doughnut are labelled.
+fn slice_labels(chart: &Chart) -> bool {
+    chart.data_labels || !chart.pie_labels.is_empty()
+}
+
+/// The label of slice `j` of series `s`: its category, its value and its share of the total, those
+/// the chart shows, in Excel's order. Without `room` for them all, only the last.
+#[allow(clippy::too_many_arguments)]
+fn slice_label(ctx: &mut Ctx, chart: &Chart, data: &ChartData, s: &SeriesData, j: usize, share: f64, f: &Fmt, room: f32) -> String {
+    let category = chart.pie_labels.category.then(|| cat_label(data, j).into_owned());
+    let value = chart.data_labels.then(|| f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None));
+    let percent = chart.pie_labels.percent.as_deref().map(|code| Fmt::new(code).format(share, None));
+    let mut parts: Vec<String> = [category, value, percent].into_iter().flatten().collect();
+    let all = parts.join("; ");
+    if ctx.tw(&all, LABEL_SIZE) <= room { all } else { parts.pop().unwrap_or_default() }
+}
+
 pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inner: f32, names: bool) {
     let Some(s) = data.series.first() else { return };
     let vals: Vec<f64> = s.values.iter().map(|v| v.map(f64::abs).unwrap_or(0.0)).collect();
@@ -519,11 +536,11 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             draw_thin(ctx, thin.take());
             let fill = point_color(data, j);
             wedge(ctx, &ring, a as f32, sweep as f32, fill);
-            if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
-                let t = if names { cat_label(data, j).into_owned() } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
+            if (names || slice_labels(chart)) && vals.len() <= MAX_LABELS {
                 let mid = (a + sweep / 2.0) as f32;
                 let rr = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
                 let room = sweep as f32 * rr;
+                let t = if names { cat_label(data, j).into_owned() } else { slice_label(ctx, chart, data, s, j, *v / total, &f, room.max(r - ri)) };
                 if ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE {
                     labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
                 }
@@ -594,12 +611,12 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         for (j, v) in slices {
             let sweep = (v / total) as f32 * TAU;
             if sweep > MIN_SLICE_SWEEP {
-                let fill = point_color(data, j);
+                let fill = s.point_color(j).unwrap_or_else(|| point_color(data, j));
                 wedge(ctx, &ring, a, sweep, fill);
-                if chart.data_labels && n <= MAX_LABELS {
-                    let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
+                if slice_labels(chart) && n <= MAX_LABELS {
                     let mid = a + sweep / 2.0;
                     let rr = (outer + inner) / 2.0;
+                    let t = slice_label(ctx, chart, data, s, j, v / total, &f, (sweep * rr).max(outer - inner));
                     if ctx.tw(&t, LABEL_SIZE) <= (sweep * rr).max(outer - inner) && sweep * rr >= LABEL_SIZE {
                         labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
                     }

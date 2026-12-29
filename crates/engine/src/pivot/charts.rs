@@ -74,6 +74,7 @@ pub fn chart_series(sheet: &str, origin: CellRef, out: &Output) -> Vec<Series> {
                 name: Some(format!("\"{}\"", name.replace('"', "\"\""))),
                 categories: categories.clone(),
                 values: rows_ref(sheet, origin, *c, &rows)?,
+                point_colors: vec![],
                 bubble_sizes: None,
                 color: None,
                 secondary: false,

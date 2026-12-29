@@ -612,6 +612,13 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             .map(|[r, g, b]| [r, g, b, 0xFF])
             .unwrap_or_else(|| chart_style_series_color(&wb.theme, chart.style, i, chart.series.len().min(MAX_SERIES)));
         let kind = chart.series_kind(i);
+        let mut point_colors: Vec<(usize, Rgba)> = s
+            .point_colors
+            .iter()
+            .filter(|(j, _)| (*j as usize) < limit)
+            .filter_map(|(j, c)| c.resolve(&wb.theme).map(|[r, g, b]| (*j as usize, [r, g, b, 0xFF])))
+            .collect();
+        point_colors.sort_by_key(|(j, _)| *j);
         let x = match (&s.categories, numeric_x || matches!(kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble)) {
             // X values with text in them (labels) are ignored: the points are numbered 1..n.
             (Some(f), true) => {
@@ -646,6 +653,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             x,
             sizes,
             color,
+            point_colors,
             kind,
             secondary: s.secondary,
             smooth: s.smooth,

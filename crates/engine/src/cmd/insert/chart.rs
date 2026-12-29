@@ -102,6 +102,7 @@ pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> 
                 name: header_row.then(|| abs1(CellRef::new(r.start.row, c))),
                 categories: label_col.then(|| abs(RangeRef::new(CellRef::new(data.start.row, r.start.col), CellRef::new(data.end.row, r.start.col)))),
                 values: abs(RangeRef::new(CellRef::new(data.start.row, c), CellRef::new(data.end.row, c))),
+                point_colors: vec![],
                 bubble_sizes: None,
                 color: None,
                 secondary: false,
@@ -120,6 +121,7 @@ pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> 
                 categories: header_row
                     .then(|| abs(RangeRef::new(CellRef::new(r.start.row, data.start.col), CellRef::new(r.start.row, data.end.col)))),
                 values: abs(RangeRef::new(CellRef::new(row, data.start.col), CellRef::new(row, data.end.col))),
+                point_colors: vec![],
                 bubble_sizes: None,
                 color: None,
                 secondary: false,
@@ -297,6 +299,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         style: Chart::DEFAULT_STYLE,
         hole_size: 75,
         first_slice_angle: 0,
+        pie_labels: Default::default(),
         x_title: None,
         y_title: None,
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
@@ -374,6 +377,7 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(v) = bool_param(p, "dataLabels") {
             c.data_labels = v;
+            c.pie_labels = Default::default();
         }
         if let Some(v) = bool_param(p, "gridlines") {
             c.gridlines = v;

@@ -420,7 +420,15 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                         let c = center(j);
                         let lo = pb.min(pt);
                         let len = (pb - pt).abs();
-                        sink.bar(ctx, cull, c, lo, len);
+                        let own = s.point_color(j).filter(|_| !cull);
+                        if let Some(color) = own {
+                            let mut one = BarSink::new(bw, horizontal, color, stroke, nslots, k);
+                            one.bar(ctx, cull, c, lo, len);
+                            one.finish(ctx);
+                        } else {
+                            sink.bar(ctx, cull, c, lo, len);
+                        }
+                        let fill = own.unwrap_or(s.color);
                         if labels_on && let Some(v) = s.values.get(j).copied().flatten() {
                             let t = fmt.format(v, None);
                             let stacked = fam != Fam::Col;
@@ -428,7 +436,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                             if horizontal {
                                 let y = c + nslots * bw / 2.0 - (k + 0.5) * bw;
                                 if stacked {
-                                    ctx.text(mid, y, &t, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
+                                    ctx.text(mid, y, &t, LABEL_SIZE, on(fill), (HAlign::Center, VAlign::Middle));
                                 } else if v >= 0.0 {
                                     ctx.text(pb.max(pt) + 3.0, y, &t, LABEL_SIZE, TEXT, (HAlign::Left, VAlign::Middle));
                                 } else {
@@ -437,7 +445,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                             } else {
                                 let x = c - nslots * bw / 2.0 + (k + 0.5) * bw;
                                 if stacked {
-                                    ctx.text(x, mid, &t, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
+                                    ctx.text(x, mid, &t, LABEL_SIZE, on(fill), (HAlign::Center, VAlign::Middle));
                                 } else if v >= 0.0 {
                                     ctx.text(x, lo - 2.0, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
                                 } else {
