@@ -154,10 +154,11 @@ fn cf_rule(cx: &Ctx<'_>, r: &El, ty: &str, formulas: Vec<String>, style: Box<Sty
 /// those whose formulas refer to other sheets in the one LibreOffice-saved file seen. They carry
 /// `xm:f` formulas, an inline `x14:dxf` and priorities shared with the main-section rules.
 /// Read: cellIs, expression, (not)containsBlanks, (not)containsErrors, duplicate/unique values,
-/// top10, aboveAverage and timePeriod. The x14 extension a main-section data bar links to by
+/// top10, aboveAverage, timePeriod and, as formula rules, the text ones (containsText,
+/// notContainsText, beginsWith and endsWith). The x14 extension a main-section data bar links to by
 /// `x14:id` adds no rule, only that bar's solid fill (its other settings are skipped with a
-/// warning). Skipped with a warning (and so lost on save): other data bars, icon sets, colour
-/// scales and the text rules containsText, notContainsText, beginsWith and endsWith.
+/// warning). Skipped with a warning (and so lost on save): other data bars, icon sets and
+/// colour scales.
 pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_ranges: &mut u64) {
     for cf in e.kids("conditionalFormatting") {
         let ranges = parse_sqref(cf.child("sqref").map(|s| s.text.as_str()));
@@ -187,6 +188,7 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_rang
             if ranges.is_empty() {
                 continue;
             }
+            let text_rule = matches!(ty, "containsText" | "notContainsText" | "beginsWith" | "endsWith") && r.child("f").is_some();
             // Only rule kinds whose formulas are kept and written back here; the others' x14
             // forms add settings (bar fills and axes, custom icons) the model doesn't hold.
             let supported = matches!(
@@ -202,13 +204,16 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_rang
                     | "top10"
                     | "aboveAverage"
                     | "timePeriod"
-            );
+            ) || text_rule;
             if !supported {
                 cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was skipped"));
                 continue;
             }
             let style = Box::new(r.child("dxf").map(|x| crate::styles::read_x14_dxf(x, &cx.palette, &cx.num_fmts)).unwrap_or_default());
             let formulas: Vec<String> = r.kids("f").map(|f| from_file(f.text.trim())).collect();
+            // A text rule is here because its text is in a cell, or it looks at another sheet:
+            // its formula says it all, and the model's text rules hold neither.
+            let ty = if text_rule { "expression" } else { ty };
             if let Some(rule) = cf_rule(cx, r, ty, formulas, style)
                 && !push_cf(cx, sheet, &ranges, block_ranges, r, rule, kept_ranges)
             {
