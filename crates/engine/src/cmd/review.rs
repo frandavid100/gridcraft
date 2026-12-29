@@ -67,14 +67,14 @@ pub fn specs() -> Vec<CommandSpec> {
             convert_notes
         ),
         // Not journaled: the params can hold a password.
-        cmd!(query "review.compare", "Compare Workbooks…", ["Review", "Compare"], None, "{path} | {name, data: base64}, plus {password} for a password-protected workbook — compare the open workbook with another copy of it, which is only read → {name, byPosition, truncated, notCompared, changes: [{kind: inserted|deleted|changed, what: sheet|cells, sheet (0-based), name, range?, onlyIn?: book|file, before?: {text, formula}, now?: {text, formula}}]}; `before` is the compared file and `now` the open workbook, both of the first cell of `range`; `onlyIn: book` is in the open workbook and not in the file, `onlyIn: file` the other way round; byPosition: true = cells match by their place, so an inserted row marks what is below it", has_doc, compare),
+        cmd!(query "review.compare", "Compare Workbooks…", ["Review", "Compare"], None, "{path} | {name, data: base64}, plus {password} for a password-protected workbook — compare the open workbook with another copy of it, which is only read → {name, byPosition, truncated, notCompared, changes: [{kind: inserted|deleted|changed, what: sheet|rows|columns|cells, sheet (0-based), name, range?, onlyIn?: book|file, before?: {text, formula}, now?: {text, formula}}]}; `before` is the compared file and `now` the open workbook, both of the first cell of `range` (of rows or columns, the first with something in it); `onlyIn: book` is in the open workbook and not in the file, `onlyIn: file` the other way round; `range` is in the open workbook: for rows or columns only the file has, the place they would take; byPosition: true = some sheet was too big to find its inserted rows and columns, so what comes after them is listed as changed", has_doc, compare),
         cmd!(query "review.revisions", "Revisions", [], None, "{} → the list review.compare gives, worked out again from the workbook as it is now", comparing, |s, _| revisions(s)),
         cmd!(
             "review.accept",
             "Accept",
             ["Review", "Compare"],
             None,
-            "{index} | {all: true} → {left} — take the compared file's side of a difference of review.revisions, or of them all, in one undo step: cells get the file's value or formula and keep their format, a sheet only the file has is added, one only the open workbook has is deleted. With all: true, what can't be taken stays in the list (`left` counts it): locked cells of a protected sheet, formulas linked to workbooks the open one isn't linked to, the last visible sheet",
+            "{index} | {all: true} → {left} — take the compared file's side of a difference of review.revisions, or of them all, in one undo step: cells get the file's value or formula and keep their format, rows and columns only the file has are inserted with what they held and those only the open workbook has are deleted, a sheet only the file has is added, one only the open workbook has is deleted. With all: true, what can't be taken stays in the list (`left` counts it): locked cells of a protected sheet, formulas linked to workbooks the open one isn't linked to, the last visible sheet",
             comparing,
             accept
         ),
@@ -117,7 +117,7 @@ fn picked(s: &Session, p: &Json, cmd: &str) -> Result<Option<crate::compare::Cha
     let i = p.get("index").and_then(Json::as_u64).ok_or_else(|| bad(cmd, "give `index` or `all`"))?;
     let d = s.doc()?;
     let c = d.compare.as_ref().ok_or_else(|| bad(cmd, "not comparing workbooks"))?;
-    let change = usize::try_from(i).ok().and_then(|i| crate::compare::diff(&d.wb, c).0.into_iter().nth(i));
+    let change = usize::try_from(i).ok().and_then(|i| crate::compare::diff(&d.wb, c).changes.into_iter().nth(i));
     change.map(Some).ok_or_else(|| bad(cmd, "no such difference"))
 }
 
@@ -144,18 +144,18 @@ fn reject(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     let wb = d.wb.clone();
     let c = d.compare.as_mut().ok_or_else(|| bad("review.reject", "not comparing workbooks"))?;
-    match &change {
-        Some(change) => c.reject(change),
-        None => crate::compare::all(&wb, c).iter().for_each(|change| c.reject(change)),
-    }
+    let changes = change.map_or_else(|| crate::compare::all(&wb, c), |change| vec![change]);
+    c.reject(&wb, &changes);
     left(s)
 }
 
 fn revisions(s: &Session) -> Result<Json> {
     let d = s.doc()?;
     let c = d.compare.as_ref().ok_or_else(|| bad("review.revisions", "not comparing workbooks"))?;
-    let (changes, truncated) = crate::compare::diff(&d.wb, c);
-    Ok(json!({"name": c.name, "byPosition": true, "truncated": truncated, "notCompared": crate::compare::NOT_COMPARED, "changes": changes}))
+    let r = crate::compare::diff(&d.wb, c);
+    Ok(
+        json!({"name": c.name, "byPosition": r.by_position, "truncated": r.truncated, "notCompared": crate::compare::NOT_COMPARED, "changes": r.changes}),
+    )
 }
 
 /// Threaded comments in navigation order: visible sheets in tab order, then row by row.

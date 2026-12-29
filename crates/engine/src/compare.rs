@@ -1,7 +1,8 @@
 //! Review › Compare: the differences between the open workbook and another copy of it, sheet by
 //! sheet and cell by cell.
 //!
-//! Sheets match by name and cells by position. A formula is compared as a formula, not by its
+//! Sheets match by name, their rows and columns by what they hold ([`lines`]) and the cells of
+//! those by position. A formula is compared as a formula, not by its
 //! result, so changing a number doesn't mark every cell that depends on it. Formats, comments,
 //! charts, PivotTables, sizes and defined names are not compared ([`NOT_COMPARED`]).
 
@@ -9,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{Cell, Sheet, Workbook};
 use serde::Serialize;
 
@@ -22,13 +24,16 @@ pub struct Compare {
     pub rejected: Vec<Rejected>,
 }
 
-/// A difference to leave out of the list. Its place is the open workbook's.
+/// A difference to leave out of the list. Its place is the file's, which editing the open
+/// workbook doesn't move.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rejected {
     /// A sheet, by its name.
     Sheet(String),
     /// Cells of a sheet, by its name.
     Cells(String, RangeRef),
+    /// Rows or columns of a sheet that only one side has.
+    Lines(String, Axis, Hunk),
 }
 
 impl Compare {
@@ -36,22 +41,140 @@ impl Compare {
         Compare { name, other: Arc::new(other), rejected: vec![] }
     }
 
-    pub fn reject(&mut self, change: &Change) {
-        self.rejected.push(match (change.what, change.range) {
-            (What::Cells, Some(range)) => Rejected::Cells(change.name.to_lowercase(), range),
-            _ => Rejected::Sheet(change.name.to_lowercase()),
-        });
-    }
-
-    /// The rejected cells of a sheet.
-    fn rejected_in(&self, sheet: &str) -> Vec<RangeRef> {
-        let sheet = sheet.to_lowercase();
-        self.rejected.iter().filter_map(|r| if let Rejected::Cells(name, range) = r { (*name == sheet).then_some(*range) } else { None }).collect()
+    /// Drops `changes`, differences of the open workbook `now`.
+    pub fn reject(&mut self, now: &Workbook, changes: &[Change]) {
+        let view = View::new(now, self);
+        let rejected: Vec<Rejected> = changes
+            .iter()
+            .filter_map(|change| {
+                let name = change.name.to_lowercase();
+                Some(match change.range {
+                    None => Rejected::Sheet(name),
+                    Some(range) if change.what == What::Cells => {
+                        Rejected::Cells(name, view.lines(&change.name).map_or(range, |l| l.range_to_file(range)))
+                    }
+                    Some(_) => {
+                        let (axis, hunk) = view.hunk(change)?;
+                        Rejected::Lines(name, axis, hunk)
+                    }
+                })
+            })
+            .collect();
+        self.rejected.extend(rejected);
     }
 
     fn rejected_sheet(&self, sheet: &str) -> bool {
         self.rejected.contains(&Rejected::Sheet(sheet.to_lowercase()))
     }
+
+    fn rejected_lines(&self, sheet: &str, axis: Axis, hunk: Hunk) -> bool {
+        self.rejected.contains(&Rejected::Lines(sheet.to_lowercase(), axis, hunk))
+    }
+}
+
+/// The compared workbook with its rows and columns where the open one has them: those only the
+/// open one has are blank, those only the file has are left out, and its formulas follow, so that
+/// what is still different at a place is a difference.
+struct View<'a> {
+    c: &'a Compare,
+    other: Arc<Workbook>,
+    /// The lines that don't match, by the sheet's name in lower case.
+    lines: HashMap<String, Lines>,
+    /// Whether every sheet's lines could be looked at.
+    whole: bool,
+}
+
+impl<'a> View<'a> {
+    fn new(now: &Workbook, c: &'a Compare) -> View<'a> {
+        let place: HashMap<String, &Arc<Sheet>> = now.sheets.iter().map(|s| (s.name.to_lowercase(), s)).collect();
+        let mut lines = HashMap::new();
+        let mut whole = true;
+        for before in &c.other.sheets {
+            let name = before.name.to_lowercase();
+            let Some(sheet) = place.get(&name) else { continue };
+            let (found, all) = lines::align(sheet, before);
+            whole &= all;
+            if !found.is_empty() {
+                lines.insert(name, found);
+            }
+        }
+        View { whole, ..View::with(c, lines) }
+    }
+
+    /// The view where the lines match as `lines` says.
+    fn with(c: &'a Compare, lines: HashMap<String, Lines>) -> View<'a> {
+        let mut view = View { c, other: c.other.clone(), lines, whole: true };
+        if view.lines.values().all(Lines::is_empty) {
+            return view;
+        }
+        let wb = Arc::make_mut(&mut view.other);
+        for si in 0..wb.sheets.len() {
+            let Some(name) = wb.sheet(si).map(|s| s.name.clone()) else { continue };
+            let Some(lines) = view.lines.get(&name.to_lowercase()) else { continue };
+            let mut edits = vec![];
+            for axis in [Axis::Rows, Axis::Cols] {
+                // From the last, so that the places of the others hold.
+                for h in lines.of(axis).iter().rev() {
+                    let (at, insert, count) = if h.gone > 0 { (h.file, false, h.gone) } else { (h.file, true, h.new) };
+                    edits.push(if insert { Edit::Insert { axis, at, count } } else { Edit::Delete { axis, at, count } });
+                    let Some(sheet) = wb.sheet_mut(si) else { continue };
+                    crate::cmd::sheet::move_lines(sheet, axis, at, count, insert);
+                }
+            }
+            if let Some(sheet) = wb.sheet_mut(si) {
+                let moved = |r: RangeRef| edits.iter().try_fold(r, crate::cmd::sheet::map_range);
+                sheet.spill_ranges = std::mem::take(&mut sheet.spill_ranges)
+                    .into_iter()
+                    .filter_map(|(c, r)| Some((moved(RangeRef::new(c, c))?.start, moved(r)?)))
+                    .collect();
+            }
+            // Python code too long for its cell with the new references keeps the old ones.
+            let _ = crate::cmd::edit::rewrite_all_formulas_many(wb, &name, &edits);
+        }
+        view
+    }
+
+    fn lines(&self, sheet: &str) -> Option<&Lines> {
+        self.lines.get(&sheet.to_lowercase())
+    }
+
+    /// The rows or columns a difference is about.
+    fn hunk(&self, change: &Change) -> Option<(Axis, Hunk)> {
+        let range = change.range?;
+        let (axis, at) = match change.what {
+            What::Rows => (Axis::Rows, range.start.row),
+            What::Columns => (Axis::Cols, range.start.col),
+            _ => return None,
+        };
+        lines::placed(self.lines(&change.name)?.of(axis)).find(|(x, _)| *x == at).map(|(_, h)| (axis, h))
+    }
+
+    /// Cells of a sheet that aren't differences by themselves: the rejected ones, and those of
+    /// the rows and columns only the open workbook has.
+    fn left_out(&self, sheet: &str) -> Vec<RangeRef> {
+        let name = sheet.to_lowercase();
+        let lines = self.lines.get(&name);
+        let rejected = self.c.rejected.iter().filter_map(|r| match r {
+            Rejected::Cells(n, range) if *n == name => Some(lines.map_or(*range, |l| l.range_to_book(*range))),
+            _ => None,
+        });
+        rejected.chain(lines.into_iter().flat_map(Lines::only_in_book)).collect()
+    }
+
+    /// The cells of sheet `now` that differ.
+    fn differing(&self, now: &Sheet) -> Vec<CellRef> {
+        let Some(before) = self.sheet(&now.name) else { return vec![] };
+        let out = self.left_out(&now.name);
+        differing(now, before).map(|d| d.0).filter(|x| !out.iter().any(|r| r.contains(*x))).collect()
+    }
+
+    fn sheet(&self, name: &str) -> Option<&Arc<Sheet>> {
+        sheet_named(&self.other, name)
+    }
+}
+
+fn sheet_named<'a>(wb: &'a Workbook, name: &str) -> Option<&'a Arc<Sheet>> {
+    wb.sheets.iter().find(|s| s.name.to_lowercase() == name.to_lowercase())
 }
 
 /// What [`diff`] leaves out, for the caller to say so.
@@ -77,6 +200,8 @@ pub enum ChangeKind {
 #[serde(rename_all = "camelCase")]
 pub enum What {
     Sheet,
+    Rows,
+    Columns,
     Cells,
 }
 
@@ -97,7 +222,8 @@ pub struct Change {
     pub sheet: usize,
     /// The sheet's name.
     pub name: String,
-    /// The cells: neighbours with the same kind of change go together.
+    /// The cells (neighbours with the same kind of change go together), rows or columns. Those
+    /// only the file has are told by the place they would take in the open workbook.
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "a1")]
     pub range: Option<RangeRef>,
     /// Which side has it alone: `book` (the open workbook) or `file` (the compared one). Absent
@@ -124,20 +250,32 @@ fn only_in(kind: ChangeKind) -> Option<&'static str> {
     }
 }
 
-/// The differences of `now`, the open workbook, against the one `c` holds, in sheet order and
-/// without the rejected ones; and whether there were more than [`MAX_CHANGES`].
-pub fn diff(now: &Workbook, c: &Compare) -> (Vec<Change>, bool) {
-    diff_up_to(now, c, MAX_CHANGES)
+/// The differences of the open workbook against the compared one.
+pub struct Differences {
+    /// In sheet order, without the rejected ones.
+    pub changes: Vec<Change>,
+    /// Whether there were more than [`MAX_CHANGES`].
+    pub truncated: bool,
+    /// Whether some sheet was too big to tell which rows and columns were inserted or deleted, so
+    /// that what comes after them there is listed as changed.
+    pub by_position: bool,
+}
+
+pub fn diff(now: &Workbook, c: &Compare) -> Differences {
+    let view = View::new(now, c);
+    let (changes, truncated) = diff_up_to(now, &view, MAX_CHANGES);
+    Differences { changes, truncated, by_position: !view.whole }
 }
 
 /// Every difference, however many.
 pub fn all(now: &Workbook, c: &Compare) -> Vec<Change> {
-    diff_up_to(now, c, usize::MAX).0
+    diff_up_to(now, &View::new(now, c), usize::MAX).0
 }
 
-/// [`diff`] with at most `max` differences.
-fn diff_up_to(now: &Workbook, c: &Compare, max: usize) -> (Vec<Change>, bool) {
-    let before: &Workbook = &c.other;
+/// At most `max` differences, and whether there were more.
+fn diff_up_to(now: &Workbook, view: &View, max: usize) -> (Vec<Change>, bool) {
+    let c = view.c;
+    let before: &Workbook = &view.other;
     let mut out = vec![];
     // Excel's sheet names are unique whatever their case.
     let place: HashMap<String, usize> = now.sheets.iter().enumerate().map(|(i, s)| (s.name.to_lowercase(), i)).collect();
@@ -158,13 +296,16 @@ fn diff_up_to(now: &Workbook, c: &Compare, max: usize) -> (Vec<Change>, bool) {
             None if c.rejected_sheet(&sheet.name) => {}
             None => out.push(whole_sheet(ChangeKind::Deleted, i, sheet)),
             Some(other) => {
-                let rejected = c.rejected_in(&sheet.name);
+                let rejected = view.left_out(&sheet.name);
+                changed_lines(now, i, sheet, view, &mut out);
                 truncated |= !cells((now, i, sheet), (before, other), &rejected, max.saturating_sub(out.len()), &mut out);
             }
         }
     }
-    // A sheet that would go at an open one's place goes before it.
-    out.sort_by_key(|c| (c.sheet, c.kind != ChangeKind::Inserted || c.what != What::Sheet));
+    // A sheet that would go at an open one's place goes before it. The rest is in reading order,
+    // the columns first.
+    let place = |c: &Change| c.range.map_or((0, 0), |r| (if c.what == What::Columns { 0 } else { r.start.row }, r.start.col));
+    out.sort_by_key(|c| (c.sheet, c.kind != ChangeKind::Inserted || c.what != What::Sheet, place(c)));
     truncated |= out.len() > max;
     out.truncate(max);
     (out, truncated)
@@ -172,6 +313,33 @@ fn diff_up_to(now: &Workbook, c: &Compare, max: usize) -> (Vec<Change>, bool) {
 
 fn whole_sheet(kind: ChangeKind, at: usize, sheet: &Sheet) -> Change {
     Change { kind, what: What::Sheet, sheet: at, name: sheet.name.clone(), range: None, only_in: only_in(kind), before: None, now: None }
+}
+
+/// Adds the rows and columns only one side has. What they hold is told by the first cell with
+/// anything in it.
+fn changed_lines(now: &Workbook, i: usize, sheet: &Sheet, view: &View, out: &mut Vec<Change>) {
+    let Some(lines) = view.lines(&sheet.name) else { return };
+    let first = |wb: &Workbook, sheet: &Sheet, r: RangeRef| {
+        let at = sheet.cells.iter_range(r).find(|(_, x)| Content::of(x).is_some())?.0;
+        side(wb, sheet, at)
+    };
+    for (axis, what) in [(Axis::Rows, What::Rows), (Axis::Cols, What::Columns)] {
+        for (at, h) in lines::placed(lines.of(axis)).filter(|(_, h)| !view.c.rejected_lines(&sheet.name, axis, *h)) {
+            let kind = if h.gone > 0 { ChangeKind::Inserted } else { ChangeKind::Deleted };
+            let file = || sheet_named(&view.c.other, &sheet.name).and_then(|s| first(&view.c.other, s, lines::span(axis, h.file, h.gone)));
+            let book = || first(now, sheet, lines::span(axis, at, h.new));
+            out.push(Change {
+                kind,
+                what,
+                sheet: i,
+                name: sheet.name.clone(),
+                range: Some(lines::span(axis, at, h.gone + h.new)),
+                only_in: only_in(kind),
+                before: if h.gone > 0 { file() } else { None },
+                now: if h.new > 0 { book() } else { None },
+            });
+        }
+    }
 }
 
 /// Adds the cells that differ between sheet `i` of the open workbook and its match, neighbours
@@ -343,7 +511,10 @@ fn side(wb: &Workbook, sheet: &Sheet, c: CellRef) -> Option<Side> {
 }
 
 mod accept;
+mod lines;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use accept::{accept, accept_all};
+pub use lines::Hunk;
+pub(crate) use lines::Lines;

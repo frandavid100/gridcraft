@@ -280,12 +280,59 @@ fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
 }
 
 fn check_push_off_sheet(s: &Session, sheet: usize, axis: Axis, at: u32, count: u32, limit: u32) -> Result<()> {
-    if let Some(u) = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.used_range()) {
+    check_push_off(&s.doc()?.wb, sheet, axis, at, count, limit)
+}
+
+fn check_push_off(wb: &gridcraft_model::Workbook, sheet: usize, axis: Axis, at: u32, count: u32, limit: u32) -> Result<()> {
+    if let Some(u) = wb.sheet(sheet).and_then(|sh| sh.used_range()) {
         let last = if axis == Axis::Rows { u.end.row } else { u.end.col };
         if last >= at && last as u64 + count as u64 >= limit as u64 {
             return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
         }
     }
+    Ok(())
+}
+
+/// Inserts `count` blank lines at `at`, or deletes those there: cells and everything with a
+/// position on the sheet. References are the caller's ([`rewrite`]).
+pub(crate) fn move_lines(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
+    match (axis, insert) {
+        (Axis::Rows, true) => sh.cells.shift_rows(at, count as i64),
+        (Axis::Rows, false) => sh.cells.delete_rows(&[(at, count)]),
+        (Axis::Cols, true) => {
+            sh.cells.shift_cols(at, count as i64);
+            if at < sh.csv_min_columns {
+                sh.csv_min_columns = sh.csv_min_columns.saturating_add(count).min(MAX_COLS);
+            }
+        }
+        (Axis::Cols, false) => {
+            sh.cells.delete_cols(&[(at, count)]);
+            sh.csv_min_columns -= count.min(sh.csv_min_columns.saturating_sub(at));
+        }
+    }
+    shift_sheet_features(sh, axis, at, count, insert);
+}
+
+/// Whether `count` lines can be inserted at `at` on sheet `sheet`, or deleted, for the reasons
+/// the commands to do so refuse.
+pub(crate) fn check_move_lines(wb: &gridcraft_model::Workbook, sheet: usize, axis: Axis, at: u32, count: u32, insert: bool) -> Result<()> {
+    check_lines(wb, sheet, axis, at, count, insert)?;
+    if insert {
+        return check_push_off(wb, sheet, axis, at, count, if axis == Axis::Rows { MAX_ROWS } else { MAX_COLS });
+    }
+    let last = at.saturating_add(count.saturating_sub(1)).min(MAX_ROWS - 1);
+    match wb.sheet(sheet) {
+        Some(sh) if axis == Axis::Rows => check_table_shift(sh, &Edit::DeleteCells { axis, range: RangeRef::rows(at, last) }),
+        _ => Ok(()),
+    }
+}
+
+/// [`move_lines`] in an edit, with the references.
+pub(crate) fn edit_lines(cx: &mut Ctx, sheet: usize, axis: Axis, at: u32, count: u32, insert: bool) -> Result<()> {
+    let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
+    move_lines(cx.sheet_mut(sheet)?, axis, at, count, insert);
+    rewrite(cx, &name, &if insert { Edit::Insert { axis, at, count } } else { Edit::Delete { axis, at, count } })?;
+    cx.structural = true;
     Ok(())
 }
 
@@ -304,16 +351,7 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
         cx.protection_checked = true;
         {
             let sh = cx.sheet_mut(sheet)?;
-            match axis {
-                Axis::Rows => sh.cells.shift_rows(at, count as i64),
-                Axis::Cols => {
-                    sh.cells.shift_cols(at, count as i64);
-                    if at < sh.csv_min_columns {
-                        sh.csv_min_columns = sh.csv_min_columns.saturating_add(count).min(MAX_COLS);
-                    }
-                }
-            }
-            shift_sheet_features(sh, axis, at, count, true);
+            move_lines(sh, axis, at, count, true);
             // New lines take the format of the line before (Excel's "Format Same As Above").
             inherit_line_format(sh, axis, at, count);
         }
@@ -780,8 +818,10 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
 /// Sheet protection for inserting or deleting rows/columns: the protection must allow it, and
 /// deleted lines must not hold locked cells.
 fn check_lines_protection(s: &Session, p: &Json, axis: Axis, at: u32, count: u32, insert: bool) -> Result<()> {
-    let sheet = target_sheet(s, p)?;
-    let wb = &s.doc()?.wb;
+    check_lines(&s.doc()?.wb, target_sheet(s, p)?, axis, at, count, insert)
+}
+
+fn check_lines(wb: &gridcraft_model::Workbook, sheet: usize, axis: Axis, at: u32, count: u32, insert: bool) -> Result<()> {
     let Some(sh) = wb.sheet(sheet) else { return Ok(()) };
     let Some(pr) = &sh.protection else { return Ok(()) };
     let allowed = match (axis, insert) {

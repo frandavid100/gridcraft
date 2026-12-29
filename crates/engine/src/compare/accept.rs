@@ -3,11 +3,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gridcraft_core::{CellRef, Value};
+use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_formula::{Expr, SheetSel};
 use gridcraft_model::{Cell, DefinedName, Formula, Sheet, StyleId, StyleTable, Visibility, Workbook};
 
-use super::{Change, ChangeKind, Compare, Content, What, all, differing};
+use super::lines::{Hunk, placed, span};
+use super::{Change, ChangeKind, Compare, Content, Lines, View, What, diff_up_to, sheet_named};
 use crate::cmd::Ctx;
 use crate::{EngineError, Result};
 
@@ -65,12 +67,16 @@ const LINKED: &str = "This formula reads another workbook, through a link the op
 
 /// Takes the file's side of one difference, all of it or nothing.
 pub(crate) fn accept(cx: &mut Ctx, c: &Compare, change: &Change) -> Result<()> {
+    let view = View::new(&cx.wb, c);
     match (change.what, change.kind) {
         (What::Cells, _) => {
-            let Some(range) = change.range else { return Ok(()) };
-            let (Some(now), Some(before)) = (cx.wb.sheet(change.sheet), sheet_named(&c.other, &change.name)) else { return Ok(()) };
-            let cells: Vec<CellRef> = differing(now, before).map(|d| d.0).filter(|x| range.contains(*x)).collect();
-            take_cells(cx, c, change.sheet, &cells, &mut Styles::default(), false).map(|_| ())
+            let (Some(range), Some(now)) = (change.range, cx.wb.sheet(change.sheet)) else { return Ok(()) };
+            let cells: Vec<CellRef> = view.differing(now).into_iter().filter(|x| range.contains(*x)).collect();
+            take_cells(cx, &view, change.sheet, &cells, &mut Styles::default(), false).map(|_| ())
+        }
+        (What::Rows | What::Columns, _) => {
+            let Some((axis, hunk)) = view.hunk(change) else { return Ok(()) };
+            take_lines(cx, view, change.sheet, axis, hunk)
         }
         (What::Sheet, ChangeKind::Deleted) => {
             check_structure(&cx.wb)?;
@@ -81,25 +87,174 @@ pub(crate) fn accept(cx: &mut Ctx, c: &Compare, change: &Change) -> Result<()> {
         }
         (What::Sheet, _) => {
             check_structure(&cx.wb)?;
-            bring_sheet(cx, c, &change.name, change.sheet)
+            bring_sheet(cx, &view, &change.name, change.sheet)
         }
     }
+}
+
+/// Takes the file's side of rows or columns only one side has: deletes them, or brings them back
+/// with what they held and what the formulas that read them had lost.
+fn take_lines(cx: &mut Ctx, view: View, si: usize, axis: Axis, hunk: Hunk) -> Result<()> {
+    let Some(name) = cx.wb.sheet(si).map(|s| s.name.clone()) else { return Ok(()) };
+    let Some(at) = view.lines(&name).and_then(|l| placed(l.of(axis)).find(|x| x.1 == hunk)).map(|x| x.0) else { return Ok(()) };
+    // Other differences stay: those there were before, where they are now.
+    let mut others: Vec<HashSet<CellRef>> = cx.wb.sheets.iter().map(|s| view.differing(s).into_iter().collect()).collect();
+    let same = same_names(&cx.wb, &view);
+    move_hunk(cx, si, axis, at, hunk)?;
+    if hunk.gone == 0 {
+        return Ok(());
+    }
+    let edit = Edit::Insert { axis, at, count: hunk.gone };
+    if let Some(cells) = others.get_mut(si) {
+        *cells =
+            std::mem::take(cells).into_iter().filter_map(|c| crate::cmd::sheet::map_range(RangeRef::new(c, c), &edit).map(|r| r.start)).collect();
+    }
+    let mut lines = view.lines.clone();
+    if let Some(l) = lines.get_mut(&name.to_lowercase()) {
+        let of = if axis == Axis::Rows { &mut l.rows } else { &mut l.cols };
+        of.retain(|h| *h != hunk);
+    }
+    let view = View::with(view.c, lines);
+    mend_names(cx, &view, &same);
+    let mut styles = Styles::default();
+    dress_lines(cx, &view, si, axis, at, hunk.gone, &mut styles)?;
+    for (i, others) in others.iter().enumerate() {
+        let Some(now) = cx.wb.sheets.get(i).cloned() else { continue };
+        let cells: Vec<CellRef> = view.differing(&now).into_iter().filter(|c| !others.contains(c)).collect();
+        // Formulas elsewhere that can't be changed stay in the list; what the lines held can't.
+        let (inside, outside): (Vec<_>, Vec<_>) = cells.into_iter().partition(|c| i == si && span(axis, at, hunk.gone).contains(*c));
+        take_cells(cx, &view, i, &inside, &mut styles, false)?;
+        take_cells(cx, &view, i, &outside, &mut styles, true)?;
+    }
+    Ok(())
+}
+
+/// The defined names both workbooks have, by their place in the open one, with the file's
+/// definition.
+fn shared_names<'a>(wb: &'a Workbook, other: &'a Workbook) -> impl Iterator<Item = (usize, &'a DefinedName, &'a DefinedName)> {
+    let scope = |wb: &Workbook, n: &DefinedName| n.scope.map(|i| wb.sheet(i).map(|s| s.name.to_lowercase()));
+    let there: HashMap<_, &DefinedName> = other.names.iter().map(|n| ((n.name.to_lowercase(), scope(other, n)), n)).collect();
+    wb.names.iter().enumerate().filter_map(move |(i, n)| Some((i, n, *there.get(&(n.name.to_lowercase(), scope(wb, n)))?)))
+}
+
+/// The names defined the same in both workbooks. Names aren't compared, but deleted lines take
+/// part of them away, which has to come back with those.
+fn same_names(wb: &Workbook, view: &View) -> HashSet<usize> {
+    shared_names(wb, &view.other).filter(|(_, a, b)| a.formula == b.formula).map(|x| x.0).collect()
+}
+
+/// Defines again as in the file the names in `same` that lines brought back change there.
+fn mend_names(cx: &mut Ctx, view: &View, same: &HashSet<usize>) {
+    let mended: Vec<(usize, String)> = shared_names(&cx.wb, &view.other)
+        .filter(|(i, a, b)| same.contains(i) && a.formula != b.formula)
+        .map(|(i, _, b)| (i, b.formula.clone()))
+        .collect();
+    if mended.is_empty() {
+        return;
+    }
+    let mut names = cx.wb.names_mut();
+    for (i, formula) in mended {
+        if let Some(n) = names.get_mut(i) {
+            n.formula = formula;
+        }
+    }
+}
+
+/// Deletes the lines only the open workbook has, or makes room for those only the file has.
+fn move_hunk(cx: &mut Ctx, si: usize, axis: Axis, at: u32, h: Hunk) -> Result<()> {
+    let (count, insert) = if h.gone > 0 { (h.gone, true) } else { (h.new, false) };
+    // The cells brought back would be locked, and could not be filled.
+    if insert && cx.wb.sheet(si).is_some_and(|s| s.is_protected()) {
+        return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+    }
+    crate::cmd::sheet::check_move_lines(&cx.wb, si, axis, at, count, insert)?;
+    // Inserting or deleting lines is allowed apart from changing cells; the cells taken after are
+    // checked one by one.
+    cx.protection_checked = true;
+    crate::cmd::sheet::edit_lines(cx, si, axis, at, count, insert)
+}
+
+/// Gives lines brought back what they had besides values: sizes, formats of blank cells, merged
+/// cells, comments and links.
+fn dress_lines(cx: &mut Ctx, view: &View, si: usize, axis: Axis, at: u32, count: u32, styles: &mut Styles) -> Result<()> {
+    let Some(before) = cx.wb.sheet(si).and_then(|s| view.sheet(&s.name)).cloned() else { return Ok(()) };
+    let lines = span(axis, at, count);
+    let inside = |r: &RangeRef| lines.contains(r.start) && lines.contains(r.end);
+    let from = &view.other.styles;
+    let infos: Vec<_> = if axis == Axis::Rows { &before.rows } else { &before.cols }
+        .range(at..at.saturating_add(count))
+        .map(|(i, l)| (*i, gridcraft_model::LineInfo { style: l.style.map(|id| styles.map(id, from, &mut cx.wb.styles)), ..*l }))
+        .collect();
+    let blank: Vec<_> = before
+        .cells
+        .iter_range(lines)
+        .filter(|(_, x)| Content::of(x).is_none() && (x.style != StyleId::DEFAULT || !x.value.is_empty()))
+        .map(|(c, x)| (c, Cell { style: styles.map(x.style, from, &mut cx.wb.styles), ..x.clone() }))
+        .collect();
+    let sheet = cx.sheet_mut(si)?;
+    if axis == Axis::Rows { &mut sheet.rows } else { &mut sheet.cols }.extend(infos);
+    for (c, cell) in blank {
+        sheet.set_cell(c, cell);
+    }
+    let merges: Vec<RangeRef> = before.merges.iter().filter(|m| inside(m) && !sheet.merges.contains(m)).copied().collect();
+    sheet.merges.extend(merges);
+    sheet.comments.extend(before.comments.iter().filter(|(c, _)| lines.contains(**c)).map(|(c, x)| (*c, x.clone())));
+    sheet.hyperlinks.extend(before.hyperlinks.iter().filter(|(c, _)| lines.contains(**c)).map(|(c, x)| (*c, x.clone())));
+    Ok(())
+}
+
+/// Takes every row and column it can, and gives the view without them.
+fn take_all_lines<'a>(cx: &mut Ctx, view: View<'a>, styles: &mut Styles) -> Result<View<'a>> {
+    if view.lines.is_empty() {
+        return Ok(view);
+    }
+    let same = same_names(&cx.wb, &view);
+    let mut left = view.lines.clone();
+    let mut brought = vec![];
+    for si in 0..cx.wb.sheets.len() {
+        let Some(name) = cx.wb.sheet(si).map(|s| s.name.clone()) else { continue };
+        let Some(lines) = left.get_mut(&name.to_lowercase()) else { continue };
+        for axis in [Axis::Rows, Axis::Cols] {
+            let of = if axis == Axis::Rows { &mut lines.rows } else { &mut lines.cols };
+            let mut stay: Vec<Hunk> = vec![];
+            // From the last, so that the places of the others hold.
+            for (at, h) in placed(&of.clone()).rev() {
+                if view.c.rejected_lines(&name, axis, h) || move_hunk(cx, si, axis, at, h).is_err() {
+                    stay.push(h);
+                }
+            }
+            stay.reverse();
+            let taken: Vec<Hunk> = of.iter().filter(|h| h.gone > 0 && !stay.contains(h)).copied().collect();
+            *of = stay;
+            brought.push((si, name.clone(), axis, taken));
+        }
+    }
+    let view = View::with(view.c, left);
+    mend_names(cx, &view, &same);
+    let none = Lines::default();
+    for (si, name, axis, taken) in brought {
+        let lines = view.lines(&name).unwrap_or(&none);
+        for h in taken {
+            let place = lines.range_to_book(span(axis, h.file, 1)).start;
+            dress_lines(cx, &view, si, axis, if axis == Axis::Rows { place.row } else { place.col }, h.gone, styles)?;
+        }
+    }
+    Ok(view)
 }
 
 /// Takes the file's side of every difference it can: not cells locked on a protected sheet, nor
 /// formulas linked to other workbooks, nor the last visible sheet.
 pub(crate) fn accept_all(cx: &mut Ctx, c: &Compare) -> Result<()> {
     let mut styles = Styles::default();
+    let view = take_all_lines(cx, View::new(&cx.wb, c), &mut styles)?;
     // Cells an array formula filled come to light when it goes, so the cells take another pass.
     for _ in 0..3 {
         let mut taken = 0;
         for si in 0..cx.wb.sheets.len() {
             let Some(now) = cx.wb.sheets.get(si).cloned() else { continue };
-            let Some(before) = sheet_named(&c.other, &now.name) else { continue };
-            let rejected = c.rejected_in(&now.name);
-            let cells: Vec<CellRef> = differing(&now, before).map(|d| d.0).filter(|x| !rejected.iter().any(|r| r.contains(*x))).collect();
+            let cells = view.differing(&now);
             if !cells.is_empty() {
-                taken += take_cells(cx, c, si, &cells, &mut styles, true)?;
+                taken += take_cells(cx, &view, si, &cells, &mut styles, true)?;
             }
         }
         if taken == 0 {
@@ -109,13 +264,14 @@ pub(crate) fn accept_all(cx: &mut Ctx, c: &Compare) -> Result<()> {
     if cx.wb.protected_structure {
         return Ok(());
     }
-    let sheets =
-        |wb: &Workbook, kind: ChangeKind| -> Vec<Change> { all(wb, c).into_iter().filter(|x| x.what == What::Sheet && x.kind == kind).collect() };
+    let sheets = |wb: &Workbook, kind: ChangeKind| -> Vec<Change> {
+        diff_up_to(wb, &view, usize::MAX).0.into_iter().filter(|x| x.what == What::Sheet && x.kind == kind).collect()
+    };
     // From the last, so that those that go together keep the file's order and the places hold.
     for x in sheets(&cx.wb, ChangeKind::Inserted).iter().rev() {
         // One whose tables' names are taken is left in the list.
-        if table_conflict(&cx.wb, &c.other, &x.name).is_none() {
-            bring_sheet(cx, c, &x.name, x.sheet)?;
+        if table_conflict(&cx.wb, &view.other, &x.name).is_none() {
+            bring_sheet(cx, &view, &x.name, x.sheet)?;
         }
     }
     for x in sheets(&cx.wb, ChangeKind::Deleted).iter().rev() {
@@ -124,10 +280,6 @@ pub(crate) fn accept_all(cx: &mut Ctx, c: &Compare) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn sheet_named<'a>(wb: &'a Workbook, name: &str) -> Option<&'a Arc<Sheet>> {
-    wb.sheets.iter().find(|s| s.name.to_lowercase() == name.to_lowercase())
 }
 
 fn check_structure(wb: &Workbook) -> Result<()> {
@@ -141,7 +293,7 @@ fn can_lose(wb: &Workbook, i: usize) -> bool {
 
 /// Puts what the file has in `cells` of sheet `si`, which keep their format. With `skip`, one that
 /// can't be changed is left as it is; without, it is an error. How many were changed.
-fn take_cells(cx: &mut Ctx, c: &Compare, si: usize, cells: &[CellRef], styles: &mut Styles, skip: bool) -> Result<usize> {
+fn take_cells(cx: &mut Ctx, c: &View, si: usize, cells: &[CellRef], styles: &mut Styles, skip: bool) -> Result<usize> {
     let Some(now) = cx.wb.sheet(si).cloned() else { return Ok(0) };
     let Some(before) = sheet_named(&c.other, &now.name) else { return Ok(0) };
     let protected = now.is_protected();
@@ -152,9 +304,11 @@ fn take_cells(cx: &mut Ctx, c: &Compare, si: usize, cells: &[CellRef], styles: &
         let locked = protected
             && cx.wb.styles.get(now.style_id(at)).protection.locked
             && crate::cmd::locked_cell_error(&now, at, cx.unlocked_ranges).is_some();
-        // Without `skip`, the commit says why a locked cell can't change.
-        if skip && locked {
-            continue;
+        if locked {
+            if skip {
+                continue;
+            }
+            return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
         }
         let new = before.cell(at).filter(|x| Content::of(x).is_some());
         if new.and_then(|x| x.formula.as_ref()).is_some_and(|f| linked(f)) {
@@ -219,9 +373,10 @@ fn table_conflict(wb: &Workbook, other: &Workbook, name: &str) -> Option<String>
 
 /// Adds the file's sheet `name` at `at`, with its formats, tables, charts and pictures, its own
 /// names and those its formulas use that the open workbook doesn't have. Formulas linked to other
-/// workbooks come as their saved results unless both have the same links. What the file holds that GridCraft only keeps for saving
-/// (ActiveX controls, embedded objects…) stays behind, as when a sheet is copied.
-fn bring_sheet(cx: &mut Ctx, c: &Compare, name: &str, at: usize) -> Result<()> {
+/// workbooks come as their saved results unless both have the same links. What the file holds that
+/// GridCraft only keeps for saving (ActiveX controls, embedded objects…) stays behind, as when a
+/// sheet is copied.
+fn bring_sheet(cx: &mut Ctx, c: &View, name: &str, at: usize) -> Result<()> {
     let Some(source) = sheet_named(&c.other, name) else { return Ok(()) };
     if let Some(t) = table_conflict(&cx.wb, &c.other, name) {
         return Err(EngineError::Other(format!("The sheet has a table named {t}, and the open workbook uses that name.")));
