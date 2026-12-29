@@ -49,3 +49,13 @@ fn repeated_sheet_names_are_repaired_without_rescans() {
         assert_eq!(names.unique("Data", i), format!("Data ({i})"));
     }
 }
+
+/// A comma in a sheet's name is not one between areas.
+#[test]
+fn print_ranges_of_a_sheet_with_a_comma_in_its_name() {
+    use crate::read::{parse_print_area, parse_print_titles};
+    let area = |s: &str| gridcraft_core::RangeRef::parse(s);
+    assert_eq!(parse_print_area("'Sales, ''West'''!$A$1:$C$10"), area("A1:C10"));
+    assert_eq!(parse_print_area("'Sales, West'!$B$2,'Sales, West'!$D$4"), area("B2"));
+    assert_eq!(parse_print_titles("'Sales, West'!$A:$B,'Sales, West'!$1:$2"), (Some((0, 1)), Some((0, 1))));
+}
