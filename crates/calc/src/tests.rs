@@ -4117,6 +4117,55 @@ fn opt_in_recalculates_scalar_if_and_keeps_a_saved_scalar_for_an_unavailable_arr
 }
 
 #[test]
+fn opening_a_file_keeps_the_saved_results_of_formulas_that_fail_here() {
+    let saved = || {
+        let mut t = T::new();
+        let sh = t.wb.sheet_mut(0).unwrap();
+        sh.set_value(c("A1"), Value::Number(2.0));
+        for (at, formula, value) in [
+            ("B1", "=DATEVALUE(\"31/12/2020\")+A1", Value::Number(44198.0)),
+            ("B2", "=IFERROR(B1+1,0)", Value::Number(44199.0)),
+            ("B3", "=IF(gone=1,\"\",gone)", Value::text("Title")),
+            ("B4", "=gone+NOW()", Value::Number(5.0)),
+            ("B5", "=A1/0", Value::Error(CellError::Div0)),
+            ("B6", "=A1+1", Value::Number(90.0)),
+            ("B7", "=gone", Value::Empty),
+            ("B8", "=B8", Value::Number(1.0)),
+        ] {
+            sh.cells.set(c(at), Cell { value, ..Cell::formula(Formula::new(formula)) });
+        }
+        t
+    };
+    let mut t = saved();
+    assert_eq!(t.calc.recalc_opened(&mut t.wb), []);
+    assert_eq!(t.num("B1"), 44198.0);
+    assert_eq!(t.num("B2"), 44199.0);
+    assert_eq!(t.get("B3"), Value::text("Title"));
+    assert_eq!(t.get("B4"), Value::Error(CellError::Name), "volatile");
+    assert_eq!(t.get("B5"), Value::Error(CellError::Div0));
+    assert_eq!(t.num("B6"), 3.0, "a formula that calculates shows its result");
+    assert_eq!(t.get("B7"), Value::Error(CellError::Name), "nothing saved");
+    assert_eq!(t.get("B8"), Value::Error(CellError::Circ));
+    // Everything is calculated again, as after inserting a row: the same.
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 44198.0);
+    assert_eq!(t.get("B3"), Value::text("Title"));
+    // Another cell changes: the saved results stay. What they read changes: they are calculated.
+    t.set("D1", "1");
+    assert_eq!(t.num("B1"), 44198.0);
+    t.set("A1", "3");
+    assert_eq!(t.get("B1"), Value::Error(CellError::Value));
+    assert_eq!(t.num("B2"), 0.0);
+    assert_eq!(t.get("B3"), Value::text("Title"));
+
+    let mut t = saved();
+    t.wb.recalc_on_open = true;
+    t.calc.recalc_opened(&mut t.wb);
+    assert_eq!(t.get("B3"), Value::Error(CellError::Name));
+    assert_eq!(t.num("B2"), 0.0);
+}
+
+#[test]
 fn opt_in_keeps_the_saved_result_of_what_reads_a_missing_workbook() {
     use crate::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
 

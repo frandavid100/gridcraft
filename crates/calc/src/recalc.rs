@@ -30,6 +30,7 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
 }
 
 mod graph;
+mod held;
 mod pass_host;
 mod saved_formulas;
 
@@ -37,6 +38,7 @@ mod saved_formulas;
 use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
+use held::HeldResults;
 use pass_host::{PassHost, spills_as_before};
 use saved_formulas::SavedFormula;
 pub use saved_formulas::SavedFormulaReason;
@@ -70,6 +72,9 @@ pub struct Calc {
     saved_formulas: HashMap<Key, SavedFormula>,
     /// The saved formulas as they were loaded: undo can bring one back after an edit moved it.
     loaded_formulas: HashMap<Key, SavedFormula>,
+    /// The formulas that show the result their file had, because they give an error here
+    /// ([`Self::recalc_opened`]).
+    held: HeldResults,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -183,6 +188,7 @@ impl Default for Calc {
             iterative: false,
             saved_formulas: HashMap::default(),
             loaded_formulas: HashMap::default(),
+            held: HeldResults::default(),
         }
     }
 }
@@ -280,6 +286,20 @@ impl Calc {
         self.recalc_all_recording(wb, Some(&mut retained));
         let mut retained: Vec<_> = retained.into_iter().collect();
         retained.sort_by_key(|&((sheet, at), _)| (sheet, at.row, at.col));
+        retained
+    }
+
+    /// [`Self::recalc_all_with_saved_unavailable`] for a file just opened, which also keeps the
+    /// saved result of a formula that gives an error here. Excel shows the results in the file
+    /// and calculates a formula again when something it reads changes, or on each calculation if
+    /// it is volatile: until then `=DATEVALUE("12/31/2020")` shows its date in Spain, and a
+    /// formula whose name was deleted shows what it last found. An edit that reaches the formula
+    /// calculates it as usual. Files that ask to be calculated on opening are.
+    pub fn recalc_opened(&mut self, wb: &mut Workbook) -> Vec<(Key, SavedFormulaReason)> {
+        self.held = HeldResults::default();
+        self.held.opening = !wb.recalc_on_open && !wb.calc.iterative;
+        let retained = self.recalc_all_with_saved_unavailable(wb);
+        self.held.opening = false;
         retained
     }
 
@@ -484,6 +504,7 @@ impl Calc {
                 sh.spill_ranges.clear();
             }
         }
+        self.find_stale(wb, &[], &[]);
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.standing = Standing { held: true, keys: held, areas };
         self.run_and_resolve(wb, all, true, retained);
@@ -495,6 +516,7 @@ impl Calc {
     fn run_and_resolve(&mut self, wb: &mut Workbook, dirty: Vec<Key>, full: bool, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         let unindexed = Self::unindexed_reports(wb);
         self.run(wb, dirty, full, retained);
+        self.held.stale = None;
         if unindexed > 0 && Self::unindexed_reports(wb) < unindexed {
             self.resolve_indexed_readers(wb);
         }
@@ -704,6 +726,7 @@ impl Calc {
         }
         let t0 = prof_now();
         let dirty = self.dirty_closure(wb, &seeds, &areas);
+        self.find_stale(wb, &seeds, &areas);
         let t1 = prof_now();
         let n = dirty.len();
         self.run_and_resolve(wb, dirty, false, None);
@@ -715,6 +738,21 @@ impl Calc {
     /// The formulas to recalculate after `seeds` and every cell of `areas` changed: the seeds
     /// that are formulas, and everything that reads them, directly or through other formulas.
     fn dirty_closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)]) -> Vec<Key> {
+        self.closure(wb, seeds, areas, &self.graph.dynamic).into_iter().collect()
+    }
+
+    /// Before a pass: finds the formulas that can't show the result their file had any more, as
+    /// something they read changed or is volatile.
+    fn find_stale(&mut self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)]) {
+        self.held.stale = self.held.any().then(|| {
+            let mut names = HashMap::default();
+            let volatile = self.graph.dynamic.iter().copied().filter(|&k| held::is_volatile(wb, k, &mut names)).collect();
+            self.closure(wb, seeds, areas, &volatile)
+        });
+    }
+
+    /// `seeds`, the formulas in `areas`, those of `always`, and everything that reads them.
+    fn closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)], always: &HashSet<Key>) -> HashSet<Key> {
         let mut seen: HashSet<Key> = HashSet::default();
         let mut queue: VecDeque<Key> = VecDeque::new();
         // Each range-index entry is listed once in the whole walk: many changed cells under one
@@ -750,7 +788,7 @@ impl Calc {
                 }
             }
         }
-        for k in &self.graph.dynamic {
+        for k in always {
             if seen.insert(*k) {
                 queue.push_back(*k);
             }
@@ -764,7 +802,7 @@ impl Calc {
                 }
             }
         }
-        seen.into_iter().collect()
+        seen
     }
 
     /// Evaluates the dirty set and writes results (and spills) back.
@@ -816,12 +854,14 @@ impl Calc {
             let tp = prof_now();
             let unconfirmed = self.saved_formulas.values().any(|saved| !saved.confirmed);
             let mut used = HashMap::default();
+            let kept;
             let (results, spills, cycles) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
                 if !self.saved_formulas.is_empty() {
                     host.saved_formulas = Some(&self.saved_formulas);
                     host.retained = if unconfirmed { Some(&mut used) } else { retained.as_deref_mut() };
                 }
+                host.held = Some(&self.held).filter(|held| held.stale.is_some());
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
@@ -833,8 +873,10 @@ impl Calc {
                         eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
                     }
                 }
+                kept = std::mem::take(&mut host.kept);
                 (host.results, host.spills, host.cycles)
             };
+            self.held.keep(wb, &kept);
             self.rng = rng;
             if unconfirmed {
                 self.confirm_saved(&dirty, &used);

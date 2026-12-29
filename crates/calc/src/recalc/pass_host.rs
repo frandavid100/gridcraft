@@ -39,6 +39,9 @@ pub(super) struct PassHost<'a> {
     pub(super) results: HashMap<Key, Value>,
     pub(super) saved_formulas: Option<&'a HashMap<Key, SavedFormula>>,
     pub(super) retained: Option<&'a mut HashMap<Key, SavedFormulaReason>>,
+    /// The results from the file that formulas giving an error here show, and those this pass kept.
+    pub(super) held: Option<&'a super::held::HeldResults>,
+    pub(super) kept: Vec<Key>,
     pending: HashSet<Key>,
     in_progress: HashSet<Key>,
     /// New spills found during the pass: anchor → array.
@@ -131,6 +134,8 @@ impl<'a> PassHost<'a> {
             results: HashMap::with_capacity_and_hasher(exprs.len(), Default::default()),
             saved_formulas: None,
             retained: None,
+            held: None,
+            kept: Vec::new(),
             pending: exprs.keys().copied().collect(),
             in_progress: HashSet::default(),
             spills: HashMap::default(),
@@ -451,6 +456,16 @@ impl PassHost<'_> {
             value
         } else {
             v
+        };
+        let v = match v {
+            Value::Error(e) if e != CellError::Circ => match self.held.and_then(|held| held.result(self.wb, k)) {
+                Some(saved) => {
+                    self.kept.push(k);
+                    saved
+                }
+                None => v,
+            },
+            _ => v,
         };
         // A legacy array formula fills the range it was entered in.
         let legacy = self.wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.array);

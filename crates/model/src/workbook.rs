@@ -575,6 +575,10 @@ pub struct Workbook {
     /// the links in memory are still written for the old one. Not in JSON.
     #[serde(skip)]
     pub source_path: Option<std::path::PathBuf>,
+    /// The file asks for a full calculation when opened (`fullCalcOnLoad`): the results in it
+    /// may be placeholders of the program that wrote it. Not in JSON.
+    #[serde(skip)]
+    pub recalc_on_open: bool,
 }
 
 fn is_all(s: &ShowObjects) -> bool {
@@ -929,6 +933,7 @@ impl Workbook {
             region: gridcraft_core::region::default_region(),
             unnamed_series: unnamed_series(),
             source_path: None,
+            recalc_on_open: false,
         }
     }
     /// The defined names for writing. Every write to them goes through here, which moves

@@ -16,7 +16,7 @@ mod call;
 mod format;
 mod lambda;
 mod reference_fns;
-mod special;
+pub(crate) mod special;
 
 use array::{binary_scalar_snapped, map_unary};
 pub use array::{binary_values, zip2};

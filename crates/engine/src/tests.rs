@@ -10913,6 +10913,39 @@ fn opt_in_recalculates_manual_xlsx_if_when_the_unavailable_arm_is_skipped() {
     assert_eq!(value(&loaded, "E1"), Value::Number(11.0));
 }
 
+#[test]
+fn a_file_keeps_the_saved_results_of_formulas_that_fail_here_through_other_edits() {
+    use gridcraft_model::{Cell, Formula, Workbook};
+
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.set_value(CellRef::parse("A3").unwrap(), Value::Number(1.0));
+    // Written where days come first.
+    let date = Cell { value: Value::Number(44197.0), ..Cell::formula(Formula::new("=DATEVALUE(\"31/12/2020\")+A3")) };
+    sheet.cells.set(CellRef::parse("B3").unwrap(), date);
+    sheet.cells.set(CellRef::parse("C3").unwrap(), Cell::formula(Formula::new("=IFERROR(B3*2,0)")));
+    let mut d = crate::DocState::from_saved(wb, None, "dates.xlsx".into(), crate::Trust::FromFile);
+    let mut wb = (*d.wb).clone();
+    let mut calc = gridcraft_calc::Calc::new();
+    calc.recalc_opened(&mut wb);
+    d.calc = calc;
+    d.wb = std::sync::Arc::new(wb);
+    let mut s = Session::new();
+    s.add_document(d);
+    let v = |s: &Session, at: &str| s.active().unwrap().wb.sheet(0).unwrap().value(CellRef::parse(at).unwrap());
+    let (date, error) = (Value::Number(44197.0), Value::Error(gridcraft_core::CellError::Value));
+    assert_eq!((v(&s, "B3"), v(&s, "C3")), (date.clone(), Value::Number(88394.0)));
+
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!((v(&s, "B4"), v(&s, "C4")), (date.clone(), Value::Number(88394.0)));
+    s.execute("cell.set", json!({"cell": "E1", "value": "5"})).unwrap();
+    assert_eq!(v(&s, "B4"), date);
+    s.execute("cell.set", json!({"cell": "A4", "value": "2"})).unwrap();
+    assert_eq!((v(&s, "B4"), v(&s, "C4")), (error, Value::Number(0.0)));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((v(&s, "B4"), v(&s, "C4")), (date, Value::Number(88394.0)));
+}
+
 const ACTIVE_CHART_PLOT: &str = concat!(
     r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>"#,
     r#"<c:pieChart><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Data!$A$1</c:f>"#,

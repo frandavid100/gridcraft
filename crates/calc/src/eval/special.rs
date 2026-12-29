@@ -720,9 +720,15 @@ fn call_reads(wb: &Workbook, sheet: usize, written: &str, args: &[Expr], in_defi
             _ => *dynamic = true,
         }
     }
-    if matches!(n, "INDIRECT" | "OFFSET" | "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY" | "CELL" | "INFO") {
+    if is_volatile_call(n) {
         *dynamic = true;
     }
+}
+
+/// Whether a call reads something that changes without any cell changing, or cells known only
+/// when it is evaluated. `name` as the registry has it.
+pub(crate) fn is_volatile_call(name: &str) -> bool {
+    matches!(name, "INDIRECT" | "OFFSET" | "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY" | "CELL" | "INFO")
 }
 
 #[cfg(test)]
