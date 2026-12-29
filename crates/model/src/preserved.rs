@@ -289,6 +289,76 @@ impl Preserved {
     }
 }
 
+impl Preserved {
+    /// The same content with the references of its charts rewritten: `rewrite` for the formulas of
+    /// the chart parts, `rewrite_chart` for each embedded chart as it was read that `changes`.
+    /// `None` when nothing changes.
+    pub(crate) fn rewrite_charts(
+        &self,
+        changes: &dyn Fn(&Chart) -> bool,
+        rewrite_chart: &dyn Fn(&mut Chart),
+        rewrite: &dyn Fn(&mut String) -> bool,
+    ) -> Option<Preserved> {
+        let parts = |list: &[PreservedPart]| -> Vec<(usize, Arc<[u8]>)> {
+            let charts = list.iter().enumerate().filter(|(_, p)| p.content_type.contains("chart"));
+            charts.filter_map(|(i, p)| Some((i, rewrite_formulas(&p.data, rewrite)?.into()))).collect()
+        };
+        let set = |list: &mut [PreservedPart], new: Vec<(usize, Arc<[u8]>)>| {
+            for (i, data) in new {
+                if let Some(p) = list.get_mut(i) {
+                    p.data = data;
+                }
+            }
+        };
+        let own = parts(&self.parts);
+        let charts: Vec<_> = self.charts.iter().map(|c| (changes(&c.chart), parts(&c.parts))).collect();
+        let drawing = self.drawing.as_ref().and_then(|d| d.rewrite_charts(changes, rewrite_chart, rewrite));
+        if own.is_empty() && drawing.is_none() && charts.iter().all(|(chart, parts)| !chart && parts.is_empty()) {
+            return None;
+        }
+        let mut out = self.clone();
+        set(&mut out.parts, own);
+        for (c, (chart, parts)) in out.charts.iter_mut().zip(charts) {
+            if chart {
+                rewrite_chart(&mut c.chart);
+            }
+            set(&mut c.parts, parts);
+        }
+        if let Some(d) = drawing {
+            out.drawing = Some(Box::new(d));
+        }
+        Some(out)
+    }
+}
+
+/// A chart part with `rewrite` applied to the text of its formulas (`c:f`, and `c15:f` and
+/// `c15:sqref` in its extensions), the rest byte for byte. `None` when nothing changes, or when
+/// the part isn't UTF-8.
+fn rewrite_formulas(data: &[u8], rewrite: &dyn Fn(&mut String) -> bool) -> Option<Vec<u8>> {
+    let xml = std::str::from_utf8(data).ok()?;
+    let (mut out, mut done, mut at) = (String::new(), 0, 0);
+    while let Some((tag, text)) = xml.get(at..).and_then(|rest| rest.split_once('<')?.1.split_once('>')) {
+        let start = xml.len() - text.len();
+        at = start;
+        let name = tag.split(|c: char| c.is_ascii_whitespace()).next().unwrap_or_default();
+        if tag.ends_with('/') || !matches!(name.rsplit(':').next(), Some("f" | "sqref")) {
+            continue;
+        }
+        let Some((text, _)) = text.split_once('<') else { break };
+        let mut formula = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+        if rewrite(&mut formula) {
+            out.push_str(xml.get(done..start)?);
+            out.push_str(&formula.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+            done = start + text.len();
+        }
+        at = start + text.len();
+    }
+    (done > 0).then(|| {
+        out.push_str(xml.get(done..).unwrap_or_default());
+        out.into_bytes()
+    })
+}
+
 /// A kept part the reader could not keep: its package name, its unpacked size and why it was
 /// dropped.
 ///

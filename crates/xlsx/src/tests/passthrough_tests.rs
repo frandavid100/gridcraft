@@ -1123,6 +1123,7 @@ fn formulas_name_the_sheets_a_chart_plots() {
     assert_eq!(sheet_names_in("'My ''Sheet'!$A$1,Data!$B$1"), ["My 'Sheet", "Data"]);
     assert_eq!(sheet_names_in("SUM(Data!A1:A3,'Other sheet'!B2)"), ["Data", "Other sheet"]);
     assert!(sheet_names_in("[1]Ext!A1").is_empty() && sheet_names_in("[1]Ext!A1:A3").is_empty());
+    assert!(sheet_names_in("Gone!#REF!").is_empty() && sheet_names_in("'Gone too'!#REF!").is_empty());
     assert!(sheet_names_in("Name").is_empty() && sheet_names_in("").is_empty());
 }
 
@@ -2115,6 +2116,42 @@ fn a_kept_chart_naming_a_renamed_or_deleted_sheet_is_written_from_the_model() {
     wb.sheet_mut(1).unwrap().name = "NOTES".into();
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     assert_eq!(u.text(&written_chart(&u)), chart, "sheet names compare as Excel does, ignoring case");
+}
+
+#[test]
+fn kept_charts_and_chart_sheets_follow_a_reference_edit() {
+    let rename = |wb: &mut gridcraft_model::Workbook| {
+        wb.sheet_mut(0).unwrap().name = "R & D".into();
+        wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Data", "R & D"));
+    };
+    // Only the references change in the chart's part, the title's included.
+    let chart = formatted_chart_xml();
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    rename(&mut wb);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    assert_eq!(u.text(&written_chart(&u)), chart.replace("<c:f>Data!", "<c:f>'R &amp; D'!"));
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    wb.sheet_mut(1).unwrap().name = "Titles".into();
+    wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Notes", "Titles"));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    assert_eq!(u.text(&written_chart(&u)), chart.replace("Notes!", "Titles!"));
+    // A chart sheet too.
+    let (mut wb, _) = read_xlsx(&chartsheet_package()).unwrap();
+    rename(&mut wb);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    assert_eq!(written_sheets(&u).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["R & D", "Chart1", "More", "Spare", "Last"]);
+    assert!(!u.find(chart_xml("'R &amp; D'!$A$1:$A$3").as_bytes()).is_empty());
+    assert!(!u.find(chart_xml("'More'!$A$1").as_bytes()).is_empty(), "the other keeps its bytes");
+}
+
+#[test]
+fn a_kept_chart_with_a_reference_broken_in_the_file_is_kept() {
+    let chart = formatted_chart_xml().replace("Notes!$A$1", "Gone!#REF!");
+    let (wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    assert_eq!(u.text(&written_chart(&u)), chart);
 }
 
 #[test]

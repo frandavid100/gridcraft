@@ -421,10 +421,14 @@ fn qualifiers_in(formula: &str) -> Vec<String> {
             }
         }
         if at(i) == Some('!') {
-            if !name.is_empty() {
+            i += 1;
+            // Cells deleted before the file was saved (`Data!#REF!`): Excel keeps such a reference
+            // even when the sheet is gone too, so it says nothing about the sheets there are.
+            if "#REF!".chars().zip(i..).all(|(c, k)| at(k) == Some(c)) {
+                i += "#REF!".len();
+            } else if !name.is_empty() {
                 names.push(name);
             }
-            i += 1;
         } else if i == start {
             i += 1;
         }
