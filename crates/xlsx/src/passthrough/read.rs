@@ -626,6 +626,13 @@ impl KeptReader {
             Some(id.to_string())
         })
         .ok_or("it refers to a missing relationship")?;
+        // A diagram's data names the drawing's relationship to what the diagram looks like.
+        for data in roots.clone().iter().filter(|r| !r.external && is_kind(r, &["diagramData"])) {
+            let part = cx.pkg.read(&data.target).map_err(|e| e.to_string())?.unwrap_or_default();
+            if let Some(look) = super::diagram_look(&part).and_then(|id| rels.get(id.as_str())).filter(|r| ids.insert(r.id.clone())) {
+                roots.push((*look).clone());
+            }
+        }
         // Each group takes a part slot too, so the number of them is bounded. Its parts get what
         // is left then.
         let before = (self.budget, self.parts_left);

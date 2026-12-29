@@ -1,6 +1,6 @@
 //! Shapes and pictures keep in a save what the model doesn't hold, whatever else changes in them.
 
-use gridcraft_model::{Color, ShapeKind, Workbook};
+use gridcraft_model::{Color, GroupPart, ShapeKind, Workbook};
 
 use super::kept_groups::{package, with_parts};
 use crate::package::Package;
@@ -249,4 +249,50 @@ fn an_emf_picture_is_read_as_a_drawing() {
     assert!(std::rc::Rc::ptr_eq(&drawing, &metafile(image).unwrap()));
     image.data = std::sync::Arc::new(emf(false)[..100].to_vec());
     assert!(metafile(image).is_none(), "cut short");
+}
+
+/// A diagram (SmartArt) is kept with its parts, and shown as its drawing part says.
+#[test]
+fn diagrams_are_kept_and_shown() {
+    let frame = r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Diagram 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId1" r:lo="rId2" r:qs="rId3" r:cs="rId4"/></a:graphicData></a:graphic></xdr:graphicFrame>"#;
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = [
+        ("rId1", "diagramData", "../diagrams/data1.xml"),
+        ("rId2", "diagramLayout", "../diagrams/layout1.xml"),
+        ("rId3", "diagramQuickStyle", "../diagrams/quickStyle1.xml"),
+        ("rId4", "diagramColors", "../diagrams/colors1.xml"),
+        ("rId7", "diagramDrawing", "../diagrams/drawing1.xml"),
+        ("rId8", "image", "../media/image1.png"),
+    ];
+    let drawing =
+        format!("{HEAD}{}{}</xdr:wsDr>", anchored(&PICTURE.replace("rId3", "rId8").replace(r#"<a:hlinkClick r:id="rId2"/>"#, "")), anchored(frame));
+    let part = |name: &str, body: &str| {
+        (
+            format!("xl/diagrams/{name}1.xml"),
+            format!(r#"<dgm:{name} xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram">{body}</dgm:{name}>"#),
+        )
+    };
+    let dsp = "http://schemas.microsoft.com/office/drawing/2008/diagram";
+    let look = format!(
+        r#"<dsp:drawing xmlns:dsp="{dsp}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/><dsp:sp modelId="{{A}}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="95250" y="19050"/><a:ext cx="952500" cy="190500"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r><a:t>Head</a:t></a:r></a:p></dsp:txBody></dsp:sp></dsp:spTree></dsp:drawing>"#
+    );
+    let data = format!(
+        r#"<dgm:extLst><a:ext xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" uri="x"><dsp:dataModelExt xmlns:dsp="{dsp}" relId="rId7" minVer="y"/></a:ext></dgm:extLst>"#
+    );
+    let mut parts = vec![part("data", &data), part("layout", ""), part("quickStyle", ""), part("colors", "")];
+    parts.push(("xl/diagrams/drawing1.xml".into(), look));
+    let more: Vec<(&str, String)> = parts.iter().map(|(n, x)| (n.as_str(), x.clone())).collect();
+    let bytes = with_parts(&package(&format!("{kind}/officeDocument"), &drawing, &rels), &more);
+    let shown = |bytes: &[u8]| {
+        let (wb, rep) = read_xlsx(bytes).unwrap();
+        assert!(!rep.warnings.iter().any(|w| w.contains("skipped")), "{:?}", rep.warnings);
+        let [object] = wb.sheet(0).unwrap().kept_objects.as_slice() else { panic!("one diagram") };
+        let [GroupPart::Shape(shape)] = object.parts.as_slice() else { panic!("{:?}", object.parts) };
+        assert_eq!((shape.kind, shape.text.as_str(), shape.fill), (ShapeKind::RoundedRectangle, "Head", Color::Rgb(0x4472C4)));
+        let (a, at) = (&shape.anchor, &object.anchor);
+        assert_eq!((a.dx - at.dx, a.dy - at.dy, a.width, a.height), (10.0, 2.0, 100.0, 20.0));
+        wb
+    };
+    let saved = write_xlsx(&shown(&bytes)).unwrap();
+    shown(&write_xlsx(&shown(&saved)).unwrap());
 }

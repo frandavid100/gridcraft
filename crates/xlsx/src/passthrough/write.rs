@@ -564,6 +564,15 @@ pub fn write_groups(sheet: &Sheet, d: &Preserved, drawing_rels: &mut Rels, out: 
     let names = write_parts(out, &d.parts);
     let mut ids = attach(drawing_rels, &d.rels, &names);
     ids.insert(String::new(), String::new());
+    for data in d.rels.iter().filter(|r| !r.external && is_kind(r, &["diagramData"])) {
+        let Some(data) = d.parts.iter().find(|p| normalize(&p.name) == normalize(&data.target)) else { continue };
+        let Some(id) = super::diagram_look(&data.data).and_then(|id| ids.get(&id).map(|new| (id, new.clone()))) else { continue };
+        let Some(name) = names.get(&normalize(&data.name)) else { continue };
+        if let Some((_, bytes)) = out.parts.iter_mut().rev().find(|(n, _)| n == name) {
+            let text = String::from_utf8_lossy(bytes).replace(&format!(" relId=\"{}\"", id.0), &format!(" relId=\"{}\"", id.1));
+            *bytes = text.into_bytes();
+        }
+    }
     let moved = |i: usize, xml: String| match sheet.kept_objects.iter().find(|o| o.element == i && o.anchor != o.read) {
         Some(o) => crate::drawing::move_anchor(xml, sheet, &o.anchor),
         None => xml,

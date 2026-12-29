@@ -126,7 +126,7 @@ impl Sst {
 
 /// Package being assembled.
 pub struct Out {
-    parts: Vec<(String, Vec<u8>)>,
+    pub(crate) parts: Vec<(String, Vec<u8>)>,
     overrides: Vec<(String, String)>,
     defaults: BTreeMap<String, String>,
     pub dxfs: Vec<Style>,

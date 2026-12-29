@@ -176,10 +176,19 @@ const CHART_GRAPH: &[&str] = &["chart", "chartstyle", "chartcolorstyle", "chartu
 /// group keeps as they are.
 const GROUP_GRAPH: &[&str] = &["chart", "chartex", "chartstyle", "chartcolorstyle", "chartusershapes"];
 
+/// The relationship of the drawing that a diagram's data part names (`dataModelExt`): to the
+/// drawing part with the shapes the diagram was last seen as.
+pub(crate) fn diagram_look(data: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(data).ok()?;
+    let ext = text.split_once(":dataModelExt ")?.1.split('>').next()?;
+    let id = format!(" {ext}").split_once(" relId=\"")?.1.split('"').next()?.to_string();
+    (!id.is_empty()).then_some(id)
+}
+
 /// Elements in a group that name content outside it other than by a relationship of the group: a
-/// form control its VML shape, a diagram the drawing's relationship
-/// to its picture. That content is rewritten or renumbered, so such a group can't be kept.
-pub(crate) const GROUP_TIES: &[&str] = &["compatExt", "relIds"];
+/// form control its VML shape. That content is rewritten or renumbered, so such a group can't be
+/// kept.
+pub(crate) const GROUP_TIES: &[&str] = &["compatExt"];
 
 /// Part-name prefixes (lower case) GridCraft's writer never produces: kept parts there keep their
 /// original names. Anything else is renamed so it can't collide with written parts.

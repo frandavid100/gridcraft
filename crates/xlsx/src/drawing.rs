@@ -157,18 +157,22 @@ pub(crate) fn mime_for(name: &str) -> &'static str {
     }
 }
 
-pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
-    let Some(bytes) = cx.pkg.read(part)? else {
-        cx.warn(format!("missing part {part}"));
-        return Ok(());
-    };
+fn parse(bytes: &[u8]) -> Result<craft_xml::El, craft_xml::Error> {
     let opts = craft_xml::Options::canonical(&craft_xlsx::ns::CANONICAL).with_limits(craft_xml::Limits {
         max_input: crate::package::MAX_PART as usize,
         max_depth: crate::xml::MAX_DEPTH,
         max_nodes: crate::xml::MAX_XML_NODES,
         ..craft_xml::Limits::DEFAULT
     });
-    let root = match opts.parse(&bytes) {
+    opts.parse(bytes)
+}
+
+pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
+    let Some(bytes) = cx.pkg.read(part)? else {
+        cx.warn(format!("missing part {part}"));
+        return Ok(());
+    };
+    let root = match parse(&bytes) {
         Ok(r) => r,
         Err(e) if e.is_limit() => return Err(IoError::TooLarge(format!("{part}: {e}"))),
         Err(e) => {
@@ -300,10 +304,14 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     } else if gd.child("slicer").is_some() || gd.child("timeslicer").is_some() {
                         slicers.push((child, n));
                         kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts: vec![] });
+                    } else if gd.child("relIds").is_some() && craft_a.object.name == "xdr:graphicFrame" {
+                        groups.push((child, n));
+                        let parts = group::diagram(cx, &rels, &craft_a.object, &anchor)?;
+                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts });
                     } else if uri.contains("chartex") || uri.contains("chartEx") {
                         cx.warn(format!("a histogram, waterfall, treemap… chart without its chart part was skipped ({part}, object {n})"));
                     } else {
-                        cx.warn(format!("an embedded object (SmartArt, OLE…) was skipped ({part}, object {n})"));
+                        cx.warn(format!("an embedded object was skipped ({part}, object {n})"));
                     }
                 }
                 "sp" | "cxnSp" => {

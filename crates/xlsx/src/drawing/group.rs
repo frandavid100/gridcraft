@@ -48,6 +48,34 @@ pub fn parts(cx: &mut Ctx<'_>, rels: &[Rel], keeper: &mut Keeper, group: &El, an
     Ok(out)
 }
 
+/// What the diagram (SmartArt) in `frame`, a graphic frame at `anchor`, looks like: the shapes
+/// that the application that laid it out left beside its data.
+pub fn diagram(cx: &mut Ctx<'_>, rels: &[Rel], frame: &El, anchor: &Anchor) -> Result<Vec<GroupPart>, IoError> {
+    let target = |id: &str| rels.iter().find(|r| r.id == id && !r.external).map(|r| r.target.clone());
+    let data = frame.descendants().find(|e| e.local() == "relIds").and_then(|e| target(e.attr("r:dm")?));
+    let Some(data) = data.map(|t| cx.pkg.read(&t)).transpose()?.flatten() else { return Ok(vec![]) };
+    let Some(part) = crate::passthrough::diagram_look(&data).and_then(|id| target(&id)) else { return Ok(vec![]) };
+    let Some(bytes) = cx.pkg.read(&part)? else { return Ok(vec![]) };
+    let Ok(mut root) = super::parse(&bytes) else { return Ok(vec![]) };
+    as_sheet_objects(&mut root);
+    let Some(tree) = root.child("xdr:spTree") else { return Ok(vec![]) };
+    let rels = cx.pkg.rels(&part)?;
+    let mut keeper = Keeper::new(crate::passthrough::link_rels(cx, &part));
+    let size = [0.0, 0.0, f64::from(anchor.width) * EMU_PER_PX, f64::from(anchor.height) * EMU_PER_PX];
+    let mut out = vec![];
+    children(cx, &rels, &mut keeper, tree, anchor, Space { from: size, to: size }, 0, &mut out)?;
+    Ok(out)
+}
+
+/// The names of a diagram's drawing (`dsp:sp`) as those of a sheet's (`xdr:sp`). The parser names
+/// the elements of a namespace it doesn't know `?:`.
+fn as_sheet_objects(e: &mut El) {
+    if let Some(local) = e.name.strip_prefix("?:") {
+        e.name = format!("xdr:{local}").into();
+    }
+    e.elements_mut().for_each(as_sheet_objects);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk(
     cx: &mut Ctx<'_>,
@@ -62,7 +90,21 @@ fn walk(
     let xfrm = group.child("xdr:grpSpPr").and_then(|p| p.child("a:xfrm"));
     let inner = xfrm.and_then(|x| Some((pair(x, "a:chOff", ["x", "y"])?, pair(x, "a:chExt", ["cx", "cy"])?)));
     let Some(from) = inner.map(|([x, y], [w, h])| [x, y, w, h]).or_else(|| xfrm.and_then(place_of)) else { return Ok(()) };
-    let space = Space { from, to };
+    children(cx, rels, keeper, group, anchor, Space { from, to }, depth, out)
+}
+
+/// [`walk`] for the objects in `group`, placed by `space`.
+#[allow(clippy::too_many_arguments)]
+fn children(
+    cx: &mut Ctx<'_>,
+    rels: &[Rel],
+    keeper: &mut Keeper,
+    group: &El,
+    anchor: &Anchor,
+    space: Space,
+    depth: usize,
+    out: &mut Vec<GroupPart>,
+) -> Result<(), IoError> {
     for child in group.elements() {
         let own = match child.name.as_str() {
             "xdr:sp" | "xdr:cxnSp" | "xdr:pic" => child.child("xdr:spPr").and_then(|p| p.child("a:xfrm")),
@@ -100,6 +142,7 @@ fn walk(
                 let source = keeper.keep_part(child, &at, ReadObject::Picture { data: data.clone(), alt: String::new() });
                 out.push(GroupPart::Image(Box::new(Image { id: 0, anchor: at, data, mime: mime.to_string(), alt: String::new(), source })));
             }
+            "xdr:graphicFrame" if child.descendants().any(|e| e.local() == "relIds") => out.extend(diagram(cx, rels, child, &at)?),
             "xdr:graphicFrame" => {
                 let id =
                     child.child("a:graphic").and_then(|g| g.child("a:graphicData")).and_then(|d| d.child("c:chart")).and_then(|c| c.attr("r:id"));
