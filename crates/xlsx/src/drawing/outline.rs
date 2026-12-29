@@ -3,7 +3,7 @@
 use craft_drawingml::color::ColorScheme;
 use craft_drawingml::part::NoSource;
 use craft_drawingml::read as dml;
-use craft_drawingml::style::{Compound, Dash, Fill, Line};
+use craft_drawingml::style::{Compound, Fill, Line};
 use gridcraft_model::Color;
 
 use super::dml_color;
@@ -68,10 +68,7 @@ impl OutlineTheme {
         let width_pt = stored_width(line.width);
         match line.fill? {
             Fill::None => Some(Outline { color: Color::Auto, no_line: true, width_pt: None }),
-            Fill::Solid { color }
-                if line.compound.is_none_or(|compound| compound == Compound::Single)
-                    && line.dash.as_ref().is_none_or(|dash| matches!(dash, Dash::Preset { name } if name == "solid")) =>
-            {
+            Fill::Solid { color } if line.compound.is_none_or(|compound| compound == Compound::Single) => {
                 let placeholder = dml::color(&to_craft_el(reference)).map(|color| color.resolve(&self.colors, None));
                 let rgba = color.resolve(&self.colors, placeholder);
                 match rgba.a {

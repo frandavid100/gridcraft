@@ -398,10 +398,17 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
             source: Default::default(),
         });
     }
-    let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
+    // What the shape doesn't say itself comes from its style, as in the shapes Excel inserts.
+    let style = |what: &str| obj.child("style").and_then(|s| s.child(what)).filter(|r| !matches!(r.attr("idx"), Some("0" | "1000" | "none")));
+    let own_fill = sp.children.iter().any(|c| matches!(c.name.as_str(), "noFill" | "solidFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill"));
+    let fill = if own_fill { sp.child("solidFill") } else { style("fillRef").filter(|_| obj.name == "sp") };
+    let fill = fill.and_then(dml_color).unwrap_or_default();
     let outline = outline::read(ln, obj.path(&["style", "lnRef"]), theme);
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
+    if !text.is_empty() && format.text_color.is_none() {
+        format.text_color = style("fontRef").and_then(dml_color);
+    }
     format.no_fill = sp.child("noFill").is_some();
     format.no_line = outline.no_line;
     format.line_width_pt = outline.width_pt;

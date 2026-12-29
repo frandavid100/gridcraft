@@ -28,7 +28,7 @@ fn open(objects: &[&str]) -> Workbook {
 fn saved(wb: &Workbook) -> (String, String) {
     let bytes = write_xlsx(wb).unwrap();
     let mut p = Package::open(&bytes).unwrap();
-    let mut part = |name: &str| String::from_utf8(p.read(name).unwrap().unwrap()).unwrap();
+    let mut part = |name: &str| String::from_utf8(p.read(name).unwrap().unwrap_or_default()).unwrap();
     (part("xl/drawings/drawing1.xml"), part("xl/drawings/_rels/drawing1.xml.rels"))
 }
 
@@ -134,4 +134,22 @@ fn a_picture_with_an_unknown_extension_is_known_by_what_it_holds() {
     let bytes = with_parts(&package(kind, &drawing, &rels), &[("xl/media/image1.tmp", "GIF89a picture".to_string())]);
     let (wb, _) = read_xlsx(&bytes).unwrap();
     assert_eq!(wb.sheet(0).unwrap().images[0].mime, "image/gif");
+}
+
+#[test]
+fn a_shape_takes_from_its_style_what_it_does_not_say() {
+    let styled = |fill: &str, text: &str| {
+        format!(
+            r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="Box"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{fill}</xdr:spPr><xdr:style><a:lnRef idx="0"/><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></xdr:style><xdr:txBody><a:bodyPr/><a:p><a:r><a:rPr>{text}</a:rPr><a:t>Hi</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#
+        )
+    };
+    let red = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let wb =
+        open(&[&styled("", ""), &styled(red, red), &styled("<a:noFill/>", ""), &styled("", "").replace("fillRef idx=\"1\"", "fillRef idx=\"0\"")]);
+    let shapes = &wb.sheet(0).unwrap().shapes;
+    let read: Vec<_> = shapes.iter().map(|s| (s.fill, s.format.text_color)).collect();
+    let (white, red) = (Some(Color::Theme(0, 0)), Color::Rgb(0xFF0000));
+    assert_eq!(read, [(Color::Theme(4, 0), white), (red, Some(red)), (Color::Auto, white), (Color::Auto, white)]);
+    let (xml, _) = saved(&wb);
+    assert_eq!(xml.matches("solidFill>").count(), 4, "{xml}");
 }
