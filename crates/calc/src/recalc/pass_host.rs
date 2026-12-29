@@ -411,13 +411,13 @@ impl PassHost<'_> {
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let saved = self.saved_formulas.and_then(|formulas| formulas.get(&k));
-        let (v, missed_workbook) = {
+        let (v, missed_workbook, missed_report) = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             if saved.is_some() {
                 ev.track_unavailable();
             }
             let v = ev.value_root(&expr);
-            (v, ev.missed_workbook())
+            (v, ev.missed_workbook(), ev.missed_report)
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
@@ -457,8 +457,11 @@ impl PassHost<'_> {
         } else {
             v
         };
+        // A report read from a file whose source has changed can't be looked up until it is
+        // refreshed: an IFERROR around the lookup would hide what the file showed.
         let v = match v {
-            Value::Error(e) if e != CellError::Circ => match self.held.and_then(|held| held.result(self.wb, k)) {
+            Value::Error(CellError::Circ) => v,
+            _ if missed_report || matches!(v, Value::Error(_)) => match self.held.and_then(|held| held.result(self.wb, k)) {
                 Some(saved) => {
                     self.kept.push(k);
                     saved

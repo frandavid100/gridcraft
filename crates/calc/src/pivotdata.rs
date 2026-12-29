@@ -75,7 +75,10 @@ impl Evaluator<'_> {
     pub(crate) fn getpivotdata(&mut self, args: &[Expr]) -> Ev {
         match self.pivot_value(args) {
             Ok(v) => Ev::V(v),
-            Err(e) => Ev::V(Value::Error(e)),
+            Err(e) => {
+                self.missed_report = true;
+                Ev::V(Value::Error(e))
+            }
         }
     }
 

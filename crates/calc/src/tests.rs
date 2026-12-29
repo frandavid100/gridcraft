@@ -4131,6 +4131,7 @@ fn opening_a_file_keeps_the_saved_results_of_formulas_that_fail_here() {
             ("B6", "=A1+1", Value::Number(90.0)),
             ("B7", "=gone", Value::Empty),
             ("B8", "=B8", Value::Number(1.0)),
+            ("B9", "=IFERROR(GETPIVOTDATA(\"Sales\",$F$1),0)", Value::Number(12.0)),
         ] {
             sh.cells.set(c(at), Cell { value, ..Cell::formula(Formula::new(formula)) });
         }
@@ -4146,6 +4147,7 @@ fn opening_a_file_keeps_the_saved_results_of_formulas_that_fail_here() {
     assert_eq!(t.num("B6"), 3.0, "a formula that calculates shows its result");
     assert_eq!(t.get("B7"), Value::Error(CellError::Name), "nothing saved");
     assert_eq!(t.get("B8"), Value::Error(CellError::Circ));
+    assert_eq!(t.num("B9"), 12.0, "the report can't be looked up");
     // Everything is calculated again, as after inserting a row: the same.
     t.calc.recalc_all(&mut t.wb);
     assert_eq!(t.num("B1"), 44198.0);

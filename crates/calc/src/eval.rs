@@ -317,6 +317,8 @@ pub struct Evaluator<'h> {
     track_unavailable: bool,
     /// A reference to a workbook that isn't available was read, whatever became of its error.
     missed_workbook: std::cell::Cell<bool>,
+    /// A GETPIVOTDATA found nothing, whatever became of its error.
+    pub(crate) missed_report: bool,
     /// LAMBDA calls in progress.
     calls: usize,
     /// `stack_position()` at the outermost `eval`.
@@ -396,6 +398,7 @@ impl Ctx for FnCtx<'_, '_> {
             depth: self.ev.depth,
             track_unavailable: false,
             missed_workbook: std::cell::Cell::new(false),
+            missed_report: false,
             calls: self.ev.calls,
             stack_top: self.ev.stack_top,
             fuel: self.ev.fuel,
@@ -442,6 +445,7 @@ impl<'h> Evaluator<'h> {
             depth: 0,
             track_unavailable: false,
             missed_workbook: std::cell::Cell::new(false),
+            missed_report: false,
             calls: 0,
             stack_top: 0,
             fuel: LAMBDA_FUEL,
