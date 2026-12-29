@@ -1,6 +1,7 @@
 //! Original ODS packages assembled in Rust, not files from another spreadsheet application.
 
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
+use gridcraft_model::Color;
 
 use super::make_zip;
 use crate::{Format, IoError, read_ods, read_xlsx, sniff, write_xlsx};
@@ -386,4 +387,143 @@ fn an_ods_formula_with_an_empty_text_result_is_not_marked_unavailable() {
     let sh = wb.sheet(0).unwrap();
     assert_eq!((sh.value(CellRef::new(0, 0)), sh.value(CellRef::new(0, 1))), (text(""), text("")));
     assert!(!report.warnings.iter().any(|w| w.contains("unsupported or missing")));
+}
+
+/// A document with `styles` in styles.xml, and `automatic` styles before the tables.
+fn styled_package(styles: &str, automatic: &str, tables: &str) -> Vec<u8> {
+    let xmlns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0""#;
+    let content = format!(
+        "<office:document-content {xmlns}><office:automatic-styles>{automatic}</office:automatic-styles><office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body></office:document-content>"
+    );
+    let styles = format!("<office:document-styles {xmlns}>{styles}</office:document-styles>");
+    make_zip(&[("mimetype", MIME), ("META-INF/manifest.xml", MANIFEST), ("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes())])
+}
+
+const STYLES: &str = r##"<office:font-face-decls><style:font-face style:name="Arial1" svg:font-family="Arial" style:font-family-generic="swiss"/></office:font-face-decls>
+<office:styles>
+  <style:default-style style:family="table-cell"><style:text-properties style:font-name="Arial1"/></style:default-style>
+  <number:number-style style:name="N4"><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1" number:grouping="true"/></number:number-style>
+  <style:style style:name="Default" style:family="table-cell"><style:text-properties fo:font-family="Calibri" fo:font-size="11pt" fo:color="#112233"/></style:style>
+  <style:style style:name="Good_20_one" style:display-name="Good one" style:family="table-cell" style:parent-style-name="Default" style:data-style-name="N4"><style:table-cell-properties fo:background-color="#c6efce"/></style:style>
+</office:styles>"##;
+
+#[test]
+fn cell_styles_with_their_parents() {
+    use gridcraft_model::{BorderStyle, HAlign, Underline, VAlign, VertAlign};
+    let automatic = r##"
+      <number:date-style style:name="N36" number:automatic-order="true"><number:day number:style="long"/><number:text>/</number:text><number:month number:style="long"/><number:text>/</number:text><number:year number:style="long"/></number:date-style>
+      <style:style style:name="ce1" style:family="table-cell" style:parent-style-name="Good_20_one">
+        <style:table-cell-properties fo:border="0.74pt solid #000000" fo:border-left="1.76pt solid #ff0000" style:diagonal-tl-br="0.06pt solid #000000" fo:wrap-option="wrap" style:vertical-align="middle" style:cell-protect="none" style:rotation-angle="270" style:text-align-source="fix"/>
+        <style:paragraph-properties fo:text-align="end" fo:margin-left="0.931cm"/>
+        <style:text-properties style:font-name="Arial1" fo:font-weight="bold" fo:font-style="italic" style:text-underline-style="solid" style:text-underline-type="double" style:text-line-through-style="solid" style:use-window-font-color="true" style:text-position="super 58%"/>
+      </style:style>
+      <style:style style:name="ce2" style:family="table-cell" style:parent-style-name="Default" style:data-style-name="N36"><style:table-cell-properties style:text-align-source="value-type"/><style:paragraph-properties fo:text-align="center"/></style:style>"##;
+    let bytes = styled_package(
+        STYLES,
+        automatic,
+        r#"<table:table table:name="A"><table:table-row>
+          <table:table-cell table:style-name="ce1" office:value-type="float" office:value="1234.5"/>
+          <table:table-cell table:style-name="ce2" office:value-type="date" office:date-value="2026-12-29"/>
+          <table:table-cell office:value-type="percentage" office:value="0.5"/>
+        </table:table-row></table:table>"#,
+    );
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let style = |c| wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, c)));
+    let s = style(0);
+    assert_eq!(
+        (s.font.name.as_str(), s.font.size, s.font.bold, s.font.italic),
+        ("Arial", 11.0, true, true),
+        "the nearest way of naming a font counts"
+    );
+    assert_eq!((s.font.underline, s.font.strike, s.font.color, s.font.vert), (Underline::Double, true, Color::Auto, VertAlign::Superscript));
+    assert_eq!(s.num_fmt.as_str(), "#,##0.00", "the parent's");
+    assert_eq!((s.fill.fg, s.fill.pattern), (Color::Rgb(0xc6efce), gridcraft_model::PatternType::Solid));
+    let b = &s.borders;
+    assert_eq!([b.left, b.right, b.top, b.bottom, b.diag_down, b.diag_up].map(|l| l.style), {
+        use BorderStyle::*;
+        [Medium, Thin, Thin, Thin, Hair, None]
+    });
+    assert_eq!((b.left.color, b.right.color), (Color::Rgb(0xff0000), Color::Auto));
+    assert_eq!((s.align.h, s.align.v, s.align.wrap, s.align.rotation, s.align.indent), (HAlign::Right, VAlign::Center, true, -90, 2));
+    assert!(!s.protection.locked);
+    assert_eq!((style(1).num_fmt.as_str(), style(1).align.h), ("m/d/yyyy", HAlign::General), "a short date follows the reader's region");
+    assert_eq!((style(2).num_fmt.as_str(), style(2).font.name.as_str(), style(2).font.color), ("0.00%", "Calibri", Color::Rgb(0x112233)));
+    // The common style is one of the workbook's.
+    assert_eq!(wb.cell_styles.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Good one"]);
+}
+
+#[test]
+fn columns_rows_and_the_styles_of_blank_cells() {
+    use gridcraft_model::Visibility;
+    let automatic = r##"
+      <style:style style:name="ta1" style:family="table"><style:table-properties table:display="false" style:writing-mode="rl-tb" table:tab-color="#ff0000"/></style:style>
+      <style:style style:name="co1" style:family="table-column"><style:table-column-properties style:column-width="2in"/></style:style>
+      <style:style style:name="co2" style:family="table-column"><style:table-column-properties style:column-width="1in"/></style:style>
+      <style:style style:name="ro1" style:family="table-row"><style:table-row-properties style:row-height="0.529cm" style:use-optimal-row-height="true"/></style:style>
+      <style:style style:name="ro2" style:family="table-row"><style:table-row-properties style:row-height="30pt" style:use-optimal-row-height="false"/></style:style>
+      <style:style style:name="yellow" style:family="table-cell" style:parent-style-name="Default"><style:table-cell-properties fo:background-color="#ffff00"/></style:style>
+      <style:style style:name="blue" style:family="table-cell" style:parent-style-name="Default"><style:table-cell-properties fo:background-color="#0000ff"/></style:style>"##;
+    let bytes = styled_package(
+        STYLES,
+        automatic,
+        r#"<table:table table:name="A" table:style-name="ta1">
+          <table:table-column table:style-name="co1" table:default-cell-style-name="yellow"/>
+          <table:table-column-group table:display="false"><table:table-column table:style-name="co1" table:number-columns-repeated="2" table:default-cell-style-name="Default"/></table:table-column-group>
+          <table:table-column table:style-name="co2" table:number-columns-repeated="16381" table:default-cell-style-name="Default"/>
+          <table:table-row table:style-name="ro2"><table:table-cell/><table:table-cell table:style-name="blue" table:number-columns-repeated="2"/><table:table-cell table:number-columns-repeated="16381"/></table:table-row>
+          <table:table-row-group><table:table-row table:style-name="ro1"><table:table-cell table:style-name="blue" table:number-columns-repeated="16384"/></table:table-row></table:table-row-group>
+          <table:table-row table:style-name="ro1" table:visibility="collapse"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+          <table:table-row table:style-name="ro1" table:number-rows-repeated="1048573"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+        </table:table>"#,
+    );
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!((s.visibility, s.right_to_left, s.tab_color), (Visibility::Hidden, true, Some(Color::Rgb(0xff0000))));
+    assert_eq!((s.default_col_width, s.default_row_height), (96.0, 20.0));
+    assert_eq!((s.cols.len(), s.rows.len()), (4, 3), "{:?} {:?}", s.cols, s.rows);
+    let c = &s.cols[&1];
+    assert_eq!((c.size, c.hidden, c.outline, c.custom), (Some(192.0), true, 1, true));
+    assert!(s.cols[&3].collapsed);
+    assert_eq!((s.rows[&0].size, s.rows[&0].custom), (Some(40.0), true));
+    assert_eq!((s.rows[&1].size, s.rows[&1].outline, s.rows[&2].hidden), (None, 1, true));
+    let fill = |r, c| wb.styles.get(s.style_id(CellRef::new(r, c))).fill.fg;
+    let (yellow, blue) = (Color::Rgb(0xffff00), Color::Rgb(0x0000ff));
+    assert_eq!([fill(0, 0), fill(0, 1), fill(0, 2), fill(0, 3)], [yellow, blue, blue, Color::Auto]);
+    assert_eq!([fill(1, 0), fill(1, 9000), fill(500, 0), fill(500, 1)], [blue, blue, yellow, Color::Auto]);
+    assert_eq!(s.cells.len(), 2, "whole rows and columns are formats, not cells");
+}
+
+#[test]
+fn merged_cells_have_their_borders_along_each_edge() {
+    let automatic = r##"<style:style style:name="box" style:family="table-cell"><style:table-cell-properties fo:border="1.76pt solid #000000"/></style:style>
+      <style:style style:name="other" style:family="table-cell"><style:table-cell-properties fo:border="2.49pt solid #000000"/></style:style>"##;
+    let bytes = styled_package(
+        STYLES,
+        automatic,
+        r#"<table:table table:name="A">
+          <table:table-row><table:table-cell table:style-name="box" table:number-columns-spanned="2" table:number-rows-spanned="2" office:value-type="float" office:value="1"/><table:covered-table-cell table:style-name="other"/></table:table-row>
+          <table:table-row><table:covered-table-cell/><table:covered-table-cell/></table:table-row></table:table>"#,
+    );
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let sides = |r, c| {
+        let b = wb.styles.get(wb.sheets[0].style_id(CellRef::new(r, c))).borders;
+        [b.left, b.top, b.right, b.bottom].map(|l| l.style.width())
+    };
+    assert_eq!([sides(0, 0), sides(0, 1), sides(1, 0), sides(1, 1)], [[2., 2., 0., 0.], [0., 2., 2., 0.], [2., 0., 0., 2.], [0., 0., 2., 2.]]);
+}
+
+#[test]
+fn text_with_several_formats() {
+    let automatic = r##"<style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+      <style:style style:name="T2" style:family="text"><style:text-properties fo:color="#112233"/></style:style>"##;
+    let bytes = styled_package(
+        STYLES,
+        automatic,
+        r#"<table:table table:name="A"><table:table-row><table:table-cell office:value-type="string"><text:p>uno <text:span text:style-name="T1">dos</text:span></text:p><text:p><text:span text:style-name="T1">tres</text:span><text:span text:style-name="T2"> 4</text:span></text:p></table:table-cell></table:table-row></table:table>"#,
+    );
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let cell = wb.sheets[0].cells.get(CellRef::new(0, 0)).unwrap();
+    let spans: Vec<_> =
+        cell.rich_text().unwrap().spans().into_iter().map(|(t, r)| (t.to_string(), r.font.as_ref().is_some_and(|f| f.bold))).collect();
+    assert_eq!(spans, [("uno ".to_string(), false), ("dos\ntres".into(), true), (" 4".into(), false)]);
 }

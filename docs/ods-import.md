@@ -12,8 +12,13 @@ formulas. The calculation settings (1904 dates, precision as shown, iteration) a
 A formula that can't be translated keeps its **last saved result** as a value, and so does one that
 asks a PivotTable. The import warnings count these and any defined names left out.
 
-Source formatting, charts, images and other features are not read yet. GridCraft does not write
-ODS files.
+Cell formatting is read with its styles' parents: fonts, fills, borders, alignment, protection and
+number formats (a date in the locale's own order follows the reader's region), text with several
+formats, the file's common styles as named cell styles, column widths, row heights, outline groups,
+hidden rows, columns and sheets, sheet direction and tab colours. A blank stretch to the edge of the
+sheet becomes the format of its row or column.
+
+Charts, images and other features are not read yet. GridCraft does not write ODS files.
 
 Save opens Save As and suggests a new `.xlsx` file. The source ODS file is not used as the
 workbook's save destination; requests to save to `.ods` return an error.

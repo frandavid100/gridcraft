@@ -13,19 +13,30 @@ use std::sync::Arc;
 use craft_odf::NAMESPACES;
 use craft_xml::{Canonical, Doctype, El, Event, Events, Node};
 use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
+use gridcraft_model::{Cell, RichText, Sheet, StyleId, TextRun, Workbook};
 
+use super::lines::{Lines, Run};
+use super::style::Styles;
 use crate::IoError;
 
 const MAX_SHEETS: usize = 1024;
+/// Bytes of a part read as a tree.
+const MAX_STYLES: usize = 256 << 20;
 /// Cells with content that repeats may add to those the file states, over all sheets.
 const MAX_REPEATED_CELLS: u64 = 8_000_000;
 /// Bytes of text those copies may hold.
 const MAX_REPEATED_TEXT: u64 = 64 << 20;
+/// Blank cells given a style of their own, over all sheets.
+const MAX_STYLED_BLANKS: u64 = 4_000_000;
+/// A blank stretch of a row this wide is the row's own format, not that of so many cells.
+const ROW_WIDE: u32 = 256;
 /// Bytes of one cell's text.
 const MAX_CELL_TEXT: usize = 1 << 20;
 /// Days between the two date systems.
 const DAYS_1904: f64 = 1462.0;
+
+/// An element's attributes, by name.
+type Attrs = Vec<(String, String)>;
 
 /// A formula as the file has it, and where it goes.
 pub(super) struct Pending {
@@ -39,6 +50,8 @@ pub(super) struct Pending {
 pub(super) struct Table {
     /// `table:name` as written.
     pub name: String,
+    /// The table element's attributes.
+    pub attrs: Attrs,
     pub sheet: Sheet,
     pub formulas: Vec<Pending>,
     /// Cells whose value could not be read, which hold what they showed.
@@ -52,6 +65,8 @@ pub(super) struct Body {
     pub tables: Vec<Table>,
     /// The children of `office:spreadsheet` that are not tables.
     pub parts: Vec<El>,
+    /// Some formatting of blank cells, rows or columns was over the limits.
+    pub formats_left: bool,
 }
 
 fn xml_error(e: impl std::fmt::Display) -> IoError {
@@ -63,7 +78,7 @@ fn invalid(msg: &str) -> IoError {
 }
 
 /// Reads `content.xml` into `wb`'s styles and the sheets it returns.
-pub(super) fn read(xml: &[u8], wb: &mut Workbook) -> Result<Body, IoError> {
+pub(super) fn read(xml: &[u8], wb: &mut Workbook, styles: &mut Styles) -> Result<Body, IoError> {
     let canonical = Canonical::new(NAMESPACES);
     let limits = craft_xml::Limits { max_input: crate::package::MAX_PART as usize, ..craft_xml::Limits::DEFAULT };
     if xml.len() > limits.max_input {
@@ -71,23 +86,74 @@ pub(super) fn read(xml: &[u8], wb: &mut Workbook) -> Result<Body, IoError> {
     }
     let options = craft_xml::Options { doctype: Doctype::Reject, ..craft_xml::Options::canonical(&canonical).strict() }.with_limits(limits);
     let text = craft_xml::to_utf8(xml);
-    let mut r = Reader { events: options.events(&text), wb, cells: 0, repeated_cells: 0, repeated_text: 0 };
-    r.document()
+    let mut r = Reader { events: options.events(&text), wb, styles, cells: 0, repeated_cells: 0, repeated_text: 0, blanks: 0, formats_left: false };
+    let mut body = r.document()?;
+    body.formats_left = r.formats_left;
+    Ok(body)
+}
+
+/// A small part of the package (`styles.xml`, `settings.xml`, `meta.xml`) as a tree.
+pub(super) fn part(xml: &[u8]) -> Result<El, IoError> {
+    let canonical = Canonical::new(NAMESPACES);
+    let limits = craft_xml::Limits { max_input: MAX_STYLES, ..craft_xml::Limits::DEFAULT };
+    if xml.len() > limits.max_input {
+        return Err(IoError::TooLarge(format!("a part of the ODS file is larger than {} MB", MAX_STYLES >> 20)));
+    }
+    let options = craft_xml::Options { doctype: Doctype::Reject, ..craft_xml::Options::canonical(&canonical).strict() }.with_limits(limits);
+    let text = craft_xml::to_utf8(xml);
+    let mut events = options.events(&text);
+    tree_of(&mut events)
+}
+
+/// The whole document `events` reads, as a tree.
+fn tree_of(events: &mut Events<'_, '_>) -> Result<El, IoError> {
+    let mut open: Vec<El> = vec![];
+    let mut root = None;
+    while let Some(e) = events.next().map_err(xml_error)? {
+        match e {
+            Event::Start { name, attrs } => open.push(El { name, attrs, children: vec![] }),
+            Event::End { .. } => {
+                if let Some(done) = open.pop() {
+                    match open.last_mut() {
+                        Some(parent) => parent.children.push(Node::El(done)),
+                        None => root = Some(done),
+                    }
+                }
+            }
+            Event::Text(t) | Event::CData(t) => {
+                if let Some(parent) = open.last_mut() {
+                    parent.children.push(Node::Text(t));
+                }
+            }
+            _ => {}
+        }
+    }
+    root.ok_or_else(|| xml_error("the part is empty"))
 }
 
 struct Reader<'w, 'o, 'i> {
     events: Events<'o, 'i>,
     wb: &'w mut Workbook,
+    styles: &'w mut Styles,
     cells: u64,
     repeated_cells: u64,
     repeated_text: u64,
+    /// Blank cells given a style so far.
+    blanks: u64,
+    formats_left: bool,
 }
 
 /// A cell of a row, before its repeats are expanded.
 struct Entry {
     col: u32,
     repeat: u32,
+    /// The style the cell names; without one it has its row's or column's.
+    style: Option<StyleId>,
+    /// The format its value's type shows where that style has none.
+    typed: Option<&'static str>,
     cell: Option<Cell>,
+    /// The text's runs: characters, and the text style they name.
+    runs: Vec<(u32, Option<String>)>,
     formula: Option<String>,
     array: Option<(u32, u32)>,
     unread: bool,
@@ -103,7 +169,7 @@ impl Reader<'_, '_, '_> {
     }
 
     /// The next child element of the element being read, or `None` at its end.
-    fn child(&mut self) -> Result<Option<(String, Vec<(String, String)>)>, IoError> {
+    fn child(&mut self) -> Result<Option<(String, Attrs)>, IoError> {
         loop {
             match self.next()? {
                 Some(Event::Start { name, attrs }) => return Ok(Some((name, attrs))),
@@ -115,7 +181,7 @@ impl Reader<'_, '_, '_> {
     }
 
     /// Everything up to the end of the element that just started, as a tree.
-    fn tree(&mut self, name: String, attrs: Vec<(String, String)>) -> Result<El, IoError> {
+    fn tree(&mut self, name: String, attrs: Attrs) -> Result<El, IoError> {
         let mut root = El { name, attrs, children: vec![] };
         let mut open: Vec<El> = vec![];
         loop {
@@ -153,7 +219,12 @@ impl Reader<'_, '_, '_> {
         let mut body = None;
         while let Some((name, _)) = self.child()? {
             if name != "office:body" {
-                self.skip()?;
+                if matches!(name.as_str(), "office:font-face-decls" | "office:automatic-styles") {
+                    let el = self.tree(name, vec![])?;
+                    self.styles.add(&el);
+                } else {
+                    self.skip()?;
+                }
                 continue;
             }
             while let Some((name, _)) = self.child()? {
@@ -173,13 +244,13 @@ impl Reader<'_, '_, '_> {
     }
 
     fn spreadsheet(&mut self) -> Result<Body, IoError> {
-        let mut body = Body { tables: vec![], parts: vec![] };
+        let mut body = Body { tables: vec![], parts: vec![], formats_left: false };
         while let Some((name, attrs)) = self.child()? {
             if name == "table:table" {
                 if body.tables.len() >= MAX_SHEETS {
                     return Err(IoError::TooLarge(format!("ODS contains more than {MAX_SHEETS} sheets")));
                 }
-                let table = self.table(&attrs)?;
+                let table = self.table(attrs)?;
                 body.tables.push(table);
             } else {
                 let el = self.tree(name, attrs)?;
@@ -194,25 +265,47 @@ impl Reader<'_, '_, '_> {
         Ok(body)
     }
 
-    fn table(&mut self, attrs: &[(String, String)]) -> Result<Table, IoError> {
-        let name = attr(attrs, "table:name").unwrap_or_default().to_string();
-        let mut t = Table { sheet: Sheet::new(""), name, formulas: vec![], unread_values: 0, parts: vec![] };
-        let mut row = 0u32;
-        // How many groups of rows or columns are open inside the table.
-        let mut groups = 0usize;
+    fn table(&mut self, attrs: Attrs) -> Result<Table, IoError> {
+        let name = attr(&attrs, "table:name").unwrap_or_default().to_string();
+        let mut t = Table { sheet: Sheet::new(""), name, attrs, formulas: vec![], unread_values: 0, parts: vec![] };
+        let (mut rows, mut cols) = (Lines::rows(), Lines::cols());
+        // The groups open inside the table: whether of rows, whether an outline group, whether shown.
+        let mut groups: Vec<(bool, bool, bool)> = vec![];
         loop {
             let Some((name, attrs)) = self.child()? else {
-                if groups == 0 {
-                    return Ok(t);
+                let Some((row, outline, shown)) = groups.pop() else { break };
+                if outline {
+                    if row { &mut rows } else { &mut cols }.close(shown);
                 }
-                groups -= 1;
                 continue;
             };
+            let shown = attr(&attrs, "table:display") != Some("false");
             match name.as_str() {
-                "table:table-row-group" | "table:table-header-rows" | "table:table-rows" => groups += 1,
+                "table:table-row-group" => {
+                    rows.open();
+                    groups.push((true, true, shown));
+                }
+                "table:table-column-group" => {
+                    cols.open();
+                    groups.push((false, true, shown));
+                }
+                "table:table-header-rows" => {
+                    groups.push((true, false, true));
+                }
+                "table:table-header-columns" => {
+                    groups.push((false, false, true));
+                }
+                "table:table-rows" | "table:table-columns" => groups.push((name == "table:table-rows", false, true)),
+                "table:table-column" => {
+                    let el = self.tree(name, attrs)?;
+                    let run = self.line(&el, false, "table:number-columns-repeated")?;
+                    cols.push(run, groups.iter().any(|(row, outline, _)| !row && !outline));
+                }
                 "table:table-row" => {
                     let el = self.tree(name, attrs)?;
-                    self.row(&mut t, &mut row, &el)?;
+                    let mut run = self.line(&el, true, "table:number-rows-repeated")?;
+                    self.row(&mut t, &cols, rows.end(), &mut run, &el)?;
+                    rows.push(run, groups.iter().any(|(row, outline, _)| *row && !outline));
                 }
                 _ => {
                     let el = self.tree(name, attrs)?;
@@ -220,12 +313,32 @@ impl Reader<'_, '_, '_> {
                 }
             }
         }
+        self.formats_left |= cols.apply(&mut t.sheet) | rows.apply(&mut t.sheet);
+        self.merged_borders(&mut t.sheet);
+        if let Some(name) = attr(&t.attrs, "table:style-name") {
+            self.styles.table(name, &mut t.sheet);
+        }
+        Ok(t)
     }
 
-    fn row(&mut self, t: &mut Table, row: &mut u32, el: &El) -> Result<(), IoError> {
-        let repeat = count(el, "table:number-rows-repeated", u32::MAX)?;
+    /// A column or row element as a run of columns or rows.
+    fn line(&mut self, el: &El, row: bool, repeat: &str) -> Result<Run, IoError> {
+        let line = el.attr("table:style-name").map(|n| self.styles.line(row, n)).unwrap_or_default();
+        let style = el.attr("table:default-cell-style-name").map(|n| self.styles.cell(self.wb, n));
+        Ok(Run {
+            count: count(el, repeat, u32::MAX)?,
+            line,
+            hidden: matches!(el.attr("table:visibility"), Some("collapse" | "filter")),
+            style,
+            ..Run::default()
+        })
+    }
+
+    /// Reads a row element into the cells of the rows `run` stands for, from `first`.
+    fn row(&mut self, t: &mut Table, cols: &Lines, first: u32, run: &mut Run, el: &El) -> Result<(), IoError> {
         let mut col = 0u32;
         let mut entries: Vec<Entry> = vec![];
+        let mut content = false;
         for c in el.elements() {
             let covered = match c.name.as_str() {
                 "table:table-cell" => false,
@@ -234,31 +347,116 @@ impl Reader<'_, '_, '_> {
             };
             let mut e = self.cell(c, covered, col)?;
             // Writers with larger sheets pad to their own edge: blank padding past ours is clipped.
-            let content = e.cell.is_some() || e.width > 1 || e.height > 1;
+            let holds = e.cell.is_some() || e.width > 1 || e.height > 1;
             let end = col.checked_add(e.repeat).filter(|n| *n <= MAX_COLS);
-            if end.is_none() && content {
+            if end.is_none() && holds {
                 return Err(IoError::TooLarge("a row is wider than the grid".into()));
             }
             let end = end.unwrap_or(MAX_COLS);
             e.repeat = end - col;
             col = end;
-            if content {
+            if holds {
                 // Refused as it is read: a later row could hold any number of them.
                 self.charge(&e, u64::from(e.repeat).saturating_sub(1))?;
+                content = true;
+            }
+            if holds || e.repeat > 0 {
                 entries.push(e);
             }
         }
-        let first = *row;
-        let end = first.checked_add(repeat).filter(|n| *n <= MAX_ROWS);
-        if end.is_none() && !entries.is_empty() {
+        let end = first.checked_add(run.count).filter(|n| *n <= MAX_ROWS);
+        if end.is_none() && content {
             return Err(IoError::TooLarge("the sheet is taller than the grid".into()));
         }
         let end = end.unwrap_or(MAX_ROWS);
-        *row = end;
+        // A blank stretch to the sheet's edge has the row's format; any other default the row
+        // states is that of its cells.
+        let default = run.style.take();
+        for e in &mut entries {
+            e.style = e.style.or(default);
+        }
+        run.style = entries
+            .iter()
+            .rfind(|e| e.cell.is_none() && e.repeat >= ROW_WIDE)
+            .and_then(|e| e.style.filter(|own| (e.col..e.col + e.repeat).any(|c| cols.style_at(c) != *own)));
         for e in entries {
-            self.place(t, e, first, end)?;
+            if e.cell.is_some() || e.width > 1 || e.height > 1 {
+                self.place(t, cols, e, first, end)?;
+            } else {
+                self.blank(t, cols, run.style, &e, first, end);
+            }
         }
         Ok(())
+    }
+
+    /// Gives the blank cells of `e` their style where their row or column would show another.
+    fn blank(&mut self, t: &mut Table, cols: &Lines, row_style: Option<StyleId>, e: &Entry, first: u32, end: u32) {
+        if e.style.is_none() && row_style.is_none() {
+            return;
+        }
+        let mut wanted: Vec<(u32, StyleId)> = vec![];
+        for c in e.col..e.col + e.repeat {
+            let inherited = cols.style_at(c);
+            let style = e.style.unwrap_or(inherited);
+            // A blank cell of the Normal style can't be told from none.
+            if style != row_style.unwrap_or(inherited) && style != StyleId::DEFAULT {
+                wanted.push((c, style));
+            }
+        }
+        let n = u64::from(end.saturating_sub(first)).saturating_mul(wanted.len() as u64);
+        if n > MAX_STYLED_BLANKS - self.blanks {
+            self.formats_left = true;
+            return;
+        }
+        self.blanks += n;
+        for r in first..end {
+            for (c, style) in &wanted {
+                t.sheet.cells.set(CellRef::new(r, *c), Cell::styled(Value::Empty, *style));
+            }
+        }
+    }
+
+    /// The file gives a merged cell's borders to its first cell; the model takes each edge from
+    /// the cells along it, as Excel writes them.
+    fn merged_borders(&mut self, sheet: &mut Sheet) {
+        for m in sheet.merges.clone() {
+            let (rows, cols) = (m.end.row - m.start.row, m.end.col - m.start.col);
+            let edge = 2 * (u64::from(rows) + u64::from(cols));
+            let own = sheet.style_id(m.start);
+            let borders = self.wb.styles.get(own).borders;
+            if edge > MAX_STYLED_BLANKS - self.blanks {
+                self.formats_left = true;
+                continue;
+            }
+            self.blanks += edge;
+            let across = (m.start.col..=m.end.col).flat_map(|c| [CellRef::new(m.start.row, c), CellRef::new(m.end.row, c)]);
+            let down = (m.start.row..=m.end.row).flat_map(|r| [CellRef::new(r, m.start.col), CellRef::new(r, m.end.col)]);
+            for at in across.chain(down) {
+                let mut b = borders;
+                if at != m.start {
+                    (b.diag_down, b.diag_up) = Default::default();
+                }
+                for (line, on) in [
+                    (&mut b.left, at.col == m.start.col),
+                    (&mut b.right, at.col == m.end.col),
+                    (&mut b.top, at.row == m.start.row),
+                    (&mut b.bottom, at.row == m.end.row),
+                ] {
+                    if !on {
+                        *line = Default::default();
+                    }
+                }
+                let has = sheet.style_id(at);
+                if self.wb.styles.get(has).borders == b {
+                    continue;
+                }
+                let style = self.wb.styles.derive(own, |s| s.borders = b);
+                match sheet.cells.get_mut(at) {
+                    Some(cell) => cell.style = style,
+                    None => sheet.cells.set(at, Cell::styled(Value::Empty, style)),
+                }
+            }
+        }
     }
 
     /// Counts `copies` copies of a cell that only a repeat asks for.
@@ -275,7 +473,7 @@ impl Reader<'_, '_, '_> {
     }
 
     /// Stores a cell and its repeats over the rows `first..end`.
-    fn place(&mut self, t: &mut Table, e: Entry, first: u32, end: u32) -> Result<(), IoError> {
+    fn place(&mut self, t: &mut Table, cols: &Lines, e: Entry, first: u32, end: u32) -> Result<(), IoError> {
         let rows = end - first;
         // The copies along the first row were counted with the cell.
         self.charge(&e, u64::from(rows.saturating_sub(1)).saturating_mul(u64::from(e.repeat)))?;
@@ -296,21 +494,53 @@ impl Reader<'_, '_, '_> {
                 return Err(invalid("repeated cells have overlapping merges"));
             }
         }
+        let mut runs: Option<(StyleId, Option<Arc<RichText>>)> = None;
         for r in first..end {
             for c in e.col..e.col + e.repeat {
                 let at = CellRef::new(r, c);
                 if merged {
                     t.sheet.merges.push(RangeRef::new(at, CellRef::new(r + e.height - 1, c + e.width - 1)));
                 }
-                let Some(cell) = &e.cell else { continue };
+                let mut style = e.style.unwrap_or_else(|| cols.style_at(c));
+                if let Some(code) = e.typed {
+                    style = self.styles.typed(self.wb, style, code);
+                }
+                let mut cell = e.cell.clone().unwrap_or_default();
+                cell.style = style;
+                if e.formula.is_none()
+                    && !e.runs.is_empty()
+                    && let Value::Text(text) = &cell.value
+                {
+                    if runs.as_ref().is_none_or(|(of, _)| *of != style) {
+                        runs = Some((style, self.rich(text, &e.runs, style)));
+                    }
+                    cell.rich = runs.as_ref().and_then(|(_, r)| r.clone());
+                }
+                if e.cell.is_none() {
+                    t.sheet.cells.set(at, cell);
+                    continue;
+                }
                 t.unread_values += u32::from(e.unread);
                 if let Some(text) = &e.formula {
                     t.formulas.push(Pending { at, text: text.clone(), array: e.array });
                 }
-                t.sheet.cells.set(at, cell.clone());
+                t.sheet.cells.set(at, cell);
             }
         }
         Ok(())
+    }
+
+    /// The runs of a text whose fonts are not all the cell's.
+    fn rich(&mut self, text: &Arc<str>, runs: &[(u32, Option<String>)], style: StyleId) -> Option<Arc<RichText>> {
+        let mut out: Vec<TextRun> = vec![];
+        for (len, name) in runs {
+            let font = name.as_deref().and_then(|n| self.styles.run(self.wb, style, n));
+            match out.last_mut() {
+                Some(last) if last.font == font => last.len += len,
+                _ => out.push(TextRun { len: *len, font, source: None }),
+            }
+        }
+        RichText::new(text.clone(), out).map(Arc::new)
     }
 
     /// One `table:table-cell` or `table:covered-table-cell`.
@@ -336,14 +566,18 @@ impl Reader<'_, '_, '_> {
                 unread = formula.is_none() || !shown.is_empty();
                 if shown.is_empty() { Value::Empty } else { Value::text(shown) }
             });
-            Cell::styled(value, self.style(&raw))
+            Cell::value(value)
         });
         // What repeats of this cell copy.
         let bytes = text.out.len() + formula.as_ref().map_or(0, String::len) + raw.value.map_or(0, str::len);
+        let runs = if text.runs.iter().any(|(_, style)| style.is_some()) { text.runs } else { vec![] };
         Ok(Entry {
             col,
             repeat: count(el, "table:number-columns-repeated", u32::MAX)?,
+            style: el.attr("table:style-name").map(|n| self.styles.cell(self.wb, n)),
+            typed: if cell.is_some() { typed_format(&raw) } else { None },
             cell,
+            runs,
             formula,
             array,
             unread,
@@ -352,18 +586,18 @@ impl Reader<'_, '_, '_> {
             height,
         })
     }
+}
 
-    fn style(&mut self, raw: &Raw<'_>) -> StyleId {
-        let code = match raw.kind {
-            Kind::Date if raw.value.and_then(date_serial).is_some_and(|(_, time)| time) => "yyyy-mm-dd hh:mm:ss.000",
-            Kind::Date => "yyyy-mm-dd",
-            Kind::Time => "[h]:mm:ss.000",
-            Kind::Percentage => "0.00%",
-            Kind::Currency => "#,##0.00",
-            _ => return StyleId::DEFAULT,
-        };
-        self.wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(code))
-    }
+/// What a value of its type shows in a cell without a number format.
+fn typed_format(raw: &Raw<'_>) -> Option<&'static str> {
+    Some(match raw.kind {
+        Kind::Date if raw.value.and_then(date_serial).is_some_and(|(_, time)| time) => "yyyy-mm-dd hh:mm:ss.000",
+        Kind::Date => "yyyy-mm-dd",
+        Kind::Time => "[h]:mm:ss.000",
+        Kind::Percentage => "0.00%",
+        Kind::Currency => "#,##0.00",
+        _ => return None,
+    })
 }
 
 fn calculation_settings(wb: &mut Workbook, el: &El) {
@@ -519,12 +753,19 @@ struct CellText {
     started: bool,
     /// White space seen and not written yet.
     space: bool,
+    /// Characters and the text style they name.
+    runs: Vec<(u32, Option<String>)>,
+    /// The text style of the span being read.
+    style: Option<String>,
 }
 
 impl CellText {
     fn paragraph(&mut self, p: &El) -> Result<(), IoError> {
         if self.paragraphs > 0 {
+            // The break belongs to the run it ends.
+            self.style = self.runs.last().and_then(|(_, style)| style.clone());
             self.push("\n")?;
+            self.style = None;
         }
         self.paragraphs += 1;
         self.started = false;
@@ -550,7 +791,15 @@ impl CellText {
                     "text:tab" => self.exact("\t")?,
                     "text:line-break" => self.exact("\n")?,
                     "office:annotation" | "text:note" | "text:ruby-text" => {}
-                    // Spans, links and fields hold the text they show.
+                    "text:span" => {
+                        let outer = self.style.clone();
+                        if let Some(name) = e.attr("text:style-name") {
+                            self.style = Some(name.to_string());
+                        }
+                        self.inline(e)?;
+                        self.style = outer;
+                    }
+                    // Links and fields hold the text they show.
                     n if n.starts_with("text:") => self.inline(e)?,
                     _ => {}
                 },
@@ -594,6 +843,11 @@ impl CellText {
             return Err(too_long());
         }
         self.out.push_str(s);
+        let len = s.chars().count() as u32;
+        match self.runs.last_mut() {
+            Some((n, style)) if *style == self.style => *n += len,
+            _ => self.runs.push((len, self.style.clone())),
+        }
         Ok(())
     }
 }

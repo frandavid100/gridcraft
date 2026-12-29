@@ -7,7 +7,9 @@
 
 mod content;
 mod formula;
+mod lines;
 mod links;
+mod style;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
@@ -64,9 +66,11 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     let mut wb = Workbook::new();
     wb.sheets.clear();
     let mut report = ReadReport::default();
-    report.warn("Imported from an OpenDocument (.ods) spreadsheet: values, formulas, merged cells and defined names were read. Source formatting, charts, images and other features are not imported yet. Save as .xlsx; ODS saving is not supported.");
+    report.warn("Imported from an OpenDocument (.ods) spreadsheet: values, formulas, defined names, cell formatting, merged cells, column widths and row heights were read. Charts, images and other features are not imported yet. Save as .xlsx; ODS saving is not supported.");
 
-    let body = content::read(&xml, &mut wb)?;
+    let styles = package.read("styles.xml").map_err(package_error)?.map(|s| content::part(&s)).transpose()?;
+    let mut styles = style::Styles::new(styles.as_ref(), &mut wb);
+    let body = content::read(&xml, &mut wb, &mut styles)?;
     drop(xml);
     let (copies, tables): (Vec<Table>, Vec<Table>) = body.tables.into_iter().partition(|t| links::source_of(t).is_some());
 
@@ -111,6 +115,9 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
 
     if unread_values > 0 {
         report.warn("Some ODS values were unsupported or missing; their displayed text (or raw value) was kept as text.");
+    }
+    if body.formats_left {
+        report.warn("The formatting of some very large blank areas was left out.");
     }
     left.report(&mut report);
     Ok((wb, report))
