@@ -4116,6 +4116,30 @@ fn opt_in_recalculates_scalar_if_and_keeps_a_saved_scalar_for_an_unavailable_arr
     assert_eq!(t.num("B1"), 7.0);
 }
 
+/// As Excel saves them: `COUNTIF(#REF!,"yes")` is #REF!, and an error in a cell is not counted.
+#[test]
+fn criteria_functions_give_the_error_of_a_range_that_is_gone() {
+    let mut t = T::new();
+    t.set("A1", "=1/0");
+    t.set("A2", "yes");
+    for call in [
+        "COUNTIF(#REF!,\"yes\")",
+        "COUNTIFS(A1:A2,\"yes\",#REF!,1)",
+        "SUMIF(#REF!,1)",
+        "SUMIF(A1:A2,\"yes\",#REF!)",
+        "SUMIFS(#REF!,A1:A2,1)",
+        "AVERAGEIF(#REF!,1)",
+        "MAXIFS(#REF!,A1:A2,1)",
+    ] {
+        t.set("C1", &format!("={call}"));
+        assert_eq!(t.get("C1"), Value::Error(CellError::Ref), "{call}");
+    }
+    for (call, count) in [("COUNTIF(A1:A2,\"yes\")", 1.0), ("COUNTIF(A1,\"yes\")", 0.0), ("COUNTIF(A1:A2,#DIV/0!)", 1.0)] {
+        t.set("C1", &format!("={call}"));
+        assert_eq!(t.num("C1"), count, "{call}");
+    }
+}
+
 #[test]
 fn opening_a_file_keeps_the_saved_results_of_formulas_that_fail_here() {
     let saved = || {
