@@ -118,19 +118,19 @@ pub struct DrawingGroups {
     part: String,
     /// See [`drawing_children`].
     decls: Vec<(String, String)>,
-    /// The object number in messages and the XML of each child of the drawing's root that holds
-    /// groups; `None` for one that can't be cut out.
-    found: Vec<(usize, Option<String>)>,
+    /// The object number in messages, whether it is the frame of a slicer or timeline, and the XML
+    /// of each child of the drawing's root to keep; `None` for one that can't be cut out.
+    found: Vec<(usize, bool, Option<String>)>,
 }
 
 impl DrawingGroups {
-    /// Cuts `found`, the place of each child among the root's children and its object number, out
-    /// of the drawing part `part`.
-    pub fn cut(part: &str, xml: &[u8], found: &[(usize, usize)]) -> DrawingGroups {
+    /// Cuts `found`, the place of each child among the root's children, its object number and
+    /// whether it is the frame of a slicer or timeline, out of the drawing part `part`.
+    pub fn cut(part: &str, xml: &[u8], found: &[(usize, usize, bool)]) -> DrawingGroups {
         let text = xml::to_utf8(xml);
         let (decls, children) = std::str::from_utf8(&text).ok().and_then(drawing_children).unwrap_or_default();
         let cut = |child: usize| children.get(child).filter(|x| x.len() <= MAX_FRAGMENT).map(|x| x.to_string());
-        DrawingGroups { part: part.to_string(), decls, found: found.iter().map(|(child, n)| (*n, cut(*child))).collect() }
+        DrawingGroups { part: part.to_string(), decls, found: found.iter().map(|(child, n, slicer)| (*n, *slicer, cut(*child))).collect() }
     }
 }
 
@@ -212,6 +212,10 @@ impl KeptReader {
         self.dropped_model.clone()
     }
 
+    pub(super) fn rels_of(&self, cx: &mut Ctx<'_>, part: &str) -> Vec<PreservedRel> {
+        raw_rels(cx, part).unwrap_or_default()
+    }
+
     fn content_type(&self, part: &str) -> Option<String> {
         let key = normalize(part);
         if let Some(t) = self.overrides.get(&key) {
@@ -224,7 +228,13 @@ impl KeptReader {
 
     /// The parts reachable from `root` that aren't in `seen` yet. Fails (and keeps nothing) when the
     /// graph reaches rewritten content, a missing or damaged part, or a size limit.
-    fn closure(&mut self, cx: &mut Ctx<'_>, root: &PreservedRel, seen: &HashSet<String>, through: &[&str]) -> Result<Vec<PreservedPart>, String> {
+    pub(super) fn closure(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        root: &PreservedRel,
+        seen: &HashSet<String>,
+        through: &[&str],
+    ) -> Result<Vec<PreservedPart>, String> {
         if !names_part(root) {
             return Ok(vec![]);
         }
@@ -535,8 +545,17 @@ impl KeptReader {
                 by_id.entry(r.id.as_str()).or_insert(r);
             }
             let (mut d, mut seen) = (Preserved::default(), HashSet::new());
-            for (n, xml) in found {
-                if self.on && xml.is_some_and(|x| self.group(cx, &mut d, &x, &decls, &by_id, &mut seen).is_ok()) {
+            let slicers = wb.sheet(sheet).map(super::slicers::kept_names).unwrap_or_default();
+            for (n, slicer, xml) in found {
+                // A slicer without its parts is only a frame.
+                let whole = |x: &String| super::slicers::frames(x).iter().all(|name| slicers.contains(name));
+                let slot = if slicer { "slicer" } else { "group" };
+                let kept = self.on && xml.filter(whole).is_some_and(|x| self.group(cx, &mut d, slot, &x, &decls, &by_id, &mut seen).is_ok());
+                if slicer {
+                    if !kept {
+                        cx.warn(format!("a slicer or timeline can't be kept and was skipped ({part}, object {n})"));
+                    }
+                } else if kept {
                     cx.warn(format!("grouped shapes are not shown; they are kept for saving as XLSX ({part}, object {n})"));
                 } else {
                     cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
@@ -552,12 +571,14 @@ impl KeptReader {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Keeps `child` of a drawing's root and the parts it refers to through `rels`. An error
     /// leaves `d` and the allowance as they were.
     fn group(
         &mut self,
         cx: &mut Ctx<'_>,
         d: &mut Preserved,
+        slot: &str,
         child: &str,
         decls: &[(String, String)],
         rels: &HashMap<&str, &PreservedRel>,
@@ -587,7 +608,7 @@ impl KeptReader {
             (self.budget, self.parts_left) = before;
             return Err(why);
         }
-        d.elements.push(PreservedXml { slot: "group".into(), xml });
+        d.elements.push(PreservedXml { slot: slot.into(), xml });
         Ok(())
     }
 

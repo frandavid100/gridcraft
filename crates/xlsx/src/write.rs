@@ -388,6 +388,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     let fmt_id = |code: &str| crate::tables::builtin_id(code).or_else(|| fmt_ids.get(code).copied());
     pivots.finish(wb, &mut out, &fmt_id);
     crate::passthrough::finish_style_ids(&mut out, &fmt_id);
+    crate::passthrough::finish_slicers(&mut out);
     out.part("xl/styles.xml", Some("application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"), styles.into_bytes());
     wb_rels.add("styles", "styles.xml");
     if !out.python_scripts.is_empty() {
@@ -560,6 +561,7 @@ fn write_workbook_xml(
     if let Some(syntax) = wb.calc.indirect_reference_syntax {
         exts.push_str(&crate::extlist::reference_syntax_extension(syntax));
     }
+    exts.push_str(&kept.slicers);
     w.push_str("<calcPr calcId=\"191029\"");
     match wb.calc.mode {
         CalcMode::Automatic => {}

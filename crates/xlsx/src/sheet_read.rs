@@ -432,6 +432,10 @@ fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Re
         let mut model = parts::from_craft_table(cx, &t);
         parts::read_query_table(cx, &part, &t, &mut model);
         model.id = cx.next_object_id();
+        if let Some(id) = t.id {
+            let columns = t.columns.iter().zip(&model.columns).map(|(c, m)| (c.id.unwrap_or(0), m.name.clone())).collect();
+            cx.table_ids.insert(id, (model.id, columns));
+        }
         sheet.tables.push(model);
     }
     if let Some(comments) = cx.pkg.craft_mut().comments(sp).map_err(craft_error)? {
@@ -1449,6 +1453,7 @@ mod tests {
             python: Default::default(),
             chart_parts: vec![],
             groups: None,
+            table_ids: Default::default(),
             cells: 0,
             shared_formula_bytes: 0,
             legacy_formulas: vec![],

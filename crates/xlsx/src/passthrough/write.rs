@@ -26,6 +26,7 @@ pub struct KeptOut {
     patches: StylePatches,
     /// The PivotTables written from their original parts.
     pub(crate) pivots: crate::pivot::KeptPivots,
+    pub(crate) slicers: super::slicers::KeptSlicers,
     /// One point budget for rechecking kept PivotChart caches throughout this save.
     chart_cache_budget: Option<crate::chart::ChartReadBudget>,
 }
@@ -288,6 +289,8 @@ pub struct WorkbookKept {
     sheets: Vec<KeptSheet>,
     /// The imported active chart's final file index if it has survived filtering.
     pub active_chart_tab: Option<usize>,
+    /// The workbook extensions that list the kept slicer and timeline caches.
+    pub slicers: String,
     /// Kept pivot caches: (`cacheId`, new relationship id).
     pivot_caches: Vec<(u32, String)>,
 }
@@ -548,11 +551,11 @@ pub fn write_kept_pivot(part: PreservedPart, sheet_rels: &mut Rels, out: &mut Ou
 
 /// Writes the parts of a sheet's kept groups ([`Preserved::drawing`]) and the drawing's
 /// relationships to them. Returns the groups' anchors, for the drawing part.
-pub fn write_groups(d: &Preserved, drawing_rels: &mut Rels, out: &mut Out) -> Vec<String> {
+pub fn write_groups(sheet: &Sheet, d: &Preserved, drawing_rels: &mut Rels, out: &mut Out) -> Vec<String> {
     let names = write_parts(out, &d.parts);
     let mut ids = attach(drawing_rels, &d.rels, &names);
     ids.insert(String::new(), String::new());
-    d.elements.iter().filter_map(|e| remap(&e.xml, &ids)).collect()
+    d.elements.iter().filter(|e| super::slicers::frames_written(sheet, &e.xml, &out.kept)).filter_map(|e| remap(&e.xml, &ids)).collect()
 }
 
 /// The ids of the drawing objects in a kept group (`cNvPr id`), and of those its connectors join
@@ -687,7 +690,9 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             .find(|(_, sheet)| &sheet.rid == rid && sheet.visibility == Visibility::Visible)
             .map(|(i, sheet)| sheet.before.min(wb.sheets.len()) + i)
     });
+    let slicers = super::slicers::write_caches(wb, wb_rels, out);
     WorkbookKept {
+        slicers,
         pivot_caches,
         elements: p.elements.iter().filter(|e| e.slot == "externalReferences").filter_map(|e| remap(&e.xml, &ids)).collect(),
         sheets,

@@ -208,6 +208,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         for (t, cols) in &tables {
             out.tables += 1;
             out.table_id += 1;
+            out.kept.slicers.table_ids.insert(t.id, out.table_id);
             let n = out.tables;
             let name = table_name(&t.name, &mut used_names, out.table_id);
             let filter = table_filter(sheet, t);
@@ -225,7 +226,8 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     }
 
     let mut ext_xml = String::new();
-    write_sheet_extensions(&mut ext_xml, sheet, &x14_cf);
+    let slicers = crate::passthrough::write_slicers(sheet, &mut rels, out);
+    write_sheet_extensions(&mut ext_xml, sheet, &x14_cf, &slicers);
     push_fragment_kids(&mut part.root, &ext_xml);
 
     let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
@@ -445,10 +447,10 @@ fn write_sparkline_group(s: &mut String, sheet: &Sheet, first: &Sparkline, membe
     s.push_str("</x14:sparklines></x14:sparklineGroup>");
 }
 
-fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
+fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str, slicers: &str) {
     // Excel 2010 extensions: conditional formats, then sparklines.
     let has_kept_exts = !crate::extlist::sheet_exts(sheet, "").is_empty();
-    let has_exts = !x14_cf.is_empty() || !sheet.sparklines.is_empty() || has_kept_exts;
+    let has_exts = !x14_cf.is_empty() || !sheet.sparklines.is_empty() || !slicers.is_empty() || has_kept_exts;
     if has_exts {
         s.push_str("<extLst>");
     }
@@ -461,6 +463,7 @@ fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
         write_sparkline_groups(s, sheet);
         s.push_str("</x14:sparklineGroups></ext>");
     }
+    s.push_str(slicers);
     if has_exts {
         // Only a sheet with kept extensions scans what was just written for their URIs.
         if has_kept_exts {
@@ -566,7 +569,7 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
     for sh in &sheet.shapes {
         objs.push(Obj::Shape(sh));
     }
-    let groups = groups.map(|d| crate::passthrough::write_groups(d, &mut drels, out)).unwrap_or_default();
+    let groups = groups.map(|d| crate::passthrough::write_groups(sheet, d, &mut drels, out)).unwrap_or_default();
     let xml = crate::drawing::write_drawing(sheet, &wb.theme, &objs, &groups);
     out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), xml.into_bytes());
     if !drels.is_empty() {

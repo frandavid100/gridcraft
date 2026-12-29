@@ -17,14 +17,15 @@
 //! saved values. Chart sheets are kept whole, and each embedded chart GridCraft reads keeps its
 //! original chart part with the style, colour and shape parts behind it, together with the chart
 //! as it was read. Grouped shapes, which GridCraft doesn't show, are kept as the anchor they have in
-//! the sheet's drawing, with the pictures and charts in them.
+//! the sheet's drawing, with the pictures and charts in them. So are slicers and timelines, with
+//! their parts and caches (see `slicers`).
 //!
 //! Table-linked query parts are held by the table model because the table part is rewritten.
 //!
 //! On write, kept parts get fresh part names where needed and new relationship ids; the `r:id`s in
 //! kept XML are rewritten to match. Kept content is conservative:
 //! - Anything whose relationship graph reaches a part GridCraft reads and rewrites (worksheets,
-//!   drawings, charts, tables, PivotTables, comments, slicers…) is not kept: it would point at
+//!   drawings, charts, tables, PivotTables, comments…) is not kept: it would point at
 //!   content that no longer exists in the same form. The PivotTables this reader keeps reach only
 //!   their own definition, cache and records parts, which no writer rewrites.
 //! - External relationship targets (the path of a linked workbook) are kept as text and never
@@ -50,8 +51,8 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use gridcraft_model::{
-    Anchor, Chart, DroppedPart, Preserved, PreservedChart, PreservedPart, PreservedPivot, PreservedRel, PreservedSheet, PreservedXml, Sheet,
-    Visibility, Workbook,
+    Anchor, Chart, DroppedPart, Preserved, PreservedChart, PreservedPart, PreservedPivot, PreservedRel, PreservedSheet, PreservedSlicerCache,
+    PreservedXml, Sheet, SlicerTarget, Visibility, Workbook,
 };
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
@@ -68,11 +69,14 @@ use crate::xml::{self, esc_attr};
 mod edit;
 mod read;
 mod rebase;
+mod slicers;
 mod write;
 
 pub(crate) use edit::{edit, set};
 pub use read::{DrawingGroups, KeptReader};
 pub use rebase::{SheetKept, rebase_links};
+pub(crate) use slicers::is_slicer_extension;
+pub use slicers::{TableIds, finish_slicers, slicers_left_out, write_slicers};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
@@ -169,9 +173,9 @@ const CHART_SHEET_GRAPH: &[&str] = gridcraft_model::preserved::CHART_SHEET_RELAT
 const CHART_GRAPH: &[&str] = &["chart", "chartstyle", "chartcolorstyle", "chartusershapes"];
 
 /// Elements in a group that name content outside it other than by a relationship of the group: a
-/// form control its VML shape, a slicer or timeline its cache, a diagram the drawing's relationship
+/// form control its VML shape, a diagram the drawing's relationship
 /// to its picture. That content is rewritten or renumbered, so such a group can't be kept.
-const GROUP_TIES: &[&str] = &["compatExt", "slicer", "timeslicer", "relIds"];
+const GROUP_TIES: &[&str] = &["compatExt", "relIds"];
 
 /// Part-name prefixes (lower case) GridCraft's writer never produces: kept parts there keep their
 /// original names. Anything else is renamed so it can't collide with written parts.
@@ -191,6 +195,10 @@ const OWN_DIRS: &[&str] = &[
     "xl/pivotcache/",
     "xl/pivottables/",
     "xl/model/",
+    "xl/slicers/",
+    "xl/slicercaches/",
+    "xl/timelines/",
+    "xl/timelinecaches/",
 ];
 
 fn kind(rel_type: &str) -> &str {

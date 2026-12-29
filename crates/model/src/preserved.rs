@@ -110,7 +110,7 @@ pub struct PreservedPart {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreservedXml {
     /// Which slot of the owner it belongs in (`externalReferences`, `fileVersion`, `ext`,
-    /// `oleObjects`, `controls`, `group`).
+    /// `oleObjects`, `controls`, `group`, `slicer`).
     pub slot: String,
     /// The element, namespace declarations it needs included.
     pub xml: String,
@@ -174,6 +174,26 @@ pub struct PreservedPivot {
     pub source: Option<u64>,
 }
 
+/// The cache of a slicer or a timeline as it was in the source file. It is written back while
+/// what it filters is still in the workbook.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreservedSlicerCache {
+    /// Its name, which the slicers that show it refer to.
+    pub name: String,
+    pub part: PreservedPart,
+    pub filters: SlicerTarget,
+}
+
+/// What a slicer or a timeline filters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlicerTarget {
+    /// PivotTables, by the `sheetId` of their sheet in the file and their name.
+    Pivots(Vec<(u32, String)>),
+    /// A column of a table, by the table's id in the model. The column is found by its name, or
+    /// by its place when the table still has as many columns.
+    Table { table: u32, column: String, index: usize, columns: usize },
+}
+
 /// The XLSX custom table styles and the original formatting they refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PreservedTableStyles {
@@ -225,8 +245,13 @@ pub struct Preserved {
     pub charts: Vec<PreservedChart>,
     /// The original parts of the sheet's PivotTables (sheet owner only).
     pub pivots: Vec<PreservedPivot>,
+    /// The caches of the workbook's slicers and timelines (workbook owner only).
+    pub slicer_caches: Vec<PreservedSlicerCache>,
+    /// The parts that list the slicers and timelines on the sheet (sheet owner only). Their
+    /// anchors are in [`Self::drawing`].
+    pub slicers: Vec<PreservedPart>,
     /// Content of the sheet's drawing part that is written back as it was: the anchors of grouped
-    /// shapes in `elements`, with the drawing's `rels` they use and the `parts` behind those
+    /// shapes, slicers and timelines in `elements`, with the drawing's `rels` they use and the `parts` behind those
     /// (sheet owner only).
     pub drawing: Option<Box<Preserved>>,
     /// A native JSON file held chart sheets that could not be read, so none were kept. Set only
@@ -244,6 +269,8 @@ impl Preserved {
             && self.sheets.is_empty()
             && self.charts.is_empty()
             && self.pivots.is_empty()
+            && self.slicer_caches.is_empty()
+            && self.slicers.is_empty()
             && self.drawing.is_none()
     }
     /// Total bytes held.
@@ -253,6 +280,8 @@ impl Preserved {
             .chain(self.vml.iter())
             .chain(self.charts.iter().flat_map(|c| c.parts.iter()))
             .chain(self.pivots.iter().map(|p| &p.part))
+            .chain(self.slicer_caches.iter().map(|c| &c.part))
+            .chain(self.slicers.iter())
             .fold(self.drawing.as_ref().map_or(0, |d| d.byte_len()), |n, p| n.saturating_add(p.data.len()))
     }
 }

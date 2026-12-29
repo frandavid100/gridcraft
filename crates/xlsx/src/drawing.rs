@@ -177,6 +177,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
     }
     let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut slicers: Vec<(usize, usize)> = Vec::new();
     let mut shown: HashSet<usize> = HashSet::new();
     for (n, (child, craft_a)) in anchors.into_iter().chain(alt_anchors.iter().map(|(i, a)| (*i, a))).enumerate() {
         let before = object_count(sheet);
@@ -253,6 +254,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         } else {
                             cx.warn(format!("chart {target} is missing from the package and was skipped ({part}, object {n})"));
                         }
+                    } else if gd.child("slicer").is_some() || gd.child("timeslicer").is_some() {
+                        slicers.push((child, n));
                     } else if uri.contains("chartex") || uri.contains("chartEx") {
                         cx.warn(format!("a histogram, waterfall, treemap… chart without its chart part was skipped ({part}, object {n})"));
                     } else {
@@ -271,7 +274,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
         shown.extend((object_count(sheet) > before).then_some(child));
     }
-    note_groups(cx, part, &bytes, groups, &shown);
+    note_groups(cx, part, &bytes, groups, slicers, &shown);
     Ok(())
 }
 
@@ -279,15 +282,18 @@ fn object_count(sheet: &Sheet) -> usize {
     sheet.images.len() + sheet.charts.len() + sheet.shapes.len()
 }
 
-/// Hands the groups to the reader of kept content, which keeps the child of the drawing's root
+/// Hands the groups, slicers and timelines to the reader of kept content, which keeps the child of the drawing's root
 /// that holds them. Not one in `shown`: an object read from the same child would come back twice.
-fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: &[u8], mut groups: Vec<(usize, usize)>, shown: &HashSet<usize>) {
+fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: &[u8], mut groups: Vec<(usize, usize)>, slicers: Vec<(usize, usize)>, shown: &HashSet<usize>) {
     groups.dedup();
-    let (shared, mut found): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(child, _)| shown.contains(child));
+    let (shared, found): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(child, _)| shown.contains(child));
     for (_, n) in shared {
         cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
     }
-    found.dedup_by_key(|(child, _)| *child);
+    let mut found: Vec<_> = found.into_iter().map(|(child, n)| (child, n, false)).collect();
+    found.extend(slicers.into_iter().filter(|(child, _)| !shown.contains(child)).map(|(child, n)| (child, n, true)));
+    found.sort_unstable();
+    found.dedup_by_key(|(child, ..)| *child);
     if !found.is_empty() {
         cx.groups = Some(crate::passthrough::DrawingGroups::cut(part, xml, &found));
     }

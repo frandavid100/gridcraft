@@ -71,6 +71,8 @@ pub struct Ctx<'a> {
     /// The current sheet's drawing when it holds grouped shapes, which are kept for saving (see
     /// `passthrough`).
     pub groups: Option<crate::passthrough::DrawingGroups>,
+    /// The tables read so far, which slicers name by id.
+    pub table_ids: crate::passthrough::TableIds,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
 }
@@ -473,6 +475,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         python: Default::default(),
         chart_parts: vec![],
         groups: None,
+        table_ids: Default::default(),
         cells: 0,
     };
     let root_rels = cx.pkg.rels("")?;
@@ -543,6 +546,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
     let mut names = SheetNames::default();
     let mut groups = vec![];
+    let mut sheet_parts = vec![];
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
         let rel = se.attr("id").and_then(|id| rel_by_id.get(id).copied()).cloned();
@@ -587,6 +591,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, &external_pivots, &read_controls);
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
+        sheet_parts.push((wb.sheets.len(), rel.target.clone()));
         groups.extend(cx.groups.take().map(|g| (wb.sheets.len(), g)));
         kept.charts(&mut cx, &mut sheet);
         kept.pivots(&mut cx, &rel.target, &mut sheet, origins);
@@ -710,6 +715,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.preserved = preserved;
     // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
     wb.dropped_model = kept.dropped_model();
+    let table_ids = std::mem::take(&mut cx.table_ids);
+    kept.slicers(&mut cx, &mut wb, &wb_part, &sheet_parts, &table_ids);
     kept.groups(&mut cx, &mut wb, groups);
     crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));

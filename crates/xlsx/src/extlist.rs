@@ -205,7 +205,8 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, data_model: Option<&str>, ext_lst:
     let mut lost = vec![];
     for ext in list.kids("ext") {
         let u = uri(ext);
-        if kept.iter().any(|k| k.eq_ignore_ascii_case(u)) {
+        // Slicers and timelines are kept with their parts (`passthrough::slicers`).
+        if kept.iter().any(|k| k.eq_ignore_ascii_case(u)) || crate::passthrough::is_slicer_extension(u) {
             continue;
         }
         // The data model's extension names the model's tables and relationships, which cannot be
@@ -501,7 +502,7 @@ pub(crate) fn read_sheet_ext(cx: &mut Ctx<'_>, ext: &El) {
         return;
     }
     let u = uri(ext);
-    if cx.sheet_exts.iter().any(|(k, _)| k.eq_ignore_ascii_case(u)) {
+    if cx.sheet_exts.iter().any(|(k, _)| k.eq_ignore_ascii_case(u)) || crate::passthrough::is_slicer_extension(u) {
         return;
     }
     match rebuild(ext, SHEET) {

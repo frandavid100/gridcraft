@@ -126,7 +126,10 @@ fn native_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let named = |sheet: &gridcraft_model::PreservedSheet| (u64::from(sheet.sheet_id), sheet.name.clone());
     let mut losses =
         SaveLosses { omitted_charts: gridcraft_xlsx::native_chart_sheet_omissions(wb).into_iter().map(named).collect(), ..SaveLosses::default() };
-    let grouped = wb.sheets.iter().filter(|sh| sh.preserved.as_ref().is_some_and(|p| p.drawing.is_some()));
+    let grouped = wb
+        .sheets
+        .iter()
+        .filter(|sh| sh.preserved.as_ref().and_then(|p| p.drawing.as_ref()).is_some_and(|d| d.elements.iter().any(|e| e.slot == "group")));
     losses.groups = grouped.map(|sh| (sh.uid.get(), sh.name.clone())).collect();
     let native = gridcraft_xlsx::native_workbook(wb);
     if let Some(p) = native.as_ref().unwrap_or(wb).preserved.as_ref() {
