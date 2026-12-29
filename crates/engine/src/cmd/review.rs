@@ -66,7 +66,44 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             convert_notes
         ),
+        // Not journaled: the params can hold a password.
+        cmd!(query "review.compare", "Compare Workbooks…", ["Review", "Compare"], None, "{path} | {name, data: base64}, plus {password} for a password-protected workbook — compare the open workbook with another copy of it, which is only read → {name, byPosition, truncated, notCompared, changes: [{kind: inserted|deleted|changed, what: sheet|cells, sheet (0-based), name, range?, onlyIn?: book|file, before?: {text, formula}, now?: {text, formula}}]}; `before` is the compared file and `now` the open workbook, both of the first cell of `range`; `onlyIn: book` is in the open workbook and not in the file, `onlyIn: file` the other way round; byPosition: true = cells match by their place, so an inserted row marks what is below it", has_doc, compare),
+        cmd!(query "review.revisions", "Revisions", [], None, "{} → the list review.compare gives, worked out again from the workbook as it is now", comparing, |s, _| revisions(s)),
+        cmd!(noundo "review.endCompare", "End Review", ["Review", "Compare"], None, "{}", comparing, |s, _| {
+            s.doc_mut()?.compare = None;
+            Ok(Json::Null)
+        }),
     ]
+}
+
+fn comparing(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.compare.is_some()) { Ok(()) } else { Err("not comparing workbooks".into()) }
+}
+
+fn compare(s: &mut Session, p: &Json) -> Result<Json> {
+    let (name, bytes) = if let Some(data) = str_param(p, "data") {
+        let bytes = crate::io::base64_decode(data).ok_or_else(|| bad("review.compare", "invalid base64 `data`"))?;
+        (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), bytes)
+    } else if let Some(path) = str_param(p, "path") {
+        (path.to_string(), crate::io::read_file(path)?)
+    } else {
+        return Err(bad("review.compare", "give `path` or `data`"));
+    };
+    let (mut other, _) = crate::io::open_bytes_with_password(&name, &bytes, str_param(p, "password"))?;
+    let file = std::path::Path::new(&name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(&name).to_string();
+    let region = s.region();
+    let d = s.doc_mut()?;
+    // Both sides are shown the same way.
+    other.region = region;
+    d.compare = Some(crate::compare::Compare { name: file, other: std::sync::Arc::new(other) });
+    revisions(s)
+}
+
+fn revisions(s: &Session) -> Result<Json> {
+    let d = s.doc()?;
+    let c = d.compare.as_ref().ok_or_else(|| bad("review.revisions", "not comparing workbooks"))?;
+    let (changes, truncated) = crate::compare::diff(&d.wb, &c.other);
+    Ok(json!({"name": c.name, "byPosition": true, "truncated": truncated, "notCompared": crate::compare::NOT_COMPARED, "changes": changes}))
 }
 
 /// Threaded comments in navigation order: visible sheets in tab order, then row by row.

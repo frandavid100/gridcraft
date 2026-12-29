@@ -12,6 +12,7 @@ pub mod chart_data;
 mod chart_svg;
 mod clip_html;
 pub mod cmd;
+pub mod compare;
 pub mod display;
 pub mod file_access;
 pub mod fill;
@@ -246,6 +247,8 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// The workbook this one is being compared with (`review.compare`).
+    pub compare: Option<compare::Compare>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -418,6 +421,7 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            compare: None,
         }
     }
     /// Report whether the current workbook differs from the last saved snapshot.
