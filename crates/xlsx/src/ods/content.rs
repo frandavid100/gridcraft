@@ -8,16 +8,18 @@
 //! only for an element of the file or within a budget for repeats, and every count is checked
 //! against the grid before anything is expanded.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use craft_odf::NAMESPACES;
 use craft_xml::{Canonical, Doctype, El, Event, Events, Node};
 use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, RichText, Sheet, StyleId, TextRun, Workbook};
+use gridcraft_model::{Cell, Comment, RichText, Sheet, StyleId, TextRun, Workbook};
 
 use super::lines::{Lines, Run};
+use super::rules::Areas;
 use super::style::Styles;
-use crate::IoError;
+use crate::{IoError, LeftOut};
 
 const MAX_SHEETS: usize = 1024;
 /// Bytes of a part read as a tree.
@@ -30,6 +32,10 @@ const MAX_REPEATED_TEXT: u64 = 64 << 20;
 const MAX_STYLED_BLANKS: u64 = 4_000_000;
 /// A blank stretch of a row this wide is the row's own format, not that of so many cells.
 const ROW_WIDE: u32 = 256;
+/// Cells given a link or note, over all sheets.
+const MAX_LINKED: u64 = 1_000_000;
+/// Bytes of a link's address, as in an `.xlsx` file.
+const MAX_LINK: usize = 8192;
 /// Bytes of one cell's text.
 const MAX_CELL_TEXT: usize = 1 << 20;
 /// Days between the two date systems.
@@ -58,6 +64,20 @@ pub(super) struct Table {
     pub unread_values: u32,
     /// The table's children that are not rows or columns.
     pub parts: Vec<El>,
+    pub links: Vec<Link>,
+    /// Links of a cell after its first.
+    pub links_left: u32,
+    /// The cells that name each validation.
+    pub validated: Areas,
+    /// The cells of each style that has conditions.
+    pub conditional: Areas,
+}
+
+/// A link as the file has it, and its cells.
+pub(super) struct Link {
+    pub range: RangeRef,
+    pub href: String,
+    pub title: Option<String>,
 }
 
 /// The document body.
@@ -65,8 +85,12 @@ pub(super) struct Body {
     pub tables: Vec<Table>,
     /// The children of `office:spreadsheet` that are not tables.
     pub parts: Vec<El>,
-    /// Some formatting of blank cells, rows or columns was over the limits.
-    pub formats_left: bool,
+    /// The attributes of `office:spreadsheet`.
+    pub attrs: Attrs,
+    /// The sheets where some formatting of blank cells, rows or columns was over the limits.
+    pub formats_left: u32,
+    /// The drawings, by what they are.
+    pub objects: BTreeMap<LeftOut, u32>,
 }
 
 fn xml_error(e: impl std::fmt::Display) -> IoError {
@@ -86,9 +110,21 @@ pub(super) fn read(xml: &[u8], wb: &mut Workbook, styles: &mut Styles) -> Result
     }
     let options = craft_xml::Options { doctype: Doctype::Reject, ..craft_xml::Options::canonical(&canonical).strict() }.with_limits(limits);
     let text = craft_xml::to_utf8(xml);
-    let mut r = Reader { events: options.events(&text), wb, styles, cells: 0, repeated_cells: 0, repeated_text: 0, blanks: 0, formats_left: false };
+    let mut r = Reader {
+        events: options.events(&text),
+        wb,
+        styles,
+        cells: 0,
+        repeated_cells: 0,
+        repeated_text: 0,
+        blanks: 0,
+        formats_left: false,
+        conditional: HashMap::new(),
+        objects: BTreeMap::new(),
+        linked: 0,
+    };
     let mut body = r.document()?;
-    body.formats_left = r.formats_left;
+    body.objects = r.objects;
     Ok(body)
 }
 
@@ -140,7 +176,13 @@ struct Reader<'w, 'o, 'i> {
     repeated_text: u64,
     /// Blank cells given a style so far.
     blanks: u64,
+    /// Some formatting of the sheet being read was over the limits.
     formats_left: bool,
+    /// Whether each cell style met so far has conditions.
+    conditional: HashMap<String, bool>,
+    objects: BTreeMap<LeftOut, u32>,
+    /// Cells given a link or note so far.
+    linked: u64,
 }
 
 /// A cell of a row, before its repeats are expanded.
@@ -161,6 +203,12 @@ struct Entry {
     text: u64,
     width: u32,
     height: u32,
+    /// The links the text holds: address and title.
+    links: Vec<(String, Option<String>)>,
+    note: Option<Comment>,
+    validation: Option<String>,
+    /// The style it names, when that has conditions.
+    conditional: Option<String>,
 }
 
 impl Reader<'_, '_, '_> {
@@ -227,13 +275,13 @@ impl Reader<'_, '_, '_> {
                 }
                 continue;
             }
-            while let Some((name, _)) = self.child()? {
+            while let Some((name, attrs)) = self.child()? {
                 if name != "office:spreadsheet" {
                     self.skip()?;
                 } else if body.is_some() {
                     return Err(xml_error("multiple spreadsheets in one document"));
                 } else {
-                    body = Some(self.spreadsheet()?);
+                    body = Some(self.spreadsheet(attrs)?);
                 }
             }
         }
@@ -243,14 +291,15 @@ impl Reader<'_, '_, '_> {
         if body.tables.is_empty() { Err(invalid("the spreadsheet has no tables")) } else { Ok(body) }
     }
 
-    fn spreadsheet(&mut self) -> Result<Body, IoError> {
-        let mut body = Body { tables: vec![], parts: vec![], formats_left: false };
+    fn spreadsheet(&mut self, attrs: Attrs) -> Result<Body, IoError> {
+        let mut body = Body { tables: vec![], parts: vec![], attrs, formats_left: 0, objects: BTreeMap::new() };
         while let Some((name, attrs)) = self.child()? {
             if name == "table:table" {
                 if body.tables.len() >= MAX_SHEETS {
                     return Err(IoError::TooLarge(format!("ODS contains more than {MAX_SHEETS} sheets")));
                 }
                 let table = self.table(attrs)?;
+                body.formats_left += u32::from(std::mem::take(&mut self.formats_left));
                 body.tables.push(table);
             } else {
                 let el = self.tree(name, attrs)?;
@@ -267,7 +316,20 @@ impl Reader<'_, '_, '_> {
 
     fn table(&mut self, attrs: Attrs) -> Result<Table, IoError> {
         let name = attr(&attrs, "table:name").unwrap_or_default().to_string();
-        let mut t = Table { sheet: Sheet::new(""), name, attrs, formulas: vec![], unread_values: 0, parts: vec![] };
+        let mut t = Table {
+            sheet: Sheet::new(""),
+            name,
+            attrs,
+            formulas: vec![],
+            unread_values: 0,
+            parts: vec![],
+            links: vec![],
+            links_left: 0,
+            validated: Areas::default(),
+            conditional: Areas::default(),
+        };
+        // The columns whose default style has conditions.
+        let mut conditional: Vec<(u32, u32, String)> = vec![];
         let (mut rows, mut cols) = (Lines::rows(), Lines::cols());
         // The groups open inside the table: whether of rows, whether an outline group, whether shown.
         let mut groups: Vec<(bool, bool, bool)> = vec![];
@@ -299,20 +361,35 @@ impl Reader<'_, '_, '_> {
                 "table:table-column" => {
                     let el = self.tree(name, attrs)?;
                     let run = self.line(&el, false, "table:number-columns-repeated")?;
+                    if let Some(name) = self.conditional(&el, "table:default-cell-style-name") {
+                        conditional.push((cols.end(), cols.end().saturating_add(run.count - 1), name));
+                    }
                     cols.push(run, groups.iter().any(|(row, outline, _)| !row && !outline));
                 }
                 "table:table-row" => {
                     let el = self.tree(name, attrs)?;
                     let mut run = self.line(&el, true, "table:number-rows-repeated")?;
-                    self.row(&mut t, &cols, rows.end(), &mut run, &el)?;
+                    self.row(&mut t, &cols, &conditional, rows.end(), &mut run, &el)?;
                     rows.push(run, groups.iter().any(|(row, outline, _)| *row && !outline));
                 }
                 _ => {
                     let el = self.tree(name, attrs)?;
-                    t.parts.push(el);
+                    match el.name.as_str() {
+                        "table:shapes" => el.elements().for_each(|d| self.drawing(d)),
+                        "calcext:sparkline-groups" => {
+                            let n = el.elements().flat_map(El::elements).filter(|e| e.name == "calcext:sparklines").flat_map(El::elements).count();
+                            *self.objects.entry(LeftOut::Sparklines).or_default() += n as u32;
+                        }
+                        "office:forms" => {}
+                        _ => t.parts.push(el),
+                    }
                 }
             }
         }
+        t.sheet.print.title_rows = rows.header;
+        t.sheet.print.title_cols = cols.header;
+        t.sheet.print.row_breaks = std::mem::take(&mut rows.breaks);
+        t.sheet.print.col_breaks = std::mem::take(&mut cols.breaks);
         self.formats_left |= cols.apply(&mut t.sheet) | rows.apply(&mut t.sheet);
         self.merged_borders(&mut t.sheet);
         if let Some(name) = attr(&t.attrs, "table:style-name") {
@@ -335,7 +412,7 @@ impl Reader<'_, '_, '_> {
     }
 
     /// Reads a row element into the cells of the rows `run` stands for, from `first`.
-    fn row(&mut self, t: &mut Table, cols: &Lines, first: u32, run: &mut Run, el: &El) -> Result<(), IoError> {
+    fn row(&mut self, t: &mut Table, cols: &Lines, conditional: &[(u32, u32, String)], first: u32, run: &mut Run, el: &El) -> Result<(), IoError> {
         let mut col = 0u32;
         let mut entries: Vec<Entry> = vec![];
         let mut content = false;
@@ -369,6 +446,7 @@ impl Reader<'_, '_, '_> {
             return Err(IoError::TooLarge("the sheet is taller than the grid".into()));
         }
         let end = end.unwrap_or(MAX_ROWS);
+        self.features(t, conditional, &mut entries, first, end, el)?;
         // A blank stretch to the sheet's edge has the row's format; any other default the row
         // states is that of its cells.
         let default = run.style.take();
@@ -387,6 +465,100 @@ impl Reader<'_, '_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// What a row's cells have besides content and format: links, notes and rules.
+    fn features(
+        &mut self,
+        t: &mut Table,
+        columns: &[(u32, u32, String)],
+        entries: &mut [Entry],
+        first: u32,
+        end: u32,
+        el: &El,
+    ) -> Result<(), IoError> {
+        if end <= first {
+            return Ok(());
+        }
+        let default = self.conditional(el, "table:default-cell-style-name");
+        let across = |from: u32, to: u32| RangeRef::new(CellRef::new(first, from), CellRef::new(end - 1, to));
+        // Neighbours that name the same are one range.
+        let mut validated: Option<(u32, u32, String)> = None;
+        let mut conditional: Option<(u32, u32, String)> = None;
+        let join = |open: &mut Option<(u32, u32, String)>, areas: &mut Areas, from: u32, to: u32, name: &str| match open {
+            Some((_, last, n)) if *last + 1 == from && n == name => *last = to,
+            _ => {
+                if let Some((from, to, name)) = open.replace((from, to, name.to_string())) {
+                    areas.add(&name, across(from, to));
+                }
+            }
+        };
+        for e in entries.iter_mut().filter(|e| e.repeat > 0) {
+            let last = e.col + e.repeat - 1;
+            if let Some(name) = &e.validation {
+                join(&mut validated, &mut t.validated, e.col, last, name);
+            }
+            if let Some(name) = e.conditional.as_ref().or(default.as_ref().filter(|_| e.style.is_none())) {
+                join(&mut conditional, &mut t.conditional, e.col, last, name);
+            } else if e.style.is_none() {
+                for (a, b, name) in columns.iter().filter(|(a, b, _)| *a <= last && *b >= e.col) {
+                    join(&mut conditional, &mut t.conditional, e.col.max(*a), last.min(*b), name);
+                }
+            }
+            if e.links.is_empty() && e.note.is_none() {
+                continue;
+            }
+            self.linked = self.linked.saturating_add(u64::from(e.repeat).saturating_mul(u64::from(end - first)));
+            if self.linked > MAX_LINKED {
+                return Err(IoError::TooLarge(format!("the document has more than {MAX_LINKED} cells with links or notes")));
+            }
+            t.links_left += (e.links.len() as u32).saturating_sub(1);
+            if let Some((href, title)) = e.links.drain(..).next() {
+                t.links.push(Link { range: across(e.col, last), href, title });
+            }
+            if let Some(note) = e.note.take() {
+                for at in across(e.col, last).iter() {
+                    t.sheet.comments.insert(at, note.clone());
+                }
+            }
+        }
+        for (open, areas) in [(validated, &mut t.validated), (conditional, &mut t.conditional)] {
+            if let Some((from, to, name)) = open {
+                areas.add(&name, across(from, to));
+            }
+        }
+        Ok(())
+    }
+
+    /// The style `el` names in `attr`, when it has conditions.
+    fn conditional(&mut self, el: &El, attr: &str) -> Option<String> {
+        let name = el.attr(attr)?;
+        let has = match self.conditional.get(name) {
+            Some(has) => *has,
+            None => {
+                let has = !self.styles.conditions(name).is_empty();
+                self.conditional.insert(name.to_string(), has);
+                has
+            }
+        };
+        has.then(|| name.to_string())
+    }
+
+    /// Counts a drawing by what it is.
+    fn drawing(&mut self, e: &El) {
+        let what = match e.name.as_str() {
+            "draw:control" => LeftOut::Controls,
+            "draw:frame" => match e.elements().map(|c| c.name.as_str()).find(|n| n.starts_with("draw:")) {
+                Some("draw:object") if e.child("draw:object").is_some_and(|o| o.attr("draw:notify-on-update-of-ranges").is_some()) => LeftOut::Charts,
+                Some("draw:object" | "draw:object-ole" | "draw:plugin" | "draw:applet" | "draw:floating-frame") => LeftOut::Objects,
+                Some("draw:image") => LeftOut::Images,
+                _ => LeftOut::Shapes,
+            },
+            // A group counts as one, as it is shown.
+            n if n.starts_with("draw:") || n.starts_with("dr3d:") => LeftOut::Shapes,
+            _ => return,
+        };
+        *self.objects.entry(what).or_default() += 1;
     }
 
     /// Gives the blank cells of `e` their style where their row or column would show another.
@@ -549,6 +721,14 @@ impl Reader<'_, '_, '_> {
         for p in el.elements().filter(|e| matches!(e.name.as_str(), "text:p" | "text:h")) {
             text.paragraph(p)?;
         }
+        let mut note = None;
+        for e in el.elements() {
+            if e.name == "office:annotation" {
+                note = Some(note_of(e)?);
+            } else if !e.name.starts_with("text:") {
+                self.drawing(e);
+            }
+        }
         let formula = el.attr("table:formula").map(str::to_string);
         let raw = Raw::of(el);
         let (width, height) =
@@ -584,6 +764,10 @@ impl Reader<'_, '_, '_> {
             text: bytes as u64,
             width,
             height,
+            links: text.links,
+            note,
+            validation: el.attr("table:content-validation-name").map(str::to_string),
+            conditional: self.conditional(el, "table:style-name"),
         })
     }
 }
@@ -598,6 +782,43 @@ fn typed_format(raw: &Raw<'_>) -> Option<&'static str> {
         Kind::Currency => "#,##0.00",
         _ => return None,
     })
+}
+
+/// A note, of its author and text.
+fn note_of(e: &El) -> Result<Comment, IoError> {
+    let mut text = CellText::default();
+    for p in e.elements() {
+        match p.name.as_str() {
+            "text:p" | "text:h" => text.paragraph(p)?,
+            "text:list" => {
+                for p in p.elements().flat_map(|item| item.children("text:p")) {
+                    text.paragraph(p)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(Comment {
+        uid: Default::default(),
+        author: e.child("dc:creator").map(|e| e.text().into_owned()).unwrap_or_default(),
+        text: text.out,
+        replies: vec![],
+        other_threads: vec![],
+        threaded: false,
+        resolved: false,
+        visible: e.attr("office:display") == Some("true"),
+        dates: vec![],
+        note_box: None,
+        preserved_note_text: None,
+    })
+}
+
+/// A paragraph's text.
+pub(super) fn plain_text(p: &El) -> String {
+    let mut text = CellText::default();
+    // One over the limit is cut there.
+    let _ = text.paragraph(p);
+    text.out
 }
 
 fn calculation_settings(wb: &mut Workbook, el: &El) {
@@ -757,6 +978,8 @@ struct CellText {
     runs: Vec<(u32, Option<String>)>,
     /// The text style of the span being read.
     style: Option<String>,
+    /// The links' addresses and titles.
+    links: Vec<(String, Option<String>)>,
 }
 
 impl CellText {
@@ -799,7 +1022,14 @@ impl CellText {
                         self.inline(e)?;
                         self.style = outer;
                     }
-                    // Links and fields hold the text they show.
+                    "text:a" => {
+                        let same = |h: &&str| self.links.last().is_some_and(|(last, _)| last == h);
+                        if let Some(href) = e.attr("xlink:href").filter(|h| !h.is_empty() && h.len() <= MAX_LINK && !same(h)) {
+                            self.links.push((href.to_string(), e.attr("office:title").filter(|t| !t.is_empty()).map(str::to_string)));
+                        }
+                        self.inline(e)?;
+                    }
+                    // Fields hold the text they show.
                     n if n.starts_with("text:") => self.inline(e)?,
                     _ => {}
                 },

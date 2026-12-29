@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use craft_odf::number::Kind;
-use craft_odf::style::Properties;
+use craft_odf::style::{PageLayout, Properties};
 use craft_odf::units::{Border, angle_deg, border, length_pt, percent, rgb};
 use craft_xml::El;
 use gridcraft_model::{
@@ -44,6 +44,8 @@ pub(super) struct Styles {
     typed: HashMap<(StyleId, &'static str), StyleId>,
     lines: HashMap<(bool, String), Line>,
     fonts: HashMap<(StyleId, String), Option<Font>>,
+    /// The automatic styles of `styles.xml`, which its headers and footers use.
+    pages: craft_odf::style::Styles,
     /// The data styles that show a date in the order of the reader's own region, with their code.
     short_dates: HashMap<String, &'static str>,
     /// The font LibreOffice measures indents with: the Normal style's.
@@ -53,7 +55,7 @@ pub(super) struct Styles {
 impl Styles {
     /// The styles of `styles.xml`. The workbook's Normal style becomes the file's.
     pub fn new(xml: Option<&El>, wb: &mut Workbook) -> Styles {
-        let mut s = Styles { odf: craft_odf::style::Styles::read(xml, None), ..Styles::default() };
+        let mut s = Styles { odf: craft_odf::style::Styles::read(xml, None), pages: craft_odf::style::Styles::read(None, xml), ..Styles::default() };
         let common = xml.and_then(|x| x.child("office:styles"));
         s.dates(common);
         let normal = s.read("Default");
@@ -269,16 +271,7 @@ impl Styles {
         if let Some(c) = get("fo:background-color").and_then(rgb) {
             st.fill = Fill::solid(Color::Rgb(c));
         }
-        let side = |attr: &str| get(attr).or_else(|| get("fo:border")).map(border).map_or(BorderLine::default(), |b| line_of(&b));
-        let diagonal = |attr: &str| get(attr).map(border).map_or(BorderLine::default(), |b| line_of(&b));
-        st.borders = Borders {
-            left: side("fo:border-left"),
-            right: side("fo:border-right"),
-            top: side("fo:border-top"),
-            bottom: side("fo:border-bottom"),
-            diag_down: diagonal("style:diagonal-tl-br"),
-            diag_up: diagonal("style:diagonal-bl-tr"),
-        };
+        st.borders = borders(&p);
         self.alignment(&p, &mut st);
         if let Some(protect) = get("style:cell-protect") {
             st.protection.locked = !matches!(protect, "none" | "formula-hidden");
@@ -288,6 +281,64 @@ impl Styles {
             st.num_fmt = NumFmt::new(&code);
         }
         st
+    }
+
+    /// What the style a conditional format applies changes in a cell: only what it states.
+    pub fn differential(&self, name: &str) -> Style {
+        let mut st = Style::default();
+        let own = Font::default();
+        let mut chain = self.odf.chain("table-cell", name);
+        chain.retain(|s| s.name != "Default");
+        let stated = |attrs: &[&str]| chain.iter().any(|s| attrs.iter().any(|a| s.properties.get(TEXT, a).is_some()));
+        let mut font = own.clone();
+        for s in chain.iter().rev() {
+            font = self.font(&s.properties, font);
+        }
+        font.minor = own.minor;
+        let d = &mut st.dxf_stated;
+        d.bold = !font.bold && stated(&["fo:font-weight"]);
+        d.italic = !font.italic && stated(&["fo:font-style"]);
+        d.strike = !font.strike && stated(&["style:text-line-through-style", "style:text-line-through-type"]);
+        d.underline = font.underline == Underline::None && stated(&["style:text-underline-style", "style:text-underline-type"]);
+        d.size = font.size == own.size && stated(&["fo:font-size"]);
+        d.name = font.name == own.name && stated(&["style:font-name", "fo:font-family"]);
+        st.font = font;
+        for s in chain.iter().rev() {
+            if let Some(c) = s.properties.get(CELL, "fo:background-color") {
+                st.fill = rgb(c).map(|c| Fill::solid(Color::Rgb(c))).unwrap_or_default();
+            }
+            let b = borders(&s.properties);
+            if b != Borders::default() {
+                st.borders = b;
+            }
+        }
+        let data = chain.iter().find_map(|s| s.data_style.as_deref());
+        if let Some(code) = data.and_then(|d| self.odf.data_styles().format_code(d)).filter(|c| !c.is_empty() && c != "General") {
+            st.num_fmt = NumFmt::new(&code);
+        }
+        st
+    }
+
+    /// The conditions of a cell style, each with the style it applies.
+    pub fn conditions(&self, name: &str) -> &[craft_odf::style::Map] {
+        self.odf.style("table-cell", name).map_or(&[], |s| &s.maps)
+    }
+
+    /// The page a sheet of table style `name` is printed on: its master page and layout.
+    pub fn page(&self, name: &str) -> Option<(&El, &PageLayout)> {
+        let master = self.odf.chain("table", name).into_iter().find_map(|s| s.master_page.as_deref())?;
+        let master = self.odf.master_page(master)?;
+        Some((master, self.odf.page_layout(master.attr("style:page-layout-name")?)?))
+    }
+
+    /// The font a header or footer has where no style changes it: the Normal style's.
+    pub fn normal_font(&self) -> &Font {
+        &self.normal
+    }
+
+    /// The font a text style of `styles.xml` gives a header or footer, on top of `base`.
+    pub fn page_font(&self, name: &str, base: Font) -> Font {
+        self.pages.chain("text", name).into_iter().rev().fold(base, |f, s| self.font(&s.properties, f))
     }
 
     fn alignment(&self, p: &Properties, st: &mut Style) {
@@ -389,6 +440,20 @@ fn indent(pt: f64, font: &Font) -> u8 {
 
 /// A border by the widths LibreOffice gives Excel's lines: 0.06 pt hair, 0.74 thin, 1.76 medium,
 /// 2.49 thick.
+fn borders(p: &Properties) -> Borders {
+    let get = |attr: &str| p.get(CELL, attr);
+    let line = |b: Option<&str>| b.map(border).map_or(BorderLine::default(), |b| line_of(&b));
+    let side = |attr: &str| line(get(attr).or_else(|| get("fo:border")));
+    Borders {
+        left: side("fo:border-left"),
+        right: side("fo:border-right"),
+        top: side("fo:border-top"),
+        bottom: side("fo:border-bottom"),
+        diag_down: line(get("style:diagonal-tl-br")),
+        diag_up: line(get("style:diagonal-bl-tr")),
+    }
+}
+
 fn line_of(b: &Border) -> BorderLine {
     if b.is_none() {
         return BorderLine::default();

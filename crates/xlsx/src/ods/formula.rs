@@ -30,7 +30,7 @@ pub(super) enum Untranslated {
 }
 
 /// The last column (AMJ) of the sheets of LibreOffice before 7.4: a range from A to it is a row.
-const OLD_LAST_COL: u32 = 1023;
+pub(super) const OLD_LAST_COL: u32 = 1023;
 
 /// Functions whose OpenFormula name is not the one Excel uses for the same calculation.
 const RENAMED: &[(&str, &str)] = &[
@@ -550,9 +550,10 @@ fn number_end(s: &str) -> usize {
     end
 }
 
-/// The error value `s` starts with and its length.
+/// The error value `s` starts with and its length, in any case: in rules LibreOffice writes `#ref!`.
 fn error_at(s: &str) -> Option<(CellError, usize)> {
-    CellError::ALL.iter().find(|e| s.starts_with(e.as_str())).map(|e| (*e, e.as_str().len()))
+    let starts = |e: &&CellError| s.get(..e.as_str().len()).is_some_and(|t| t.eq_ignore_ascii_case(e.as_str()));
+    CellError::ALL.iter().find(starts).map(|e| (*e, e.as_str().len()))
 }
 
 #[cfg(test)]

@@ -93,6 +93,13 @@ impl From<PasswordHash> for StoredHash {
 }
 
 impl PasswordHash {
+    /// The legacy hash whose two bytes have this SHA-1 digest (base64). LibreOffice keeps an
+    /// Excel file's hash so when it saves to ODF.
+    pub fn legacy_of_sha1(digest: &str) -> Option<PasswordHash> {
+        let want = crate::b64::decode_limited(digest, MAX_STORED_BYTES)?;
+        (0..=u16::MAX).find(|h| sha1::Sha1::digest(h.to_be_bytes()).as_slice() == want.as_slice()).map(PasswordHash::Legacy)
+    }
+
     /// A SHA-512 hash with Excel's default spin count, for a new password.
     pub fn new_sha512(password: &str, salt: &[u8]) -> PasswordHash {
         let hash = iterated::<sha2::Sha512>(password, salt, DEFAULT_SPIN_COUNT);
@@ -226,6 +233,12 @@ fn iterated<D: Digest>(password: &str, salt: &[u8], spin: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legacy_hash_is_told_from_its_digest() {
+        assert_eq!(PasswordHash::legacy_of_sha1("0r544YJxaEHLnR2rV/D0oo1FggQ="), Some(PasswordHash::Legacy(0xB5A2)));
+        assert_eq!(PasswordHash::legacy_of_sha1("0r544YJxaEHLnR2rV/D0oo1FggA="), None);
+    }
 
     #[test]
     fn legacy_hash_matches_the_published_example() -> Result<(), Box<dyn std::error::Error>> {

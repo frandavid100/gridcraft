@@ -18,7 +18,16 @@ formats, the file's common styles as named cell styles, column widths, row heigh
 hidden rows, columns and sheets, sheet direction and tab colours. A blank stretch to the edge of the
 sheet becomes the format of its row or column.
 
-Charts, images and other features are not read yet. GridCraft does not write ODS files.
+Links, notes, data validation, conditional formats (LibreOffice's own list, or the conditions of the
+cells' styles), filters, sheet and workbook protection, print ranges, page setup, headers and
+footers, page breaks, frozen panes, zoom, the active sheet and each sheet's cell and grid are read
+too. A database range with filter buttons and a name becomes a table when its header can be a
+table's. An Excel password that LibreOffice kept still opens the sheet; one it hashed in another way
+is left out, and the sheet stays protected without it.
+
+Charts, images, shapes, form controls, PivotTables, sparklines and embedded objects are not read
+yet. What a file has and is left out is counted, one warning for each kind with the number first,
+and by kind in `ReadReport::left_out`. GridCraft does not write ODS files.
 
 Save opens Save As and suggests a new `.xlsx` file. The source ODS file is not used as the
 workbook's save destination; requests to save to `.ods` return an error.

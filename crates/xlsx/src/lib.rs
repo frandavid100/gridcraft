@@ -92,10 +92,73 @@ pub enum IoError {
     DroppedPart { part: String, reason: String },
 }
 
+/// Something a file holds that was not read, or not whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum LeftOut {
+    /// Formulas whose saved results were kept as values.
+    Formulas,
+    /// GETPIVOTDATA formulas, whose saved results were kept as values.
+    PivotFormulas,
+    Names,
+    /// Cell values kept as the text they showed.
+    Values,
+    /// Blank areas whose formatting was too large to keep.
+    Formats,
+    Links,
+    /// Print ranges after a sheet's first.
+    PrintRanges,
+    ConditionalFormats,
+    Validations,
+    /// Filter criteria, or whole filters.
+    Filters,
+    /// Passwords that can't be checked: what they protected is protected without one.
+    Passwords,
+    PivotTables,
+    Charts,
+    Images,
+    Shapes,
+    /// Buttons, lists and other form controls.
+    Controls,
+    /// Embedded documents.
+    Objects,
+    Sparklines,
+}
+
+impl LeftOut {
+    /// The warning for `n` of them: the number first.
+    fn sentence(self, n: u32) -> String {
+        let what = match self {
+            LeftOut::Formulas => "formulas use syntax GridCraft can't read; their saved results were kept as values.",
+            LeftOut::PivotFormulas => "GETPIVOTDATA formulas ask PivotTables, which are not imported; their saved results were kept as values.",
+            LeftOut::Names => "defined names use syntax GridCraft can't read and were left out.",
+            LeftOut::Values => "values were unsupported or missing; their displayed text (or raw value) was kept as text.",
+            LeftOut::Formats => "sheets have very large blank areas whose formatting was left out.",
+            LeftOut::Links => "links were left out: a cell keeps one.",
+            LeftOut::PrintRanges => "print ranges were left out: a sheet keeps its first.",
+            LeftOut::ConditionalFormats => "conditional formatting rules can't be shown and were left out.",
+            LeftOut::Validations => "data validation rules use syntax GridCraft can't read and were left out.",
+            LeftOut::Filters => "filter criteria were left out; the rows they hide stay hidden.",
+            LeftOut::Passwords => "protection passwords can't be checked and were left out; what they protect stays protected without one.",
+            LeftOut::PivotTables => "PivotTables were not imported; their cells were kept as values.",
+            LeftOut::Charts => "charts were not imported.",
+            LeftOut::Images => "images were not imported.",
+            LeftOut::Shapes => "shapes were not imported.",
+            LeftOut::Controls => "form controls were not imported.",
+            LeftOut::Objects => "embedded objects were not imported.",
+            LeftOut::Sparklines => "sparklines were not imported.",
+        };
+        format!("{n} {what}")
+    }
+}
+
 /// What a lenient read skipped or repaired.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReadReport {
     pub warnings: Vec<String>,
+    /// How many of each thing the file has that were left out: the same that `warnings` says in
+    /// words, for an app to say in its own. Only the ODS reader counts so far.
+    pub left_out: std::collections::BTreeMap<LeftOut, u32>,
     /// A CSV read: how many records the text has and the most fields one of them has, blank ones
     /// included, which a paste covers. The sheet's used range holds only the non-empty cells.
     pub records: u32,
@@ -112,6 +175,20 @@ impl ReadReport {
         let m = msg.into();
         if self.warnings.len() < Self::WARNING_LIMIT && !self.warnings.contains(&m) {
             self.warnings.push(m);
+        }
+    }
+
+    /// Counts `n` more things left out. [`ReadReport::count_warnings`] puts them in words.
+    pub(crate) fn leave(&mut self, what: LeftOut, n: u32) {
+        if n > 0 {
+            let count = self.left_out.entry(what).or_default();
+            *count = count.saturating_add(n);
+        }
+    }
+
+    pub(crate) fn count_warnings(&mut self) {
+        for (what, n) in self.left_out.clone() {
+            self.warn(what.sentence(n));
         }
     }
 

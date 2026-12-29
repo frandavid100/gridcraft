@@ -9,14 +9,17 @@ mod content;
 mod formula;
 mod lines;
 mod links;
+mod page;
+mod rules;
 mod style;
+mod view;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
 use craft_xml::El;
-use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, Value};
+use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_formula::{Expr, RefKind, Reference};
 use gridcraft_model::{DefinedName, Formula, Workbook};
 
@@ -24,7 +27,7 @@ use self::content::{Pending, Table};
 use self::formula::{Translator, Untranslated};
 use crate::package::{MAX_ENTRIES, MAX_PART, MAX_TOTAL};
 use crate::read::SheetNames;
-use crate::{FunctionInfo, IoError, ReadReport};
+use crate::{FunctionInfo, IoError, LeftOut, ReadReport};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 
@@ -66,20 +69,20 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     let mut wb = Workbook::new();
     wb.sheets.clear();
     let mut report = ReadReport::default();
-    report.warn("Imported from an OpenDocument (.ods) spreadsheet: values, formulas, defined names, cell formatting, merged cells, column widths and row heights were read. Charts, images and other features are not imported yet. Save as .xlsx; ODS saving is not supported.");
+    report.warn("Imported from an OpenDocument (.ods) spreadsheet. Save as .xlsx; ODS saving is not supported.");
 
     let styles = package.read("styles.xml").map_err(package_error)?.map(|s| content::part(&s)).transpose()?;
     let mut styles = style::Styles::new(styles.as_ref(), &mut wb);
     let body = content::read(&xml, &mut wb, &mut styles)?;
     drop(xml);
+    view::structure(&body.attrs, &mut wb, &mut report);
     let (copies, tables): (Vec<Table>, Vec<Table>) = body.tables.into_iter().partition(|t| links::source_of(t).is_some());
 
     // The names the sheets get, before anything that refers to them is translated.
     let mut names = SheetNames::default();
     let mut sheet_names: HashMap<String, String> = HashMap::new();
-    let mut pending: Vec<(Vec<Pending>, Vec<El>)> = vec![];
-    let mut unread_values = 0u32;
-    for (i, t) in tables.into_iter().enumerate() {
+    let mut pending: Vec<Rest> = vec![];
+    for (i, mut t) in tables.into_iter().enumerate() {
         let mut name = names.unique(t.name.trim_matches('\''), i);
         if wb.check_sheet_name(&name, None).is_err() {
             name = wb.next_sheet_name();
@@ -89,21 +92,35 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
             report.warn("Some ODS sheet names were shortened or renamed to valid, unique XLSX sheet names.");
         }
         sheet_names.entry(t.name).or_insert_with(|| name.clone());
-        unread_values += t.unread_values;
+        report.leave(LeftOut::Values, t.unread_values);
+        report.leave(LeftOut::Links, t.links_left);
+        page::read(&t.attrs, &styles, &mut t.sheet, &mut report);
+        t.sheet.protection = view::protection(&t.attrs, &t.parts, &mut report);
         content::finish(&mut wb, t.sheet, name);
-        pending.push((t.formulas, t.parts));
+        pending.push(Rest { formulas: t.formulas, parts: t.parts, links: t.links, validated: t.validated, conditional: t.conditional });
     }
 
     let mut tr = Translator { sheets: &sheet_names, is_function: functions.is_builtin, documents: vec![], document_sheets: vec![] };
-    let mut left = Left::default();
     let mut legacy = Vec::with_capacity(pending.len());
-    let mut defined = names_of(&body.parts, None, &mut tr, &mut left);
-    for (si, (formulas, parts)) in pending.into_iter().enumerate() {
-        legacy.push((si, formulas_of(&mut wb, si, formulas, &mut tr, &mut left)));
-        defined.extend(names_of(&parts, Some(si), &mut tr, &mut left));
+    let mut defined = names_of(&body.parts, None, &mut tr, &mut report);
+    for (si, t) in pending.into_iter().enumerate() {
+        legacy.push((si, formulas_of(&mut wb, si, t.formulas, &mut tr, &mut report)));
+        defined.extend(names_of(&t.parts, Some(si), &mut tr, &mut report));
+        let Some(sheet) = wb.sheet_mut(si) else { continue };
+        view::links(t.links, &sheet_names, sheet);
+        rules::validations(&body.parts, t.validated, sheet, &mut tr, &mut report);
+        rules::conditional(&t.parts, t.conditional, sheet, &styles, &mut tr, &mut report);
     }
-    defined.extend(database_names(&body.parts, &wb, &defined, &sheet_names));
+    let used = names_used(&wb);
+    defined.extend(database_names(&body.parts, &used, &defined, &sheet_names));
     wb.names_mut().extend(defined);
+    view::filters(&body.parts, &mut wb, &sheet_names, |name| used.contains(&name.to_lowercase()), &mut report);
+    if let Some(xml) = package.read("settings.xml").map_err(package_error)? {
+        // How the document was last looked at is no reason to refuse it.
+        if let Ok(root) = content::part(&xml) {
+            view::settings(&root, &mut wb, &sheet_names);
+        }
+    }
     let Translator { documents, document_sheets, .. } = tr;
     links::add(&mut wb, &documents, &document_sheets, &copies);
     if !documents.is_empty() {
@@ -113,43 +130,27 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     // expected stands for the cell on the formula's own row or column.
     crate::array_formula::apply_legacy(&mut wb, legacy, functions);
 
-    if unread_values > 0 {
-        report.warn("Some ODS values were unsupported or missing; their displayed text (or raw value) was kept as text.");
+    report.leave(LeftOut::Formats, body.formats_left);
+    let pivots = body.parts.iter().filter(|e| e.name == "table:data-pilot-tables").flat_map(|e| e.children("table:data-pilot-table"));
+    report.leave(LeftOut::PivotTables, pivots.count() as u32);
+    for (what, n) in body.objects {
+        report.leave(what, n);
     }
-    if body.formats_left {
-        report.warn("The formatting of some very large blank areas was left out.");
-    }
-    left.report(&mut report);
+    report.count_warnings();
     Ok((wb, report))
 }
 
-/// What could not be translated, by kind.
-#[derive(Default)]
-struct Left {
-    formulas: usize,
-    pivot_formulas: usize,
-    names: usize,
-}
-
-impl Left {
-    fn report(&self, report: &mut ReadReport) {
-        if self.formulas > 0 {
-            report.warn(format!("{} formulas use syntax GridCraft can't read; their saved results were kept as values.", self.formulas));
-        }
-        if self.pivot_formulas > 0 {
-            report.warn(format!(
-                "{} GETPIVOTDATA formulas ask PivotTables, which are not imported; their saved results were kept as values.",
-                self.pivot_formulas
-            ));
-        }
-        if self.names > 0 {
-            report.warn(format!("{} defined names use syntax GridCraft can't read and were left out.", self.names));
-        }
-    }
+/// What of a sheet waits for the names of all.
+struct Rest {
+    formulas: Vec<Pending>,
+    parts: Vec<El>,
+    links: Vec<content::Link>,
+    validated: rules::Areas,
+    conditional: rules::Areas,
 }
 
 /// Puts a sheet's formulas in its cells. Returns the cells whose formula is not an array formula.
-fn formulas_of(wb: &mut Workbook, si: usize, formulas: Vec<Pending>, tr: &mut Translator<'_>, left: &mut Left) -> Vec<CellRef> {
+fn formulas_of(wb: &mut Workbook, si: usize, formulas: Vec<Pending>, tr: &mut Translator<'_>, report: &mut ReadReport) -> Vec<CellRef> {
     let mut plain = Vec::with_capacity(formulas.len());
     let Some(sheet) = wb.sheet_mut(si) else { return plain };
     for p in formulas {
@@ -157,7 +158,7 @@ fn formulas_of(wb: &mut Workbook, si: usize, formulas: Vec<Pending>, tr: &mut Tr
         let mut cell = sheet.cells.get(p.at).cloned().unwrap_or_default();
         match tr.formula(&p.text) {
             // PivotTables are not read, so it has nothing to ask.
-            Ok(f) if f.text.contains("GETPIVOTDATA(") => left.pivot_formulas += 1,
+            Ok(f) if f.text.contains("GETPIVOTDATA(") => report.leave(LeftOut::PivotFormulas, 1),
             Ok(mut f) => {
                 f.array = p.array.map(|size| content::array_range(p.at, size));
                 if f.array.is_none() {
@@ -166,7 +167,7 @@ fn formulas_of(wb: &mut Workbook, si: usize, formulas: Vec<Pending>, tr: &mut Tr
                 cell.formula = Some(Arc::new(f));
             }
             Err(Untranslated::Syntax | Untranslated::OutsideGrid) => {
-                left.formulas += 1;
+                report.leave(LeftOut::Formulas, 1);
                 if cell.value.is_empty() {
                     cell.value = Value::text("[Unavailable ODS formula result]");
                 }
@@ -178,7 +179,7 @@ fn formulas_of(wb: &mut Workbook, si: usize, formulas: Vec<Pending>, tr: &mut Tr
 }
 
 /// The names a `table:named-expressions` of the document, or of a sheet, defines.
-fn names_of(parts: &[El], scope: Option<usize>, tr: &mut Translator<'_>, left: &mut Left) -> Vec<DefinedName> {
+fn names_of(parts: &[El], scope: Option<usize>, tr: &mut Translator<'_>, report: &mut ReadReport) -> Vec<DefinedName> {
     let mut out = vec![];
     for e in parts.iter().filter(|e| e.name == "table:named-expressions").flat_map(El::elements) {
         let text = match e.name.as_str() {
@@ -197,12 +198,12 @@ fn names_of(parts: &[El], scope: Option<usize>, tr: &mut Translator<'_>, left: &
                 out.push(DefinedName {
                     name: name.to_string(),
                     scope,
-                    formula: relative_to_first_cell(f, base),
+                    formula: rebase(f, base, CellRef::default()),
                     comment: String::new(),
                     hidden: e.attr("table:hidden") == Some("true") || e.attr("loext:hidden") == Some("true"),
                 });
             }
-            Err(_) => left.names += 1,
+            Err(_) => report.leave(LeftOut::Names, 1),
         }
     }
     out
@@ -225,6 +226,30 @@ fn address_list(list: &str) -> Vec<&str> {
     .collect()
 }
 
+/// The sheet and cells of an address (`Sheet1.A1:Sheet1.B2`, `Sheet1.A1:.B2`), within the grid.
+fn area(address: &str) -> Option<(Option<String>, RangeRef)> {
+    let mut quoted = false;
+    let colon = address.find(|c: char| {
+        quoted ^= c == '\'';
+        c == ':' && !quoted
+    });
+    let (first, last) = colon.map_or((address, address), |i| address.split_at(i));
+    let last = last.strip_prefix(':').unwrap_or(last);
+    let (sheet, a) = formula::sheet_part(first)?;
+    let b = formula::sheet_part(last).map_or(last, |(_, b)| b);
+    let (a, b) = (formula::Address::parse(a)?, formula::Address::parse(b)?);
+    let at = |v: Option<(u32, bool)>, otherwise: u32| v.map_or(otherwise, |v| v.0);
+    let first = CellRef::new(at(a.row, 0), at(a.col, 0));
+    if first.row >= MAX_ROWS || first.col >= MAX_COLS {
+        return None;
+    }
+    let mut last = CellRef::new(at(b.row, MAX_ROWS - 1).min(MAX_ROWS - 1), at(b.col, MAX_COLS - 1).min(MAX_COLS - 1));
+    if first.col == 0 && last.col == formula::OLD_LAST_COL {
+        last.col = MAX_COLS - 1;
+    }
+    Some((sheet, RangeRef::new(first, last)))
+}
+
 /// The cell of a `table:base-cell-address`.
 fn base_cell(address: &str) -> Option<CellRef> {
     let (_, cell) = formula::sheet_part(address)?;
@@ -232,23 +257,23 @@ fn base_cell(address: &str) -> Option<CellRef> {
     Some(CellRef::new(a.row?.0, a.col?.0))
 }
 
-/// A name's relative references are written as seen from its base cell; the model has them as seen
-/// from A1, wrapping round the sheet's edges.
-fn relative_to_first_cell(f: Formula, base: CellRef) -> String {
+/// A formula's text with the relative references it has at `base` as they are seen from `to`,
+/// wrapping round the sheet's edges. The model has those of a name as seen from A1.
+fn rebase(f: Formula, base: CellRef, to: CellRef) -> String {
     let relative = |r: &Reference| match &r.kind {
         RefKind::Cell(a) => !a.row_abs || !a.col_abs,
         RefKind::Range(a, b) => [a, b].iter().any(|a| !a.row_abs || !a.col_abs),
         RefKind::Rows(_, a, _, b) | RefKind::Cols(_, a, _, b) => !a || !b,
     };
     let mut any = false;
-    if base != CellRef::default()
+    if base != to
         && let Some(e) = f.expr.as_deref()
     {
         e.walk(&mut |e| any |= matches!(e, Expr::Ref(r) if relative(r)));
     }
     let Some(e) = f.expr().filter(|_| any) else { return f.text };
-    let row = |r: u32, abs: bool| if abs { r } else { (r + MAX_ROWS - base.row % MAX_ROWS) % MAX_ROWS };
-    let col = |c: u32, abs: bool| if abs { c } else { (c + MAX_COLS - base.col % MAX_COLS) % MAX_COLS };
+    let row = |r: u32, abs: bool| if abs { r } else { (r + to.row + MAX_ROWS - base.row % MAX_ROWS) % MAX_ROWS };
+    let col = |c: u32, abs: bool| if abs { c } else { (c + to.col + MAX_COLS - base.col % MAX_COLS) % MAX_COLS };
     let shifted = e.map(&mut |e| match e {
         Expr::Ref(mut r) => {
             match &mut r.kind {
@@ -268,13 +293,8 @@ fn relative_to_first_cell(f: Formula, base: CellRef) -> String {
     Formula::from_expr(shifted).text
 }
 
-/// Database ranges that formulas refer to by name become defined names: the model has no other
-/// range with a name and no table behind it.
-fn database_names(parts: &[El], wb: &Workbook, defined: &[DefinedName], sheets: &HashMap<String, String>) -> Vec<DefinedName> {
-    let ranges: Vec<&El> = parts.iter().filter(|e| e.name == "table:database-ranges").flat_map(|e| e.children("table:database-range")).collect();
-    if ranges.is_empty() {
-        return vec![];
-    }
+/// The names formulas use, in small letters.
+fn names_used(wb: &Workbook) -> HashSet<String> {
     let mut used: HashSet<String> = HashSet::new();
     for sheet in &wb.sheets {
         for f in sheet.cells.iter().filter_map(|(_, c)| c.formula.as_ref()).filter_map(|f| f.expr.as_deref()) {
@@ -284,6 +304,16 @@ fn database_names(parts: &[El], wb: &Workbook, defined: &[DefinedName], sheets: 
                 }
             });
         }
+    }
+    used
+}
+
+/// Database ranges that formulas refer to by name become defined names: the model has no other
+/// range with a name and no table behind it.
+fn database_names(parts: &[El], used: &HashSet<String>, defined: &[DefinedName], sheets: &HashMap<String, String>) -> Vec<DefinedName> {
+    let ranges: Vec<&El> = parts.iter().filter(|e| e.name == "table:database-ranges").flat_map(|e| e.children("table:database-range")).collect();
+    if ranges.is_empty() {
+        return vec![];
     }
     let mut tr = Translator { sheets, is_function: |_| true, documents: vec![], document_sheets: vec![] };
     let mut out = vec![];

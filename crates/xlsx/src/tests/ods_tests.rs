@@ -391,12 +391,23 @@ fn an_ods_formula_with_an_empty_text_result_is_not_marked_unavailable() {
 
 /// A document with `styles` in styles.xml, and `automatic` styles before the tables.
 fn styled_package(styles: &str, automatic: &str, tables: &str) -> Vec<u8> {
-    let xmlns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0""#;
+    full_package(styles, automatic, tables, "")
+}
+
+fn full_package(styles: &str, automatic: &str, tables: &str, settings: &str) -> Vec<u8> {
+    let xmlns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#;
     let content = format!(
         "<office:document-content {xmlns}><office:automatic-styles>{automatic}</office:automatic-styles><office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body></office:document-content>"
     );
     let styles = format!("<office:document-styles {xmlns}>{styles}</office:document-styles>");
-    make_zip(&[("mimetype", MIME), ("META-INF/manifest.xml", MANIFEST), ("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes())])
+    let settings = format!("<office:document-settings {xmlns}><office:settings>{settings}</office:settings></office:document-settings>");
+    make_zip(&[
+        ("mimetype", MIME),
+        ("META-INF/manifest.xml", MANIFEST),
+        ("content.xml", content.as_bytes()),
+        ("styles.xml", styles.as_bytes()),
+        ("settings.xml", settings.as_bytes()),
+    ])
 }
 
 const STYLES: &str = r##"<office:font-face-decls><style:font-face style:name="Arial1" svg:font-family="Arial" style:font-family-generic="swiss"/></office:font-face-decls>
@@ -537,4 +548,289 @@ fn hidden_rows_to_the_end_are_the_sheets() {
     let s = &wb.sheets[0];
     assert_eq!([0, 2, 3, 1_048_575].map(|r| s.is_row_hidden(r)), [false, false, true, true]);
     assert_eq!((s.rows.len(), report.warnings.len()), (3, 1), "{:?}", report.warnings);
+}
+
+#[test]
+fn links_and_notes_of_cells() {
+    let bytes = styled_package(
+        STYLES,
+        "",
+        r##"<table:table table:name="a/b"><table:table-row>
+          <table:table-cell office:value-type="string"><text:p>ver <text:a xlink:href="#'a/b'.B2" office:title="pista">aquí</text:a></text:p></table:table-cell>
+          <table:table-cell office:value-type="string" table:number-columns-repeated="2"><text:p><text:a xlink:href="https://a.org/x?y=1">a</text:a><text:a xlink:href="https://b.org">b</text:a></text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p><text:a xlink:href="#Mi%20hoja">c</text:a></text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p><text:a xlink:href="../otro.ods#Hoja1">d</text:a></text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p><text:a xlink:href="#A5.1.C3">e</text:a></text:p></table:table-cell>
+          <table:table-cell><office:annotation office:display="true" svg:width="3cm"><dc:creator>Ana</dc:creator><dc:date>2026-01-02T00:00:00</dc:date><text:p>uno</text:p><text:p>dos <text:span>tres</text:span></text:p></office:annotation></table:table-cell>
+        </table:table-row></table:table><table:table table:name="Mi hoja"/><table:table table:name="A5.1"/>"##,
+    );
+    let (wb, report) = read_ods(&bytes).unwrap();
+    let sh = &wb.sheets[0];
+    let links: Vec<_> = sh.hyperlinks.iter().map(|(at, l)| (at.col, l.target.as_str(), l.external, l.tooltip.as_deref())).collect();
+    assert_eq!(
+        links,
+        [
+            (0, "ab!B2", false, Some("pista")),
+            (1, "https://a.org/x?y=1", true, None),
+            (2, "https://a.org/x?y=1", true, None),
+            (3, "'Mi hoja'!A1", false, None),
+            (4, "otro.ods#Hoja1", true, None),
+            (5, "A5.1!C3", false, None),
+        ]
+    );
+    let note = &sh.comments[&CellRef::new(0, 6)];
+    assert_eq!((note.author.as_str(), note.text.as_str(), note.visible), ("Ana", "uno\ndos tres", true));
+    assert!(sh.cell(CellRef::new(0, 6)).is_none());
+    assert_eq!(report.left_out, [(crate::LeftOut::Links, 1)].into());
+    assert!(report.warnings.iter().any(|w| w.starts_with("1 links")));
+}
+
+#[test]
+fn validations_of_each_kind() {
+    use gridcraft_model::{CfOperator, ErrorStyle, ValidationKind};
+    let v = |name: &str, condition: &str, rest: &str| {
+        format!(
+            r#"<table:content-validation table:name="{name}" table:condition="{condition}" table:base-cell-address="Uno.B2" {rest}</table:content-validation>"#
+        )
+    };
+    let list = [
+        v("lista", "of:cell-content-is-in-list(&quot;sí&quot;;&quot;no&quot;)", r#"table:display-list="none">"#),
+        v("rango", "of:cell-content-is-in-list([$Dos.$A$1:.$A$9])", ">"),
+        v(
+            "entero",
+            "of:cell-content-is-whole-number() and cell-content-is-between([.A2],10)",
+            r#"table:allow-empty-cell="false"><table:help-message table:title="t" table:display="true"><text:p>uno</text:p><text:p>dos</text:p></table:help-message><table:error-message table:message-type="warning" table:display="true"><text:p>mal</text:p></table:error-message>"#,
+        ),
+        v("largo", "of:cell-content-text-length()&lt;=8", ">"),
+        v("propia", "of:is-true-formula(AND([.B2]&gt;0;[.B2]&lt;[.C$1]))", ">"),
+        v("coma", "of:cell-content-is-in-list(&quot;a,b&quot;;&quot;c&quot;)", ">"),
+    ]
+    .concat();
+    let cell = |n: &str| format!(r#"<table:table-cell table:content-validation-name="{n}"/>"#);
+    let row = format!("<table:table-row><table:table-cell/>{}</table:table-row>", ["entero", "entero", "largo", "lista", "coma"].map(cell).concat());
+    let bytes = styled_package(
+        STYLES,
+        "",
+        &format!(
+            r#"<table:content-validations>{list}</table:content-validations><table:table table:name="Uno"><table:table-row/>{row}{row}
+            <table:table-row table:number-rows-repeated="1048573">{}</table:table-row></table:table><table:table table:name="Dos"><table:table-row><table:table-cell table:content-validation-name="rango"/></table:table-row></table:table>"#,
+            cell("propia")
+        ),
+    );
+    let (wb, report) = read_ods(&bytes).unwrap();
+    let got: Vec<_> = wb.sheets[0]
+        .validations
+        .iter()
+        .map(|v| (v.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" "), v.kind, v.op, v.f1.as_str(), v.f2.as_deref()))
+        .collect();
+    let between = CfOperator::Between;
+    assert_eq!(
+        got,
+        [
+            ("B2:C3".into(), ValidationKind::Whole, between, "A2", Some("10")),
+            ("D2:D3".into(), ValidationKind::TextLength, CfOperator::LessOrEqual, "8", None),
+            ("E2:E3".into(), ValidationKind::List, between, "\"sí,no\"", None),
+            ("A4:A1048576".into(), ValidationKind::Custom, between, "AND(A4>0,A4<B$1)", None),
+        ]
+    );
+    let v = &wb.sheets[0].validations[0];
+    assert!(!v.allow_blank && v.show_input && v.show_error && v.error_style == ErrorStyle::Warning);
+    assert_eq!((v.input_title.as_str(), v.input_message.as_str(), v.error_message.as_str()), ("t", "uno\ndos", "mal"));
+    assert!(!wb.sheets[0].validations[2].in_cell_dropdown);
+    assert_eq!(wb.sheets[1].validations[0].f1, "=$A$1:$A$9".replace('=', "=Dos!"));
+    assert_eq!(report.left_out, [(crate::LeftOut::Validations, 1)].into());
+}
+
+/// A sheet whose cells have styles with conditions, and LibreOffice's own list.
+fn with_conditions(formats: &str) -> (gridcraft_model::Workbook, crate::ReadReport) {
+    let automatic = r##"<style:style style:name="rojo" style:family="table-cell" style:parent-style-name="Default"><style:table-cell-properties fo:background-color="#ff0000"/><style:text-properties fo:font-weight="normal" fo:color="#ffffff"/></style:style>
+      <style:style style:name="ce1" style:family="table-cell" style:parent-style-name="Default"><style:map style:condition="cell-content()&gt;5" style:apply-style-name="rojo" style:base-cell-address="Uno.A1"/><style:map style:condition="is-true-formula([.B1]=1)" style:apply-style-name="rojo" style:base-cell-address="Uno.A1"/></style:style>"##;
+    let bytes = styled_package(
+        STYLES,
+        automatic,
+        &format!(
+            r#"<table:table table:name="Uno"><table:table-column table:default-cell-style-name="ce1"/><table:table-column table:number-columns-repeated="16383"/><table:table-row table:number-rows-repeated="3"><table:table-cell table:number-columns-repeated="2"/><table:table-cell table:style-name="ce1"/></table:table-row>{formats}</table:table>"#
+        ),
+    );
+    read_ods(&bytes).unwrap()
+}
+
+#[test]
+fn conditional_formats_of_the_styles() {
+    use gridcraft_model::{CfOperator, CfRule};
+    let (wb, _) = with_conditions("");
+    let sh = &wb.sheets[0];
+    let ranges: Vec<_> = sh.cond_formats.iter().map(|c| (c.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" "), c.priority)).collect();
+    assert_eq!(ranges, [("A1:A3 C1:C3".into(), 1), ("A1:A3 C1:C3".into(), 2)]);
+    let CfRule::CellIs { op: CfOperator::Greater, a, b: None, style } = &sh.cond_formats[0].rule else { panic!("{:?}", sh.cond_formats[0]) };
+    assert_eq!(a, "5");
+    // The style changes what it states and no more.
+    assert_eq!(
+        (style.fill.fg, style.font.color, style.dxf_stated.bold, style.dxf_stated.size),
+        (Color::Rgb(0xff0000), Color::Rgb(0xffffff), true, false)
+    );
+    assert!(matches!(&sh.cond_formats[1].rule, CfRule::Expression { formula, .. } if formula == "B1=1"));
+}
+
+#[test]
+fn conditional_formats_of_the_sheet() {
+    use gridcraft_model::{CfOperator, CfRule, CfValueKind};
+    let c = |v: &str| format!(r#"<calcext:condition calcext:apply-style-name="rojo" calcext:value="{v}" calcext:base-cell-address="Uno.D9"/>"#);
+    let formats = format!(
+        r##"<calcext:conditional-formats><calcext:conditional-format calcext:target-range-address="Uno.D9:Uno.E9 Uno.C4:Uno.C4">{}</calcext:conditional-format>
+        <calcext:conditional-format calcext:target-range-address="Uno.F1:Uno.F9">
+          <calcext:color-scale><calcext:color-scale-entry calcext:value="0" calcext:type="minimum" calcext:color="#ff0000"/><calcext:color-scale-entry calcext:value="50" calcext:type="percentile" calcext:color="#00ff00"/></calcext:color-scale>
+          <calcext:data-bar calcext:positive-color="#638ec6"><calcext:formatting-entry calcext:value="0" calcext:type="auto-minimum"/><calcext:formatting-entry calcext:value="=[.$K$7]" calcext:type="formula"/></calcext:data-bar>
+          <calcext:icon-set calcext:icon-set-type="3Arrows"><calcext:formatting-entry calcext:show-value="false" calcext:value="0" calcext:type="percent"/><calcext:formatting-entry calcext:value="33" calcext:type="percent"/><calcext:formatting-entry calcext:value="7" calcext:type="number"/></calcext:icon-set>
+          <calcext:date-is calcext:style="rojo" calcext:date="last-7-days"/>
+        </calcext:conditional-format></calcext:conditional-formats>"##,
+        [
+            "!=[.C4]",
+            "not-between(1,MAX([.A1:.A2];3))",
+            "contains-text(&quot;&quot;x&quot;&quot;)",
+            "begins-with([.$A$1])",
+            "top-percent(5)",
+            "duplicate",
+            "OR(#ref!)"
+        ]
+        .map(c)
+        .concat()
+    );
+    let (wb, report) = with_conditions(&formats);
+    let rules: Vec<&CfRule> = wb.sheets[0].cond_formats.iter().map(|c| &c.rule).collect();
+    assert!(matches!(rules[0], CfRule::CellIs { op: CfOperator::NotEqual, a, .. } if a == "C4"));
+    assert!(matches!(rules[1], CfRule::CellIs { op: CfOperator::NotBetween, a, b: Some(b), .. } if a == "1" && b == "MAX(A1:A2,3)"));
+    assert!(matches!(rules[2], CfRule::ContainsText { text, .. } if text == "\"x\""));
+    assert!(matches!(rules[3], CfRule::Expression { formula, .. } if formula == "LEFT(C4,LEN($A$1))=$A$1"));
+    assert!(matches!(rules[4], CfRule::Top10 { bottom: false, percent: true, rank: 5, .. }) && matches!(rules[5], CfRule::Duplicate { .. }));
+    assert!(matches!(rules[6], CfRule::ColorScale { stops } if stops[1] == (CfValueKind::Percentile(50.0), Color::Rgb(0x00ff00))));
+    assert!(
+        matches!(rules[7], CfRule::DataBar { min: CfValueKind::Min, max: CfValueKind::Formula(f), gradient: true, show_value: true, .. } if f == "$K$7")
+    );
+    assert!(matches!(rules[8], CfRule::IconSet { thresholds, reverse: false, show_value: false, .. } if thresholds[2] == CfValueKind::Number(7.0)));
+    assert!(matches!(rules[9], CfRule::TimePeriod { period, .. } if period == "last7Days"));
+    assert_eq!(rules.len(), 10);
+    assert_eq!(report.left_out, [(crate::LeftOut::ConditionalFormats, 1)].into());
+}
+
+#[test]
+fn print_settings_from_the_master_page() {
+    use gridcraft_model::{Orientation, PageOrder};
+    let styles = format!(
+        r##"{STYLES}<office:automatic-styles>
+          <style:style style:name="MT1" style:family="text"><style:text-properties fo:font-family="Arial" fo:font-weight="bold" fo:font-size="8pt"/></style:style>
+          <style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="29.7cm" fo:page-height="21.001cm" style:print-orientation="landscape" fo:margin-top="1.27cm" fo:margin-bottom="2.54cm" fo:margin-left="2.54cm" fo:margin-right="1.27cm" style:print-page-order="ltr" style:first-page-number="3" style:scale-to-X="1" style:table-centering="both" style:print="grid headers objects"/>
+          <style:header-style><style:header-footer-properties fo:min-height="1.27cm" fo:margin-bottom="0.25cm"/></style:header-style></style:page-layout></office:automatic-styles>
+        <office:master-styles><style:master-page style:name="mp1" style:page-layout-name="pm1">
+          <style:header><style:region-left><text:p>A &amp; B</text:p></style:region-left><style:region-right><text:p>P <text:page-number>1</text:page-number>/<text:page-count>9</text:page-count></text:p><text:p><text:span text:style-name="MT1">2020 <text:sheet-name>?</text:sheet-name></text:span></text:p></style:region-right></style:header>
+          <style:header-left><text:p><text:date>x</text:date></text:p></style:header-left>
+          <style:footer style:display="false"><text:p>no</text:p></style:footer>
+        </style:master-page></office:master-styles>"##
+    );
+    let automatic = r#"<style:style style:name="ta1" style:family="table" style:master-page-name="mp1"/><style:style style:name="salto" style:family="table-row"><style:table-row-properties fo:break-before="page"/></style:style>"#;
+    let row = "<table:table-row><table:table-cell/></table:table-row>";
+    let bytes = styled_package(
+        &styles,
+        automatic,
+        &format!(
+            r#"<table:table table:name="Uno" table:style-name="ta1" table:print-ranges="Uno.A1:Uno.C9 Uno.E1:Uno.E2"><table:table-header-rows>{row}{row}</table:table-header-rows>{row}<table:table-row table:style-name="salto"/></table:table>"#
+        ),
+    );
+    let (wb, report) = read_ods(&bytes).unwrap();
+    let p = &wb.sheets[0].print;
+    assert_eq!(
+        (p.orientation, p.paper.as_str(), p.page_order, p.first_page_number, p.fit_to),
+        (Orientation::Landscape, "A4", PageOrder::OverThenDown, Some(3), Some((1, 0)))
+    );
+    assert!(p.center_h && p.center_v && p.gridlines && p.headings && !p.excluded);
+    let margins = p.margins.map(|m| (m * 100.0).round());
+    assert_eq!(margins, [100.0, 50.0, 100.0, 100.0, 50.0, 30.0]);
+    assert_eq!(p.header, "&LA && B&RP &P/&N\n&\"Arial,Bold\"&8 2020 &A");
+    assert_eq!((p.even_header.as_str(), p.footer.as_str(), p.different_odd_even), ("&C&D", "", true));
+    assert_eq!((p.print_area.map(|r| r.a1()), p.title_rows, p.row_breaks.as_slice()), (Some("A1:C9".into()), Some((0, 1)), &[3][..]));
+    assert_eq!(report.left_out, [(crate::LeftOut::PrintRanges, 1)].into());
+}
+
+#[test]
+fn protection_filters_and_drawings_left_out() {
+    use gridcraft_model::{FilterCriterion, PasswordHash};
+    let cell = |t: &str| format!(r#"<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>"#);
+    let row = format!("<table:table-row>{}</table:table-row>", ["uno", "dos", "tres"].map(cell).concat());
+    let tables = format!(
+        r#"<table:table table:name="Uno" table:protected="true" table:protection-key="0r544YJxaEHLnR2rV/D0oo1FggQ=" table:protection-key-digest-algorithm="http://docs.oasis-open.org/office/ns/table/legacy-hash-excel" loext:protection-key-digest-algorithm-2="http://www.w3.org/2000/09/xmldsig#sha1"><loext:table-protection loext:select-unprotected-cells="true" loext:insert-rows="true"/>
+        <table:shapes><draw:frame><draw:object draw:notify-on-update-of-ranges="Uno.A1:Uno.B2"/><draw:image/></draw:frame><draw:custom-shape/></table:shapes>{row}{row}
+        <table:table-row><table:table-cell><draw:frame><draw:image/></draw:frame></table:table-cell></table:table-row></table:table>
+        <table:table table:name="Dos" table:protected="true" table:protection-key="x">{row}{row}</table:table>
+        <table:database-ranges>
+          <table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Uno.A1:Uno.C2" table:display-filter-buttons="true"><table:filter><table:filter-and>
+            <table:filter-or><table:filter-condition table:field-number="0" table:value="uno" table:operator="="><table:filter-set-item table:value="uno"/><table:filter-set-item table:value=""/></table:filter-condition></table:filter-or>
+            <table:filter-condition table:field-number="1" table:value="d*" table:operator="contains"/><table:filter-condition table:field-number="1" table:operator="!empty"/>
+            <table:filter-condition table:field-number="2" table:value="x" table:operator="match"/></table:filter-and></table:filter></table:database-range>
+          <table:database-range table:name="Tabla1" table:target-range-address="Dos.A1:Dos.C2" table:display-filter-buttons="true"/>
+        </table:database-ranges><table:data-pilot-tables><table:data-pilot-table/></table:data-pilot-tables>"#
+    );
+    let (wb, report) = read_ods(&styled_package(STYLES, "", &tables)).unwrap();
+    let p = wb.sheets[0].protection.as_ref().unwrap();
+    assert_eq!(
+        (&p.password, p.select_locked, p.select_unlocked, p.insert_rows, p.delete_rows),
+        (&Some(PasswordHash::Legacy(0xB5A2)), false, true, true, false)
+    );
+    assert!(wb.sheets[1].protection.as_ref().is_some_and(|p| p.password.is_none() && p.select_locked));
+    let f = wb.sheets[0].autofilter.as_ref().unwrap();
+    assert_eq!(f.range.a1(), "A1:C2");
+    assert_eq!(
+        f.criteria,
+        [
+            (0, FilterCriterion::Values { values: vec!["uno".into()], blanks: true, identities: vec![] }),
+            (1, FilterCriterion::Custom { a: ("=".into(), "*d~**".into()), b: Some(("<>".into(), String::new())), and: true }),
+        ]
+    );
+    let t = &wb.sheets[1].tables[0];
+    assert_eq!((t.name.as_str(), t.range.a1(), t.columns.len()), ("Tabla1", "A1:C2".into(), 3));
+    use crate::LeftOut::*;
+    assert_eq!(report.left_out, [(Filters, 1), (Passwords, 1), (PivotTables, 1), (Charts, 1), (Images, 1), (Shapes, 1)].into());
+    // Every count is a sentence too, its number first.
+    assert_eq!(report.warnings.iter().filter(|w| w.starts_with("1 ")).count(), 6);
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(
+        (&again.sheets[0].autofilter, &again.sheets[0].protection, again.sheets[1].tables.len()),
+        (&wb.sheets[0].autofilter, &wb.sheets[0].protection, 1)
+    );
+}
+
+#[test]
+fn how_the_document_was_shown() {
+    let item = |name: &str, value: &str| format!(r#"<config:config-item config:name="{name}">{value}</config:config-item>"#);
+    let sheet = |name: &str, items: &[(&str, &str)]| {
+        let items: String = items.iter().map(|(n, v)| item(n, v)).collect();
+        format!(r#"<config:config-item-map-entry config:name="{name}">{items}</config:config-item-map-entry>"#)
+    };
+    let uno = sheet(
+        "a/b",
+        &[
+            ("CursorPositionX", "4"),
+            ("CursorPositionY", "9"),
+            ("HorizontalSplitMode", "0"),
+            ("VerticalSplitMode", "2"),
+            ("VerticalSplitPosition", "2"),
+            ("PositionBottom", "7"),
+            ("ZoomValue", "85"),
+            ("ShowGrid", "false"),
+        ],
+    );
+    let dos = sheet("Dos", &[("PositionBottom", "30"), ("PositionLeft", "3"), ("ZoomValue", "120")]);
+    let settings = format!(
+        r#"<config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry>{}{}
+        <config:config-item-map-named config:name="Tables">{uno}{dos}</config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set>"#,
+        item("ActiveTable", "Dos"),
+        item("ShowZeroValues", "false")
+    );
+    let (wb, _) = read_ods(&full_package(STYLES, "", r#"<table:table table:name="a/b"/><table:table table:name="Dos"/>"#, &settings)).unwrap();
+    let (a, b) = (&wb.sheets[0], &wb.sheets[1]);
+    assert_eq!(
+        (a.freeze, a.view_active, a.view_top_left, a.zoom, a.show_gridlines),
+        (Some((2, 0)), CellRef::new(9, 4), CellRef::new(7, 0), 85, false)
+    );
+    assert_eq!((b.freeze, b.view_top_left, b.zoom, b.show_gridlines, b.show_zeros), (None, CellRef::new(30, 3), 120, true, false));
+    assert_eq!(wb.active_sheet(), 1);
 }

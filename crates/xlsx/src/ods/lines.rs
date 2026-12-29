@@ -13,6 +13,8 @@ const ROW_HEIGHT: f64 = 12.8;
 /// A run this long gives the sheet its default size.
 const DEFAULT_RUN: [u32; 2] = [1000, 256];
 const MAX_OUTLINE: u8 = 7;
+/// Page breaks an `.xlsx` sheet can have in each direction.
+const MAX_BREAKS: usize = 1023;
 
 /// `table:table-column` or `table:table-row`, and how many it stands for.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -36,13 +38,15 @@ pub(super) struct Lines {
     closed: bool,
     /// Where each open group starts in `runs`.
     open: Vec<usize>,
+    /// Where a page starts by the author's choice.
+    pub breaks: Vec<u32>,
     /// The first and last row or column repeated on every page.
     pub header: Option<(u32, u32)>,
 }
 
 impl Lines {
     pub fn rows() -> Lines {
-        Lines { row: true, max: MAX_ROWS, runs: vec![], level: 0, closed: false, open: vec![], header: None }
+        Lines { row: true, max: MAX_ROWS, runs: vec![], level: 0, closed: false, open: vec![], breaks: vec![], header: None }
     }
 
     pub fn cols() -> Lines {
@@ -77,6 +81,10 @@ impl Lines {
         run.count = run.count.min(self.max - run.first);
         if run.count == 0 {
             return;
+        }
+        if run.line.page_break {
+            let room = MAX_BREAKS.saturating_sub(self.breaks.len());
+            self.breaks.extend((run.first..run.first + run.count).filter(|n| *n > 0).take(room));
         }
         run.outline = self.level.min(MAX_OUTLINE);
         run.collapsed = std::mem::take(&mut self.closed);
