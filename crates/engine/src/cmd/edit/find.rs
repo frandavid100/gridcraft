@@ -1,3 +1,5 @@
+use gridcraft_model::{Sheet, Workbook};
+
 use super::cell::input_to_cell;
 use super::{Cell, CellRef, EngineError, Json, Result, Session, Value, bad, bool_param, edit, json, str_param};
 
@@ -109,6 +111,25 @@ pub(crate) fn wildcard(text: &str, pat: &str) -> bool {
     state[p.len() / 64] & (1 << (p.len() % 64)) != 0
 }
 
+/// The text Find looks at in formulas and Replace changes: what the cell editor starts from, so a
+/// date is a date and not its serial, and a number has no currency or thousands separators. A
+/// percentage has its sign, without which it would be entered as another one.
+fn source_text(wb: &Workbook, sh: &Sheet, c: CellRef) -> String {
+    let Some(cell) = sh.cell(c) else { return String::new() };
+    let Value::Number(n) = &cell.value else { return sh.input_text(c) };
+    if cell.formula.is_some() || cell.py.is_some() {
+        return sh.input_text(c);
+    }
+    if wb.styles.get(cell.style).num_fmt.as_str().ends_with('%') {
+        // Without the digits the multiplication adds.
+        let percent = format!("{:.14e}", n * 100.0).parse::<f64>().unwrap_or(n * 100.0);
+        if (percent / 100.0 - n).abs() <= n.abs() * 1e-14 {
+            return format!("{}%", Value::Number(percent).display()).replace('.', &wb.region.decimal.to_string());
+        }
+    }
+    crate::display::edit_text(wb, sh, c)
+}
+
 pub(super) fn find(s: &mut Session, p: &Json) -> Result<Json> {
     let what = str_param(p, "what").unwrap_or("").to_string();
     if what.is_empty() {
@@ -133,10 +154,10 @@ pub(super) fn find(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .filter(|(c, _)| !in_selection || d.selection.contains(*c))
             .filter_map(|(c, cell)| {
-                let text = if values || cell.formula.is_none() || crate::display::formula_hidden(&d.wb, sh, c) {
+                let text = if values || (cell.formula.is_some() || cell.py.is_some()) && crate::display::formula_hidden(&d.wb, sh, c) {
                     crate::display::cell_text(&d.wb, sh, c)
                 } else {
-                    cell.input_text()
+                    source_text(&d.wb, sh, c)
                 };
                 matches(&text, &what, case, whole).then_some((c, text))
             })
@@ -202,7 +223,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                 // A hidden formula's source is not searched: a count or error would reveal its text.
                 cx.wb
                     .sheet(si)
-                    .map(|sh| sh.cells.iter().filter(|(c, cell)| cell.formula.is_none() && cell.py.is_none() || !crate::display::formula_hidden(&cx.wb, sh, *c)).map(|(c, _)| (c, sh.input_text(c))).collect())
+                    .map(|sh| sh.cells.iter().filter(|(c, cell)| cell.formula.is_none() && cell.py.is_none() || !crate::display::formula_hidden(&cx.wb, sh, *c)).map(|(c, _)| (c, source_text(&cx.wb, sh, c))).collect())
                     .unwrap_or_default();
             for (c, text) in cells {
                 if (!all && c != active) || selection.as_ref().is_some_and(|sel| !sel.contains(c)) {
@@ -256,7 +277,10 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                     n += 1;
                     continue;
                 }
-                let cell = input_to_cell(&new, si, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str()))));
+                // Read as if typed: a number or a date with the region's separators.
+                let typed = gridcraft_core::parse::canonical_typed_input(&new, cx.wb.date_system, cx.wb.region);
+                let cell = input_to_cell(typed.as_deref().unwrap_or(&new), si, c, &mut cx.wb)
+                    .unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str()))));
                 let sh = cx.sheet_mut(si)?;
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),

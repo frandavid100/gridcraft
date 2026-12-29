@@ -11248,3 +11248,29 @@ fn comments_and_replies_written_here_keep_their_dates_in_the_file() {
     let year = |d: &String| d.split('-').next().and_then(|y| y.parse::<i32>().ok());
     assert!(c.dates.iter().all(|d| year(d) >= Some(2026) && d.len() == 22 && d.contains('T')), "{:?}", c.dates);
 }
+
+#[test]
+fn find_and_replace_look_at_the_same_text() {
+    let mut s = Session::new();
+    s.set_region("es-ES").unwrap();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A4", "values": [[1290.5], [46385], [1.5], ["x 1290"]]})).unwrap();
+    for (cell, code) in [("A1", "#,##0.00 \"€\""), ("A2", "yyyy-mm-dd"), ("A3", "0%")] {
+        s.execute("home.numberFormat", json!({"range": cell, "code": code})).unwrap();
+    }
+    let found = |s: &mut Session, what: &str, look: &str| {
+        let r = s.execute("edit.find", json!({"what": what, "lookIn": look, "all": true}));
+        r.map_or(vec![], |r| r["results"].as_array().unwrap().iter().map(|x| x["cell"].as_str().unwrap().to_string()).collect())
+    };
+    assert_eq!(found(&mut s, "1290", "formulas"), ["A1", "A4"]);
+    assert_eq!(found(&mut s, "1290", "values"), ["A4"]);
+    assert_eq!(found(&mut s, "€", "formulas"), [""; 0]);
+    assert_eq!(found(&mut s, "46385", "formulas"), [""; 0]);
+    for (what, with, n) in [("0,5", "1,5", 1), ("46385", "1", 0), ("2026", "2027", 1), ("150", "250", 1), ("€", "$", 0)] {
+        let places = found(&mut s, what, "formulas").len();
+        assert_eq!((places, s.execute("edit.replace", json!({"what": what, "with": with})).unwrap()["replaced"].clone()), (n, json!(n)), "{what}");
+    }
+    let sheet = s.doc().unwrap().wb.sheet(0).unwrap();
+    let value = |c: &str| sheet.value(CellRef::parse(c).unwrap());
+    assert_eq!((value("A1"), value("A2"), value("A3")), (Value::Number(1291.5), Value::Number(46750.0), Value::Number(2.5)));
+}
