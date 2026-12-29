@@ -1059,3 +1059,34 @@ fn a_template_is_read_as_a_spreadsheet() {
     assert_eq!(crate::sniff(&bytes), crate::Format::Ods);
     assert_eq!(read_ods(&bytes).unwrap().0.sheets[0].name, "A");
 }
+
+#[test]
+fn sparklines_of_a_sheet() {
+    use gridcraft_model::{Sparkline, SparklineAxis, SparklineEmpty, SparklineGroup, SparklineKind};
+    let bytes = styled_package(
+        STYLES,
+        "",
+        r##"<table:table table:name="a/b"><table:table-row><table:table-cell/></table:table-row>
+      <calcext:sparkline-groups><calcext:sparkline-group calcext:type="stacked" calcext:display-empty-cells-as="span" calcext:markers="true" calcext:min-axis-type="group" calcext:max-axis-type="custom" calcext:manual-max="7.5" calcext:color-series="#0369a3"><calcext:sparklines>
+        <calcext:sparkline calcext:cell-address="'a/b'.A2" calcext:data-range="'a/b'.B1:'a/b'.M1"/><calcext:sparkline calcext:cell-address="'a/b'.A3" calcext:data-range="?"/>
+      </calcext:sparklines></calcext:sparkline-group></calcext:sparkline-groups></table:table>"##,
+    );
+    let (wb, report) = read_ods(&bytes).unwrap();
+    let group = SparklineGroup {
+        id: 0,
+        minimum: Some(SparklineAxis::Group),
+        maximum: Some(SparklineAxis::Custom(Some(7.5))),
+        empty: Some(SparklineEmpty::Span),
+        display_hidden: Some(false),
+    };
+    let expected = Sparkline {
+        cell: CellRef::new(1, 0),
+        source: "ab!B1:M1".into(),
+        kind: SparklineKind::WinLoss,
+        color: Color::Rgb(0x0369a3),
+        markers: true,
+        group: Some(group),
+    };
+    assert_eq!(wb.sheets[0].sparklines, [expected]);
+    assert_eq!(report.left_out.get(&crate::LeftOut::Sparklines), Some(&1));
+}

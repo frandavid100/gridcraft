@@ -13,6 +13,7 @@ mod lines;
 mod links;
 mod page;
 mod rules;
+mod sparkline;
 mod style;
 mod view;
 
@@ -115,6 +116,7 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
         let Some(sheet) = wb.sheet_mut(si) else { continue };
         view::links(t.links, &sheet_names, sheet);
         rules::validations(&body.parts, t.validated, sheet, &mut tr, &mut report);
+        sparkline::read(&t.parts, sheet, &mut tr, &mut report);
         rules::conditional(&t.parts, t.conditional, sheet, &styles, &mut tr, &mut report);
     }
     let used = names_used(&wb);
@@ -139,7 +141,6 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     report.leave(LeftOut::Formats, body.formats_left);
     let pivots = body.parts.iter().filter(|e| e.name == "table:data-pilot-tables").flat_map(|e| e.children("table:data-pilot-table"));
     report.leave(LeftOut::PivotTables, pivots.count() as u32);
-    report.leave(LeftOut::Sparklines, body.sparklines);
     let mut drawn = drawing::Reader::new(&mut package, &styles, &sheet_names, &mut report);
     for (si, drawings) in drawings.into_iter().enumerate() {
         drawn.sheet(&mut wb, si, drawings)?;

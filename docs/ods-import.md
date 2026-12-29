@@ -32,8 +32,9 @@ are read too; the parts of a group become separate ones, a connector becomes a l
 an arrow, and any other figure with text a rectangle. A figure without text that GridCraft can't
 draw, and a shape drawn over a chart, are left out and counted.
 
-Form controls, PivotTables, sparklines and other embedded objects are not read
-yet. What a file has and is left out is counted, one warning for each kind with the number first,
+Sparklines are read too, without the marks of their highest, lowest, first and last points.
+
+Form controls, PivotTables and other embedded objects are not read yet. What a file has and is left out is counted, one warning for each kind with the number first,
 and by kind in `ReadReport::left_out`. GridCraft does not write ODS files.
 
 Save opens Save As and suggests a new `.xlsx` file. The source ODS file is not used as the

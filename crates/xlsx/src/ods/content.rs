@@ -96,7 +96,6 @@ pub(super) struct Body {
     pub attrs: Attrs,
     /// The sheets where some formatting of blank cells, rows or columns was over the limits.
     pub formats_left: u32,
-    pub sparklines: u32,
 }
 
 fn xml_error(e: impl std::fmt::Display) -> IoError {
@@ -126,12 +125,9 @@ pub(super) fn read(xml: &[u8], wb: &mut Workbook, styles: &mut Styles) -> Result
         blanks: 0,
         formats_left: false,
         conditional: HashMap::new(),
-        sparklines: 0,
         linked: 0,
     };
-    let mut body = r.document()?;
-    body.sparklines = r.sparklines;
-    Ok(body)
+    r.document()
 }
 
 /// A small part of the package (`styles.xml`, `settings.xml`, `meta.xml`) as a tree.
@@ -191,7 +187,6 @@ struct Reader<'w, 'o, 'i> {
     formats_left: bool,
     /// Whether each cell style met so far has conditions.
     conditional: HashMap<String, bool>,
-    sparklines: u32,
     /// Cells given a link or note so far.
     linked: u64,
 }
@@ -304,7 +299,7 @@ impl Reader<'_, '_, '_> {
     }
 
     fn spreadsheet(&mut self, attrs: Attrs) -> Result<Body, IoError> {
-        let mut body = Body { tables: vec![], parts: vec![], attrs, formats_left: 0, sparklines: 0 };
+        let mut body = Body { tables: vec![], parts: vec![], attrs, formats_left: 0 };
         while let Some((name, attrs)) = self.child()? {
             if name == "table:table" {
                 if body.tables.len() >= MAX_SHEETS {
@@ -389,10 +384,6 @@ impl Reader<'_, '_, '_> {
                     let el = self.tree(name, attrs)?;
                     match el.name.as_str() {
                         "table:shapes" => t.drawings.extend(children_of(el).map(|el| Drawing { el, cell: None })),
-                        "calcext:sparkline-groups" => {
-                            let n = el.elements().flat_map(El::elements).filter(|e| e.name == "calcext:sparklines").flat_map(El::elements).count();
-                            self.sparklines = self.sparklines.saturating_add(n as u32);
-                        }
                         "office:forms" => {}
                         _ => t.parts.push(el),
                     }

@@ -90,7 +90,7 @@ past the parser's limit, and a wrapper inside the text. **Saving writes the real
 | `.xlt` Excel 97-2003 template | R/W | yes (read as `.xls`) | no | | — |
 | `.xlam` / `.xla` add-ins | R/W | no | no | VBA; out of scope | — |
 | `.xml` XML Spreadsheet 2003 | R/W | no | no | Simple to support | — |
-| `.ods` OpenDocument Spreadsheet | R/W | **cells and sheet features** (#100) | no | Sheets, values, dates, merges, repeated cells, live formulas, arrays, defined names, links to other documents, cell formatting, sizes and outlines, links, notes, validation, conditional formats, filters, protection, print settings, view, charts, images and shapes; no PivotTables, sparklines or form controls, which are counted in the warnings; encrypted ODS refused | `ods_tests.rs` |
+| `.ods` OpenDocument Spreadsheet | R/W | **cells and sheet features** (#100) | no | Sheets, values, dates, merges, repeated cells, live formulas, arrays, defined names, links to other documents, cell formatting, sizes and outlines, links, notes, validation, conditional formats, filters, protection, print settings, view, charts, images, shapes and sparklines; no PivotTables or form controls, which are counted in the warnings; encrypted ODS refused | `ods_tests.rs` |
 | Password-encrypted workbooks (Agile/Standard encryption) | R | **yes** (#11): asks for the password on open; Agile (AES-128/192/256, SHA-1/256/384/512) and Standard (AES, SHA-1) | yes: Agile (AES-256, SHA-512), by `craft-offcrypto` | Clean-room from [MS-OFFCRYPTO] on the CFB reader. RC4, Extensible and certificate-only encryption refused with a message. Data-integrity HMAC not checked | `crypto/tests.rs`, `encrypted_tests.rs` |
 | Password to modify (XLSX `fileSharing`) | R/W | **yes** (#921): asks for the password, or opens read-only; a read-only open never saves over its file | yes (hash, user name and read-only-recommended kept) | Legacy `reservationPassword` and iterated SHA-1/256/384/512 hashes. Never checked against Excel: its prompt wording and read-only behaviour are unobserved; `readOnlyRecommended` alone does not prompt | `roundtrip.rs`, `engine/src/tests.rs` |
 | `.xlw` Excel 4.0 workbook, `.wk*`, `.dbf` | open only (some) | no | no | Rare | — |
@@ -152,7 +152,7 @@ refresh. Counted under features (Get & Transform, ~10% ready), not here.
 | Streaming XLSX reader for very large files (#175), part-size limits that degrade instead of failing | 10–15 |
 | Legacy `.xls` (BIFF8): exact theme colours (XFExt), comments, CF, validation, pictures and charts on import; corpus run; then write | 10–15 |
 | Encrypted workbooks: save with password (#11) | 4–6 |
-| XLSB: formulas and formatting on import; ODS: PivotTables and sparklines; then write | 10–15 |
+| XLSB: formulas and formatting on import; ODS: PivotTables; then write | 10–15 |
 | CSV/text: encoding choice, `.prn`, `.dif`, XML Spreadsheet 2003 | 4–7 |
 | PDF: embed subsetted system fonts so every script exports | (counted in [localization](localization-parity.md) script work) |
 
