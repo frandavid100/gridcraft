@@ -1,6 +1,6 @@
 //! Writing worksheet parts and the parts they own (tables, comments, drawings, charts).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use craft_xlsx::{
@@ -12,9 +12,9 @@ use craft_xlsx::{
 };
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{
-    Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox, NoteCorner, Orientation,
-    PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind, Workbook,
-    default_icon_thresholds, icon_count,
+    Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, Formula, Hyperlink, LineInfo, NoteBox, NoteCorner,
+    Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind,
+    Workbook, default_icon_thresholds, icon_count,
 };
 
 use crate::drawing::{Obj, image_content_type, image_ext};
@@ -231,7 +231,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     write_sheet_extensions(&mut ext_xml, sheet, &x14_cf, &slicers);
     push_fragment_kids(&mut part.root, &ext_xml);
 
-    let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
+    let mut xml = spell_out_ranges(String::from_utf8(part.to_xml(&rows)).unwrap_or_default());
     if !notes_frag.is_empty() {
         let after_data = xml
             .find("</sheetData>")
@@ -246,6 +246,38 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         xml.insert_str(pos, &notes_frag);
     }
     (xml, rels)
+}
+
+/// `xml` with the ranges after its cells that name only rows or columns (`ref="1:5"`,
+/// `sqref="A:B D4"`) given with their corners, as Excel writes them.
+fn spell_out_ranges(xml: String) -> String {
+    let full = |r: &str| {
+        let (a, b) = r.split_once(':')?;
+        let all = |test: fn(&u8) -> bool| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| test(&c));
+        if all(u8::is_ascii_digit) { Some(format!("A{a}:XFD{b}")) } else { all(u8::is_ascii_uppercase).then(|| format!("{a}1:{b}{MAX_ROWS}")) }
+    };
+    let Some(start) = xml.find("</sheetData>").or_else(|| xml.find("<sheetData/>")) else { return xml };
+    let mut out = String::new();
+    let (mut copied, mut at) = (0, start);
+    // Only inside of tags: a formula may have the same text.
+    while let Some(open) = xml.get(at..).and_then(|r| r.find('<')).map(|p| at + p) {
+        let Some(close) = xml.get(open..).and_then(|r| r.find('>')).map(|p| open + p) else { break };
+        at = close;
+        let Some(tag) = xml.get(open..close) else { break };
+        let Some(value) = [" ref=\"", " sqref=\""].iter().find_map(|n| tag.find(n).map(|p| open + p + n.len())) else { continue };
+        let Some((end, text)) = xml.get(value..close).and_then(|r| Some((value + r.find('"')?, r.split('"').next()?))) else { continue };
+        if text.split(' ').any(|r| full(r).is_some()) {
+            let ranges: Vec<String> = text.split(' ').map(|r| full(r).unwrap_or_else(|| r.to_string())).collect();
+            out.push_str(xml.get(copied..value).unwrap_or_default());
+            out.push_str(&ranges.join(" "));
+            copied = end;
+        }
+    }
+    if copied == 0 {
+        return xml;
+    }
+    out.push_str(xml.get(copied..).unwrap_or_default());
+    out
 }
 
 fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32) -> Vec<CraftColumn> {
@@ -737,7 +769,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
         let items = vals.iter().filter_map(|v| parse_craft_fragment(&validation_xml(v)).map(|el| craft_xlsx::DataValidation::read(&el))).collect();
         features.validations = Some(CraftDvs { items, ..Default::default() });
     }
-    for (c, h) in &sheet.hyperlinks {
+    for (range, h) in hyperlink_ranges(&sheet.hyperlinks) {
         let t = h.target.trim();
         if t.is_empty() {
             continue;
@@ -763,12 +795,55 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             location,
             tooltip: h.tooltip.clone(),
             display,
-            range: to_craft_range(RangeRef::cell(*c)),
+            range: to_craft_range(range),
             url,
             ..Default::default()
         });
     }
     (frag, x14_cf)
+}
+
+/// The links by the ranges of cells that share one, as files hold them: a link over a whole row is
+/// one of its 16,384 cells in the model, and Excel takes no more than 65,530 links on a sheet.
+fn hyperlink_ranges<'a>(links: &'a BTreeMap<CellRef, Hyperlink>) -> Vec<(RangeRef, &'a Hyperlink)> {
+    let mut out: Vec<(RangeRef, &'a Hyperlink)> = Vec::new();
+    // The runs of the row above, by their first column, and those of this one.
+    let mut above: HashMap<u32, usize> = HashMap::new();
+    let mut row: Vec<(RangeRef, &'a Hyperlink)> = Vec::new();
+    let mut flush = |row: &mut Vec<(RangeRef, &'a Hyperlink)>| {
+        let mut runs = HashMap::new();
+        for (run, link) in row.drain(..) {
+            let i = above
+                .get(&run.start.col)
+                .copied()
+                .filter(|&i| out.get(i).is_some_and(|(r, l)| r.end.row + 1 == run.start.row && r.end.col == run.end.col && *l == link));
+            let i = match i.and_then(|i| Some((i, out.get_mut(i)?))) {
+                Some((i, (range, _))) => {
+                    range.end = run.end;
+                    i
+                }
+                None => {
+                    out.push((run, link));
+                    out.len() - 1
+                }
+            };
+            runs.insert(run.start.col, i);
+        }
+        above = runs;
+    };
+    for (c, link) in links {
+        match row.last_mut() {
+            Some((run, l)) if run.end.row == c.row && run.end.col + 1 == c.col && *l == link => run.end = *c,
+            last => {
+                if last.is_some_and(|(run, _)| run.end.row != c.row) {
+                    flush(&mut row);
+                }
+                row.push((RangeRef::cell(*c), link));
+            }
+        }
+    }
+    flush(&mut row);
+    out
 }
 
 struct SheetCellData<'a> {

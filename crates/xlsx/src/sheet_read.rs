@@ -158,9 +158,10 @@ fn settle_python_spills_past_budget(st: &RowState, sheet: &mut Sheet) {
 pub(crate) const MAX_CELLS: u64 = if cfg!(target_pointer_width = "64") { 32_000_000 } else { 16_000_000 };
 /// Target and tooltip bytes kept for hyperlinks of one sheet, over all cells: the same URL is
 /// copied for every cell of its range, so length × cells must stay bounded whatever the file.
-const MAX_HYPERLINK_BYTES: u64 = 8 * 1024 * 1024;
-/// Most cells one sheet's hyperlinks may cover (each cell gets its own copy of the link).
-const MAX_HYPERLINK_CELLS: u64 = 10_000;
+const MAX_HYPERLINK_BYTES: u64 = 64 * 1024 * 1024;
+/// Most cells one sheet's hyperlinks may cover (each cell gets its own copy of the link): sixty
+/// links over whole rows.
+const MAX_HYPERLINK_CELLS: u64 = 1_000_000;
 /// Longest hyperlink target kept, in bytes (Excel's own limit is about 2,079 characters).
 const MAX_HYPERLINK_TARGET: usize = 8_192;
 /// Longest hyperlink ScreenTip kept, in characters (Excel's limit).

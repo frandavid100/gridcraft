@@ -73,7 +73,7 @@ fn huge_coordinates_and_dimensions() {
     let s = wb.sheet(0).unwrap();
     assert_eq!(s.value(gridcraft_core::CellRef::parse("XFD3").unwrap()), gridcraft_core::Value::Number(7.0));
     assert!(s.cells.len() <= 4);
-    assert!(s.hyperlinks.len() <= 10_000);
+    assert!(s.hyperlinks.len() <= 1_000_000);
     assert_eq!(s.zoom, 400);
     assert!(rep.warnings.iter().any(|w| w.contains("dropped")));
     // Still writable.
@@ -243,10 +243,10 @@ fn hyperlinks_past_the_cell_cap_are_reported() {
     // A styles part, so the only possible warning is the hyperlink one.
     let parts = [("xl/styles.xml", r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#)];
     let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
-    let body = r#"<sheetData/><hyperlinks><hyperlink ref="A1:A12000" location="x"/></hyperlinks>"#;
+    let body = r#"<sheetData/><hyperlinks><hyperlink ref="A1:A1048576" location="x"/></hyperlinks>"#;
     let (wb, rep) = read_xlsx(&minimal(body, &parts, rels, "")).unwrap();
-    assert_eq!(wb.sheet(0).unwrap().hyperlinks.len(), 10_000);
-    assert!(rep.warnings.iter().any(|w| w.contains("hyperlinks past the first 10000 cells were dropped")), "{:?}", rep.warnings);
+    assert_eq!(wb.sheet(0).unwrap().hyperlinks.len(), 1_000_000);
+    assert!(rep.warnings.iter().any(|w| w.contains("hyperlinks past the first 1000000 cells were dropped")), "{:?}", rep.warnings);
     // A small list reads in full with no warning.
     let body = r#"<sheetData/><hyperlinks><hyperlink ref="A1:A3" location="x"/></hyperlinks>"#;
     let (wb, rep) = read_xlsx(&minimal(body, &parts, rels, "")).unwrap();
@@ -439,9 +439,9 @@ fn hyperlink_copies_are_bounded() {
     assert!(rep.warnings.iter().any(|w| w.contains("longer than")), "{:?}", rep.warnings);
 
     let blocks: String =
-        ["A", "B", "C"].iter().map(|c| format!(r#"<hyperlinks><hyperlink ref="{c}1:{c}8000" location="Data!A1"/></hyperlinks>"#)).collect();
+        ["A", "B", "C"].iter().map(|c| format!(r#"<hyperlinks><hyperlink ref="{c}1:{c}400000" location="Data!A1"/></hyperlinks>"#)).collect();
     let (wb, _) = read_xlsx(&minimal(&format!("<sheetData/>{blocks}"), &[], "", "")).unwrap();
-    assert_eq!(wb.sheets[0].hyperlinks.len(), 10_000);
+    assert_eq!(wb.sheets[0].hyperlinks.len(), 1_000_000);
 }
 
 /// #2173: every rule of a conditional-format block copies the block's ranges; the kept ranges
@@ -710,5 +710,45 @@ fn typed_dates_with_negative_utc_offsets_are_read() {
     }
     for r in 1..=7 {
         assert_eq!(at(&format!("B{r}")), Value::Number(f64::from(r)), "sentinel B{r}");
+    }
+}
+
+/// A link over whole rows, as in tables of contents, is written as the range it came in: Excel
+/// takes no more than 65,530 links on a sheet.
+#[test]
+fn hyperlinks_are_written_by_ranges() {
+    let refs = ["A1:XFD5", "B7:C8", "D7", "B9", "A10:B11"];
+    let links: String =
+        refs.iter().enumerate().map(|(i, r)| format!("<hyperlink ref=\"{r}\" location=\"x{}\"/>", if i == 3 { 1 } else { i })).collect();
+    let (wb, rep) = read_xlsx(&minimal(&format!("<sheetData/><hyperlinks>{links}</hyperlinks>"), &[], "", "")).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("hyperlinks")), "{:?}", rep.warnings);
+    assert_eq!(wb.sheet(0).unwrap().hyperlinks.len(), 5 * 16_384 + 4 + 1 + 1 + 4);
+    let saved = crate::write_xlsx(&wb).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(
+        &mut zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap().by_name("xl/worksheets/sheet1.xml").unwrap(),
+        &mut xml,
+    )
+    .unwrap();
+    let written: Vec<&str> = xml.split("<hyperlink ").skip(1).filter_map(|l| l.split("ref=\"").nth(1)?.split('"').next()).collect();
+    assert_eq!(written, ["A1:XFD5", "B7:C8", "D7", "B9", "A10:B11"]);
+    let (back, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(back.sheet(0).unwrap().hyperlinks, wb.sheet(0).unwrap().hyperlinks);
+}
+
+/// Ranges of whole rows and columns are written with all their corners, as Excel writes them.
+#[test]
+fn whole_rows_and_columns_are_written_in_full() {
+    let body = r#"<sheetData/><conditionalFormatting sqref="A1:B1048576 D4"><cfRule type="expression" priority="1"><formula>C1=" ref=""1:5"""</formula></cfRule></conditionalFormatting><dataValidations><dataValidation type="whole" sqref="A2:XFD3"><formula1>1</formula1></dataValidation></dataValidations>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
+    let saved = crate::write_xlsx(&wb).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(
+        &mut zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap().by_name("xl/worksheets/sheet1.xml").unwrap(),
+        &mut xml,
+    )
+    .unwrap();
+    for part in [r#"sqref="A1:B1048576 D4""#, r#"sqref="A2:XFD3""#, r#"<formula>C1=" ref=""1:5"""</formula>"#] {
+        assert!(xml.contains(part), "{part}: {xml}");
     }
 }
