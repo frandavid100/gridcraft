@@ -102,6 +102,17 @@ impl Page {
         self.op(&format!("{a:.6} {b:.6} {c:.6} {d:.6} {e:.3} {f:.3} cm"));
     }
 
+    /// Maps what is drawn until the next [`Page::restore`], in page coordinates: `x' = a·x + c·y + e`
+    /// and `y' = b·x + d·y + f`.
+    pub fn transform(&mut self, [a, b, c, d, e, f]: [f32; 6]) {
+        if self.saved.is_empty() || self.refused > 0 || !finite(&[a, b, c, d, e, f]) {
+            return;
+        }
+        // The page's y goes down and the file's up.
+        let h = self.height;
+        self.op(&format!("{a:.8} {:.8} {:.8} {d:.8} {:.3} {:.3} cm", -b, -c, c * h + e, h - d * h - f));
+    }
+
     /// The graphics states of the page's resources.
     pub(super) fn alpha_states(&self) -> String {
         if self.alphas.is_empty() {

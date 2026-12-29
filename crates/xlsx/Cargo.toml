@@ -21,6 +21,7 @@ gridcraft-model = { workspace = true }
 craft-cfb = { workspace = true }
 craft-csv = { workspace = true }
 craft-drawingml = { workspace = true }
+craft-metafile = { workspace = true }
 kurbo = { workspace = true }
 craft-math = { workspace = true }
 craft-odf = { workspace = true }

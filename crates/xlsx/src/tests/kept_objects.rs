@@ -213,3 +213,40 @@ fn a_picture_is_shown_cropped_and_turned() {
     images[0].data = std::sync::Arc::new(vec![1, 2, 3]);
     assert!(picture_frame(&images[0]).is_none());
 }
+
+/// An EMF of 100 by 50 pixels with a rectangle and, if `text`, a word.
+fn emf(text: bool) -> Vec<u8> {
+    let words = |v: &[i32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let mut records = vec![words(&[43, 24, 10, 10, 60, 40])];
+    if text {
+        // EMR_EXTTEXTOUTW with "Hi" after its 76 bytes.
+        let mut r = words(&[84, 80, 0, 0, 99, 49, 1, 0, 0, 5, 6, 2, 76, 0, 0, 0, 0, 0, 0]);
+        r.extend([b'H', 0, b'i', 0]);
+        records.push(r);
+    }
+    records.push(words(&[14, 20, 0, 16, 20]));
+    let bytes = 88 + records.iter().map(Vec::len).sum::<usize>() as i32;
+    // The frame is in hundredths of a millimetre: a device of 1000 pixels is 1000 mm wide.
+    let mut out =
+        words(&[1, 88, 0, 0, 99, 49, 0, 0, 10000, 5000, 0x464D_4520, 0x10000, bytes, records.len() as i32 + 1, 1, 0, 0, 0, 1000, 1000, 1000, 1000]);
+    out.extend(records.concat());
+    out
+}
+
+#[test]
+fn an_emf_picture_is_read_as_a_drawing() {
+    use crate::{MetafileShape, metafile};
+    let mut wb = open(&[PICTURE]);
+    let image = &mut wb.sheet_mut(0).unwrap().images[0];
+    assert!(metafile(image).is_none(), "a PNG");
+    image.data = std::sync::Arc::new(emf(true));
+    let drawing = metafile(image).unwrap();
+    let [shape, text] = drawing.items.as_slice() else { panic!("{drawing:?}") };
+    let MetafileShape::Path { path, .. } = &shape.shape else { panic!("{shape:?}") };
+    assert!(path.len() >= 5, "{path:?}");
+    let MetafileShape::Text(text) = &text.shape else { panic!("{text:?}") };
+    assert_eq!((text.text.as_str(), text.align, text.valign), ("Hi", 0.0, Some(0.0)));
+    assert!(std::rc::Rc::ptr_eq(&drawing, &metafile(image).unwrap()));
+    image.data = std::sync::Arc::new(emf(false)[..100].to_vec());
+    assert!(metafile(image).is_none(), "cut short");
+}

@@ -24,6 +24,7 @@ use crate::xml::{El, esc, esc_attr};
 pub mod figure;
 mod group;
 mod ink;
+pub mod metafile;
 mod outline;
 mod source;
 

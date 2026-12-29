@@ -3,7 +3,7 @@ use super::text::wrap_lines;
 use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
 use gridcraft_model::GroupPart;
 use gridcraft_pdf::{PathStep, PathStroke, Rgb};
-use gridcraft_xlsx::{FigureGradientShape, FigurePaint, PictureFrame, Segment};
+use gridcraft_xlsx::{FigureGradientShape, FigurePaint, MetafileShape, PictureFrame, Segment};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 
@@ -246,6 +246,11 @@ fn draw_image(pg: &mut Page, key: PicKey, im: &gridcraft_model::Image, b: &Block
         Some(frame) => frame_picture(pg, frame, (x, y, w, h), b.k),
         None => (x, y, w, h),
     };
+    if let Some(drawing) = gridcraft_xlsx::metafile(im) {
+        draw_metafile(pg, &drawing, (x, y, w, h));
+        pg.restore();
+        return;
+    }
     // About 150 dpi is plenty for print.
     let (mw, mh) = (((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
     let room = pg.image_room();
@@ -254,6 +259,59 @@ fn draw_image(pg: &mut Page, key: PicKey, im: &gridcraft_model::Image, b: &Block
         pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
     }
     pg.restore();
+}
+
+/// An EMF or WMF picture, as lines and text.
+fn draw_metafile(pg: &mut Page, drawing: &gridcraft_xlsx::MetafileDrawing, (x, y, w, h): (f32, f32, f32, f32)) {
+    let (sx, sy) = (w / drawing.width, h / drawing.height);
+    pg.clip_rect(x, y, w, h);
+    pg.transform([sx, 0.0, 0.0, sy, x, y]);
+    // The thinnest line, whatever the scale.
+    let thinnest = 0.25 / sx.min(sy).max(1e-4);
+    for item in &drawing.items {
+        pg.save();
+        if let Some([l, t, r, b]) = item.clip {
+            pg.clip_rect(l, t, r - l, b - t);
+        }
+        match &item.shape {
+            MetafileShape::Path { path, even_odd, fill, stroke, dash } => {
+                let steps: Vec<PathStep> = path.iter().map(|s| path_step(*s, &|p| p)).collect();
+                let alpha = fill.or(stroke.map(|s| s.0)).map_or(255, |c| c[3]);
+                if alpha < 255 {
+                    pg.set_alpha(f32::from(alpha) / 255.0);
+                }
+                let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
+                let stroke = stroke.map(|(c, width)| PathStroke { color: rgb(c), width: width.max(thinnest), dash });
+                pg.draw_path(&steps, *even_odd, fill.map(rgb), stroke);
+            }
+            MetafileShape::Bitmap { width, height, rgba, transform } => {
+                pg.transform(*transform);
+                pg.image_rgba(Rect::new(0.0, 0.0, 1.0, 1.0), rgba, [*width, *height]);
+            }
+            MetafileShape::Text(text) => draw_metafile_text(pg, text),
+        }
+        pg.restore();
+    }
+}
+
+fn draw_metafile_text(pg: &mut Page, t: &gridcraft_xlsx::MetafileText) {
+    let font = Font::styled(Font::family_for(&t.family), t.bold, t.italic);
+    let own = gridcraft_pdf::text_width_with_direction(font, t.size, &t.text, TextDirection::Auto);
+    let width = t.width.unwrap_or(own);
+    pg.transform(t.transform);
+    // Narrower or wider letters, so that the text takes the room it had.
+    let stretch = if own > 0.0 && width > 0.0 { width / own } else { 1.0 };
+    pg.transform([stretch, 0.0, 0.0, 1.0, -width * t.align, 0.0]);
+    let (ascent, line) = (t.size * 0.9, t.size * 1.17);
+    let baseline = t.valign.map_or(0.0, |v| ascent - line * v);
+    let [r, g, b, _] = t.color;
+    if let Some([r, g, b, _]) = t.background {
+        pg.fill_rect(0.0, baseline - ascent, own, line, [r, g, b]);
+    }
+    pg.text(0.0, baseline, t.size, font, [r, g, b], &t.text);
+    if t.underline {
+        pg.fill_rect(0.0, baseline + t.size * 0.1, own, t.size * 0.06, [r, g, b]);
+    }
 }
 
 fn draw_any_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32)) {
@@ -332,6 +390,15 @@ fn shaded(base: Rgb, shade: f32) -> Rgb {
 /// Steps a gradient is drawn in.
 const GRADIENT_STEPS: usize = 48;
 
+fn path_step(segment: Segment, put: &dyn Fn([f32; 2]) -> [f32; 2]) -> PathStep {
+    match segment {
+        Segment::Move(p) => PathStep::Move(put(p)),
+        Segment::Line(p) => PathStep::Line(put(p)),
+        Segment::Cubic(a, b, p) => PathStep::Cubic(put(a), put(b), put(p)),
+        Segment::Close => PathStep::Close,
+    }
+}
+
 /// A shape as its file draws it, without its text.
 fn draw_figure(
     pg: &mut Page,
@@ -354,16 +421,7 @@ fn draw_figure(
         pg.turn(Point::new(x + w / 2.0, y + h / 2.0), shp.rotation, false, false);
     }
     for part in &figure.parts {
-        let steps: Vec<PathStep> = part
-            .path
-            .iter()
-            .map(|s| match *s {
-                Segment::Move(p) => PathStep::Move(put(p)),
-                Segment::Line(p) => PathStep::Line(put(p)),
-                Segment::Cubic(a, b, p) => PathStep::Cubic(put(a), put(b), put(p)),
-                Segment::Close => PathStep::Close,
-            })
-            .collect();
+        let steps: Vec<PathStep> = part.path.iter().map(|s| path_step(*s, &put)).collect();
         let with_alpha = |pg: &mut Page, alpha: f32, draw: &mut dyn FnMut(&mut Page)| {
             pg.save();
             if alpha < 1.0 {
