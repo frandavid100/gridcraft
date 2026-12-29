@@ -6,7 +6,7 @@
 //!
 //! Reading is lenient: unsupported or broken optional parts are skipped and reported in
 //! [`ReadReport::warnings`]; only a missing/invalid package or workbook part is an error. Hostile
-//! input is bounded: decompressed parts are capped at 512 MB (1 GB per package), cells outside
+//! input is bounded: decompressed parts are capped at 1 GB (2 GB per package, and half as much on 32-bit targets), cells outside
 //! Excel's grid are dropped and XML nesting is limited.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]

@@ -153,8 +153,9 @@ fn settle_python_spills_past_budget(st: &RowState, sheet: &mut Sheet) {
 }
 
 /// The most cell elements read from one workbook, across its sheets: the reader's own cap.
-/// (`calc::eval::MAX_CELLS` has the same value but limits one array result, not a workbook.)
-pub(crate) const MAX_CELLS: u64 = 16_000_000;
+/// (`calc::eval::MAX_CELLS` limits one array result, not a workbook.) A workbook of 22 million cells
+/// takes about 6 GB while it is read, so 32-bit targets keep half.
+pub(crate) const MAX_CELLS: u64 = if cfg!(target_pointer_width = "64") { 32_000_000 } else { 16_000_000 };
 /// Target and tooltip bytes kept for hyperlinks of one sheet, over all cells: the same URL is
 /// copied for every cell of its range, so length × cells must stay bounded whatever the file.
 const MAX_HYPERLINK_BYTES: u64 = 8 * 1024 * 1024;

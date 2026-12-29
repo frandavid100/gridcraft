@@ -7,10 +7,11 @@ use crate::xml::{self, El};
 
 pub use craft_opc::{normalize, resolve, split_dir};
 
-/// Largest decompressed part accepted.
-pub const MAX_PART: u64 = 512 * 1024 * 1024;
+/// Largest decompressed part accepted. A sheet with a million rows and sixteen columns is about
+/// 600 MB of XML; the browser's 32-bit memory has no room for one.
+pub const MAX_PART: u64 = if cfg!(target_pointer_width = "64") { 1 << 30 } else { 512 << 20 };
 /// Largest total decompressed size read from one package.
-pub const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
+pub const MAX_TOTAL: u64 = 2 * MAX_PART;
 /// Most entries accepted in the zip directory.
 pub const MAX_ENTRIES: usize = 200_000;
 
@@ -42,7 +43,7 @@ fn error(e: craft_opc::Error) -> IoError {
         E::Zip(m) | E::Write(m) => IoError::Zip(m),
         E::TooManyEntries { declared, .. } => IoError::TooLarge(format!("{declared} zip entries")),
         E::PartTooLarge { part, limit } => IoError::TooLarge(format!("{part} expands to more than {limit} bytes")),
-        E::PackageTooLarge { .. } => IoError::TooLarge("package expands to more than 1 GB".into()),
+        E::PackageTooLarge { .. } => IoError::TooLarge(format!("package expands to more than {} GB", MAX_TOTAL >> 30)),
         E::Xml { part, error } => IoError::Xml(format!("{part}: {error}")),
         e if e.is_limit() => IoError::TooLarge(e.to_string()),
         e => IoError::Zip(e.to_string()),
@@ -59,10 +60,17 @@ pub(crate) fn craft_error(e: craft_xlsx::Error) -> IoError {
     }
 }
 
+/// `craft-xlsx`'s limits with GridCraft's part and package sizes.
+fn craft_limits() -> craft_xlsx::Limits {
+    let limits = craft_xlsx::Limits::default();
+    let xml = craft_xml::Limits { max_input: MAX_PART as usize, ..limits.xml };
+    craft_xlsx::Limits { package: LIMITS, xml, ..limits }
+}
+
 impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Package<'a>, IoError> {
         let opc = craft_opc::LazyPackage::open(bytes, &LIMITS).map_err(error)?;
-        let craft = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).map_err(craft_error)?;
+        let craft = craft_xlsx::Package::open(bytes, &craft_limits()).map_err(craft_error)?;
         Ok(Package { opc, craft, bytes })
     }
 

@@ -121,14 +121,14 @@ fn deeply_nested_and_broken_xml() {
 
 #[test]
 fn zip_bomb_is_rejected() {
-    // A part that inflates beyond the per-part cap: 600 MB of zeros compresses very well, but
+    // A part that inflates beyond the per-part cap: 1 GB of spaces compresses very well, but
     // building it takes a while, so test the cap via a declared size instead using a smaller
     // stand-in limit check on the reader path.
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
     z.start_file("xl/workbook.xml", opts).unwrap();
     let chunk = vec![b' '; 1 << 20];
-    for _ in 0..520 {
+    for _ in 0..1032 {
         z.write_all(&chunk).unwrap();
     }
     let bytes = z.finish().unwrap().into_inner();
