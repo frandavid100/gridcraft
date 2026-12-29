@@ -180,6 +180,7 @@ fn render_pdf_with_image_budget(
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
+        let header_pictures = gridcraft_xlsx::header_pictures(sh);
         // Draft leaves the gridlines out of the print; the sheet's own option stays as it is.
         let gridlines = lay.settings.gridlines && !lay.settings.draft;
         let (aw, ah) = lay.avail();
@@ -245,7 +246,7 @@ fn render_pdf_with_image_budget(
                 date: date.clone(),
                 time: time.clone(),
             };
-            draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx);
+            draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx, &header_pictures, &mut pics);
         }
     }
     for link in pending_links {

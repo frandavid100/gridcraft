@@ -22,6 +22,7 @@ mod drawing;
 mod extlist;
 mod feature_bags;
 mod fmla;
+mod header_pictures;
 mod ods;
 mod omml;
 mod package;
@@ -59,6 +60,7 @@ pub use csv::{
 pub use drawing::figure::{Figure, FigureGradient, FigureGradientShape, FigurePaint, FigurePart, PictureFrame, Segment, figure, picture_frame};
 pub use drawing::metafile::{MetafileDrawing, MetafileItem, MetafileShape, MetafileText, metafile};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
+pub use header_pictures::{HeaderPicture, header_pictures};
 pub use ods::{read_ods, read_ods_with};
 pub use package::MAX_PART;
 pub use passthrough::{native_chart_sheet_omissions, native_workbook, rebase_links, slicers_left_out};

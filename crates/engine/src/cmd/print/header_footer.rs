@@ -1,4 +1,5 @@
 use super::layout::SheetLayout;
+use super::objects::{PicCache, PicKey, draw_image};
 use super::{Font, Page, Value, Workbook};
 
 /// Side margin of headers and footers, in points, when Align with Page Margins is off.
@@ -151,6 +152,8 @@ pub struct HfSection {
     pub bold: bool,
     pub italic: bool,
     pub size: Option<f32>,
+    /// Where `&G` puts the section's picture: the byte of `text` it goes before.
+    pub picture: Option<usize>,
 }
 
 /// Most bytes one section's expanded text may hold. A code like `&A` adds the whole sheet name
@@ -228,7 +231,8 @@ pub fn expand_header_footer(spec: &str, cx: &HfContext) -> [HfSection; 3] {
                     sec.size = Some(v.clamp(1.0, 409.0));
                 }
             }
-            // Underline, strike, super/subscript, colour, picture: not rendered.
+            'G' | 'g' => sec.picture = Some(sec.text.len()),
+            // Underline, strike, super/subscript, colour: not rendered.
             'K' | 'k' => {
                 i = (i + 6).min(chars.len());
             }
@@ -238,34 +242,78 @@ pub fn expand_header_footer(spec: &str, cx: &HfContext) -> [HfSection; 3] {
     out
 }
 
-pub(super) fn draw_header_footer(pg: &mut Page, lay: &SheetLayout, which: gridcraft_model::HfPage, cx: &HfContext) {
+/// Draws the headers and footers of a page. `pictures` are those of the sheet.
+pub(super) fn draw_header_footer(
+    pg: &mut Page,
+    lay: &SheetLayout,
+    which: gridcraft_model::HfPage,
+    cx: &HfContext,
+    pictures: &[gridcraft_xlsx::HeaderPicture],
+    pics: &mut PicCache,
+) {
     let [_, _, _, _, hm, fm] = lay.margins;
     let (l, r) = lay.hf_sides();
     let text_scale = lay.hf_text_scale();
     let pw = lay.page_w;
     let ph = lay.page_h;
-    for (spec, header) in [(lay.settings.hf(which, false), true), (lay.settings.hf(which, true), false)] {
+    for (spec, footer) in [(lay.settings.hf(which, false), false), (lay.settings.hf(which, true), true)] {
         if spec.is_empty() {
             continue;
         }
         let secs = expand_header_footer(spec, cx);
         for (i, sec) in secs.iter().enumerate() {
-            if sec.text.trim().is_empty() {
+            let own = |p: &&gridcraft_xlsx::HeaderPicture| p.footer == footer && p.section == i && p.page == which;
+            let picture = sec.picture.filter(|_| !lay.settings.draft).and_then(|at| {
+                let (index, p) = pictures.iter().enumerate().find(|(_, p)| own(p))?;
+                Some((at, index, p, p.width * text_scale, p.height * text_scale))
+            });
+            if sec.text.trim().is_empty() && picture.is_none() {
                 continue;
             }
             let size = sec.size.unwrap_or(10.0).clamp(1.0, 72.0) * text_scale;
             let font = Font::styled(gridcraft_pdf::Family::Sans, sec.bold, sec.italic);
-            let lines: Vec<&str> = sec.text.split('\n').take(20).collect();
-            let n = lines.len() as f32;
-            for (j, line) in lines.iter().enumerate() {
-                let lw = gridcraft_pdf::text_width(font, size, line);
+            // Each line with the byte it starts at; the one with the picture is as tall as it.
+            let mut start = 0;
+            let lines: Vec<(usize, &str)> = sec
+                .text
+                .split('\n')
+                .map(|line| {
+                    let from = start;
+                    start += line.len() + 1;
+                    (from, line)
+                })
+                .take(20)
+                .collect();
+            let of_line = |from: usize, line: &str| picture.filter(|(at, ..)| (from..=from + line.len()).contains(at));
+            let heights: Vec<f32> =
+                lines.iter().map(|(from, line)| of_line(*from, line).map_or(size * 1.2, |(.., height)| height.max(size * 1.2))).collect();
+            let mut top = if footer { ph - fm - heights.iter().sum::<f32>() } else { hm };
+            for ((from, line), height) in lines.iter().zip(&heights) {
+                let picture = of_line(*from, line);
+                let (before, after) = match picture {
+                    Some((at, ..)) => line.split_at_checked(at - from).unwrap_or(("", line)),
+                    None => ("", *line),
+                };
+                let before_w = gridcraft_pdf::text_width(font, size, before);
+                let wide = picture.map_or(0.0, |(.., w, _)| w);
+                let lw = before_w + wide + gridcraft_pdf::text_width(font, size, after);
                 let x = match i {
                     0 => l,
                     1 => (pw - lw) / 2.0,
                     _ => pw - r - lw,
                 };
-                let y = if header { hm + size * 0.8 + j as f32 * size * 1.2 } else { ph - fm - size * 0.22 - (n - 1.0 - j as f32) * size * 1.2 };
-                pg.text(x, y, size, font, [0, 0, 0], line);
+                // Text stands on the bottom of the line when it is next to a picture.
+                let y = if footer || picture.is_some() { top + height - size * 0.22 } else { top + size * 0.8 };
+                if let Some((_, index, p, w, h)) = picture {
+                    let at = (x + before_w, top + height - h, w, h);
+                    draw_image(pg, PicKey::Header(lay.sheet, index), &p.image, 1.0, at, pics);
+                }
+                for (x, text) in [(x, before), (x + before_w + wide, after)] {
+                    if !text.is_empty() {
+                        pg.text(x, y, size, font, [0, 0, 0], text);
+                    }
+                }
+                top += height;
             }
         }
     }

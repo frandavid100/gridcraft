@@ -15,9 +15,11 @@ type Decoded = (Vec<u8>, u32, u32);
 const MAX_PIC_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum PicKey {
+pub(super) enum PicKey {
     /// A floating picture: sheet index and position in `Sheet::images`.
     Floating(usize, usize),
+    /// A header or footer picture: sheet index and position in `header_pictures`.
+    Header(usize, usize),
     /// A cell picture: sheet index, cell and the thumbnail size it is decoded at.
     Cell(usize, CellRef, u32, u32),
 }
@@ -192,7 +194,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         let thick = |v: f64| if matches!(object, Object::Shape(_)) { v.max(f64::from(r.2 + r.3 > 0.0)) } else { v };
         if visible((r.0, r.1, thick(r.2), thick(r.3))) {
             match object {
-                Object::Image(i, im) => draw_image(pg, PicKey::Floating(si, i), im, b, place(r), pics),
+                Object::Image(i, im) => draw_image(pg, PicKey::Floating(si, i), im, b.k, place(r), pics),
                 Object::Shape(shape) => draw_any_shape(pg, wb, shape, b, place(r)),
                 Object::Chart(i, ch) => {
                     let (x, y, _, _) = place(r);
@@ -239,11 +241,11 @@ impl Object<'_> {
     }
 }
 
-fn draw_image(pg: &mut Page, key: PicKey, im: &gridcraft_model::Image, b: &Block, (x, y, w, h): (f32, f32, f32, f32), pics: &mut PicCache) {
+pub(super) fn draw_image(pg: &mut Page, key: PicKey, im: &gridcraft_model::Image, k: f32, (x, y, w, h): (f32, f32, f32, f32), pics: &mut PicCache) {
     let frame = gridcraft_xlsx::picture_frame(im);
     pg.save();
     let (x, y, w, h) = match &frame {
-        Some(frame) => frame_picture(pg, frame, (x, y, w, h), b.k),
+        Some(frame) => frame_picture(pg, frame, (x, y, w, h), k),
         None => (x, y, w, h),
     };
     if let Some(drawing) = gridcraft_xlsx::metafile(im) {

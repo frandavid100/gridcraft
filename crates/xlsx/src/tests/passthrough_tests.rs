@@ -1223,6 +1223,11 @@ fn header_and_footer_pictures_survive_a_save() {
     let (wb, rep) = read_xlsx(&header_picture_package()).unwrap();
     assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
     assert_eq!(wb.sheet(0).unwrap().comments.len(), 1, "the note is modelled");
+    let pictures = crate::header_pictures(wb.sheet(0).unwrap());
+    let places: Vec<_> = pictures.iter().map(|p| (p.footer, p.page, p.section, p.width, p.height)).collect();
+    let odd = gridcraft_model::HfPage::Odd;
+    assert_eq!(places, [(false, odd, 0, 120.0, 40.0), (true, odd, 1, 80.0, 20.0)]);
+    assert!(pictures.iter().all(|p| !p.image.data.is_empty() && p.image.mime.starts_with("image/")));
     // Twice: what was kept on the first save is read back and kept again.
     let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     for saved in [write_xlsx(&wb).unwrap(), write_xlsx(&again).unwrap()] {

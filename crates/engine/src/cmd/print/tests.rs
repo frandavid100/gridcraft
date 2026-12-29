@@ -1224,6 +1224,47 @@ fn groups_and_diagrams_count_for_the_printed_range() {
     assert!(range.end.row > 2, "{range:?}");
 }
 
+/// `&G` in a header prints the picture kept with the sheet, on the pages with that header.
+#[test]
+fn header_pictures_are_printed() {
+    use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml};
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["x"]]})).unwrap();
+    let rel = |kind: &str, target: &str| PreservedRel {
+        id: "rId1".into(),
+        rel_type: format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"),
+        target: target.into(),
+        external: false,
+    };
+    let part = |name: &str, data: &[u8], rels| PreservedPart {
+        name: name.into(),
+        content_type: String::new(),
+        data: data.into(),
+        rels,
+        dxfs: vec![],
+        num_fmts: vec![],
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 2, image::Rgba([200, 30, 30, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let vml = r##"<xml xmlns:v="v" xmlns:o="o"><v:shape id="RH" style='width:1in;height:36pt'><v:imagedata o:relid="rId1"/></v:shape></xml>"##;
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.preserved = Some(std::sync::Arc::new(Preserved {
+        elements: vec![PreservedXml { slot: "legacyDrawingHF".into(), xml: r#"<legacyDrawingHF r:id="rId1"/>"#.into() }],
+        rels: vec![rel("vmlDrawing", "xl/drawings/v.vml")],
+        parts: vec![part("xl/drawings/v.vml", vml.as_bytes(), vec![rel("image", "xl/media/a.png")]), part("xl/media/a.png", png.get_ref(), vec![])],
+        ..Default::default()
+    }));
+    let mut images = |header: &str| {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().print.header = header.into();
+        let pdf = render_pdf(wb, &layouts(wb, &PrintOptions::default()), "f", "").unwrap().bytes;
+        String::from_utf8_lossy(&pdf).matches("/Subtype /Image").count()
+    };
+    assert_eq!([images("&RPage &P"), images("&L&G"), images("&R&G"), images("&RBy &G here")], [0, 0, 1, 1]);
+    let [_, _, right] = expand_header_footer("&RBy &G here", &HfContext::default());
+    assert_eq!((right.text.as_str(), right.picture), ("By  here", Some(3)));
+}
+
 /// Bytes of pixel data the pages of a PDF hold: 3 per RGB pixel plus 1 per soft-mask pixel, for
 /// every image each page references. The writer shares identical images across pages, but each
 /// page kept its own copy while the document was built, so a shared image counts once per page.
