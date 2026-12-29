@@ -138,6 +138,10 @@ pub struct Theme {
     /// The body font's per-script typefaces, as (script, typeface) in file order.
     #[serde(default)]
     pub minor_font_scripts: Vec<(String, String)>,
+    /// The file's fills, lines and effects for shapes that follow the theme (`<a:fmtScheme>`), as
+    /// XML with the prefix `a`. Not in JSON.
+    #[serde(skip)]
+    pub formats: Option<std::sync::Arc<str>>,
 }
 
 impl Default for Theme {
@@ -155,6 +159,7 @@ impl Default for Theme {
             minor_font_cs: String::new(),
             major_font_scripts: Vec::new(),
             minor_font_scripts: Vec::new(),
+            formats: None,
         }
     }
 }

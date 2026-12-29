@@ -104,6 +104,29 @@ pub(crate) fn read_outline_theme(root: &El, theme: &Theme) -> Option<crate::draw
     Some(crate::drawing::OutlineTheme { colors: ColorScheme::new(&theme.name, colors), lines })
 }
 
+/// The name of the format scheme [`write_theme`] makes.
+const OWN_FORMATS: &str = "Craft";
+
+/// The theme's `<a:fmtScheme>` ([`Theme::formats`]). Not one of ours, nor one that fills shapes
+/// with pictures, which are other parts.
+pub(crate) fn read_formats(part: &[u8]) -> Option<std::sync::Arc<str>> {
+    const MAX_FORMATS: usize = 1024 * 1024;
+    let opts = craft_xml::Options::canonical(&craft_xlsx::ns::CANONICAL).with_limits(craft_xml::Limits {
+        max_input: crate::package::MAX_PART as usize,
+        max_depth: crate::xml::MAX_DEPTH,
+        max_nodes: crate::xml::MAX_XML_NODES,
+        ..craft_xml::Limits::DEFAULT
+    });
+    let root = opts.parse(part).ok()?;
+    let formats = root.child("a:themeElements")?.child("a:fmtScheme").filter(|f| f.attr("name") != Some(OWN_FORMATS))?;
+    let plain = |e: &craft_xml::El| e.prefix() == "a" && e.attrs.iter().all(|(k, _)| !k.contains(':'));
+    let whole = ["a:fillStyleLst", "a:lnStyleLst", "a:effectStyleLst", "a:bgFillStyleLst"];
+    if !formats.descendants().all(plain) || !whole.iter().all(|list| formats.child(*list).is_some_and(|l| l.elements().count() >= 3)) {
+        return None;
+    }
+    Some(formats.to_xml().into()).filter(|x: &std::sync::Arc<str>| x.len() <= MAX_FORMATS)
+}
+
 /// The `<a:font script typeface>` entries of a font collection, in file order. A hostile file is
 /// held to [`MAX_SCRIPT_FONTS`] entries of at most [`MAX_SCRIPT_FONT_CHARS`] characters each.
 fn script_fonts(collection: &El) -> Vec<(String, String)> {
@@ -139,8 +162,14 @@ pub fn write_theme(t: &Theme) -> String {
         esc_attr(&t.minor_font_cs),
         script_fonts_xml(&t.minor_font_scripts)
     );
+    const END: &str = "</a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>";
+    if let Some(formats) = &t.formats {
+        s.push_str(formats);
+        s.push_str(END);
+        return s;
+    }
     // Format scheme: three entries per list, as the schema requires.
-    s.push_str("<a:fmtScheme name=\"Craft\"><a:fillStyleLst>");
+    let _ = write!(s, "<a:fmtScheme name=\"{OWN_FORMATS}\"><a:fillStyleLst>");
     for _ in 0..3 {
         s.push_str("<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>");
     }
@@ -159,7 +188,8 @@ pub fn write_theme(t: &Theme) -> String {
     for _ in 0..3 {
         s.push_str("<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>");
     }
-    s.push_str("</a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>");
+    s.push_str("</a:bgFillStyleLst></a:fmtScheme>");
+    s.push_str(END);
     s
 }
 
