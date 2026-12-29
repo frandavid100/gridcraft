@@ -362,7 +362,7 @@ fn rich_lines(spans: &[(String, usize)], looks: &[RunLook], width: Option<f32>) 
     };
     // A word can go through several runs: it is gathered until a space or a line break ends it.
     let mut word: Vec<(String, usize, f32)> = vec![];
-    let mut flush = |lines: &mut Vec<Vec<RichPiece>>, word: &mut Vec<(String, usize, f32)>, used: &mut f32| {
+    let flush = |lines: &mut Vec<Vec<RichPiece>>, word: &mut Vec<(String, usize, f32)>, used: &mut f32| {
         let total: f32 = word.iter().map(|p| p.2).sum();
         let over = |used: f32, w: f32| width.is_some_and(|max| used > 0.0 && used + w > max);
         if over(*used, total) {
