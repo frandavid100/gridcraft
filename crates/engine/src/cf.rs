@@ -5,8 +5,14 @@ use std::collections::{HashMap, HashSet};
 
 use gridcraft_core::{CellRef, RangeRef, Value, compare};
 use gridcraft_model::{
-    CfOperator, CfRule, CfValueKind, Color, CondFormat, PatternType, Sheet, Style, Table, Underline, Workbook, default_icon_thresholds,
+    CfIcon, CfOperator, CfRule, CfValueKind, Color, CondFormat, PatternType, Sheet, Style, Table, Underline, Workbook, default_icon_thresholds,
 };
+
+mod bars;
+mod icons;
+
+pub use bars::DataBar;
+pub use icons::{ICON_SIZE, icon};
 
 /// The conditional look of one cell.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,6 +23,8 @@ pub struct CfLook {
     pub scale_fill: Option<[u8; 3]>,
     /// Data bar: fraction 0..=1 of the cell width, colour, gradient.
     pub bar: Option<(f32, [u8; 3], bool)>,
+    /// The same data bar with all that painters need, negative numbers and axis included.
+    pub data_bar: Option<DataBar>,
     /// Icon: set name and index (0 = lowest).
     pub icon: Option<(String, usize)>,
     pub hide_value: bool,
@@ -292,6 +300,7 @@ impl CfCache {
         }
         let mut out = CfLook::default();
         let mut any = false;
+        let mut iconed = false;
         let mut rules: Vec<(usize, &CondFormat)> =
             sh.cond_formats.iter().enumerate().filter(|(_, cf)| cf.ranges.iter().any(|r| r.contains(c))).collect();
         rules.sort_by_key(|(_, cf)| cf.priority);
@@ -356,10 +365,11 @@ impl CfCache {
                     }
                     None
                 }
-                CfRule::DataBar { min, max, color, gradient, show_value } => {
+                CfRule::DataBar { min, max, color, gradient, show_value, look } => {
                     if let Some(n) = v.as_f64() {
                         let lo = threshold(wb, sheet, c, st, min);
                         let hi = threshold(wb, sheet, c, st, max);
+                        let ends = (lo, hi);
                         let lo = if lo > 0.0 { 0.0 } else { lo };
                         let frac = if hi > lo { ((n - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 1.0 };
                         if out.bar.is_none() {
@@ -368,13 +378,17 @@ impl CfCache {
                                 color.resolve(&wb.theme).unwrap_or([0x63, 0x8E, 0xC6]),
                                 *gradient,
                             ));
+                            out.data_bar = out.bar.map(|bar| match look {
+                                Some(look) => bars::bar(wb, look, bar, ends, n),
+                                None => bars::plain(bar),
+                            });
                             out.hide_value |= !show_value;
                             any = true;
                         }
                     }
                     None
                 }
-                CfRule::IconSet { set, thresholds, reverse, show_value } => {
+                CfRule::IconSet { set, thresholds, reverse, show_value, icons, above } => {
                     if let Some(n) = v.as_f64() {
                         let k = icon_count(set);
                         // One threshold per icon, the first being the lower bound (as in the file);
@@ -389,12 +403,21 @@ impl CfCache {
                             }
                         };
                         let cuts: Vec<f64> = lower.iter().map(|t| threshold(wb, sheet, c, st, t)).collect();
-                        let mut idx = cuts.iter().filter(|cut| n >= **cut).count();
+                        // The first threshold is not among the cuts.
+                        let first = usize::from(thresholds.len() == k);
+                        let passed = |(i, cut): &(usize, &f64)| if above.contains(&(i + first)) { n > **cut } else { n >= **cut };
+                        let mut idx = cuts.iter().enumerate().filter(passed).count();
+                        let own = icons.get(idx.min(k - 1));
                         if *reverse {
                             idx = k - 1 - idx.min(k - 1);
                         }
-                        if out.icon.is_none() {
-                            out.icon = Some((set.clone(), idx.min(k - 1)));
+                        if !iconed {
+                            iconed = true;
+                            out.icon = match own {
+                                Some(own) if own.set == CfIcon::NO_ICONS => None,
+                                Some(own) => Some((own.set.clone(), own.index)),
+                                None => Some((set.clone(), idx.min(k - 1))),
+                            };
                             out.hide_value |= !show_value;
                             any = true;
                         }

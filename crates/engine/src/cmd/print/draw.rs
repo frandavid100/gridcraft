@@ -322,6 +322,30 @@ impl<'a> Covered<'a> {
     }
 }
 
+/// A data bar: its fill, in bands when it fades, its border and the axis.
+fn draw_data_bar(pg: &mut Page, b: &Block, bar: &crate::cf::DataBar, (x, y, w, h): (f32, f32, f32, f32)) {
+    let pad = 1.5 * b.k;
+    let (x, y, w, h) = (x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0));
+    let (left, wide) = (x + w * bar.start, w * (bar.end - bar.start).max(0.0));
+    if wide > 0.0 {
+        const BANDS: usize = 32;
+        let bands = if bar.gradient { BANDS } else { 1 };
+        for i in 0..bands {
+            let (from, to) = (i as f32 / bands as f32, (i + 1) as f32 / bands as f32);
+            let at = b.text_x(left + wide * from, wide * (to - from));
+            pg.fill_rect(at, y, wide * (to - from), h, bar.color_at((from + to) / 2.0));
+        }
+        if let Some(border) = bar.border {
+            pg.rect_stroke(b.text_x(left, wide), y, wide, h, (0.75 * b.k).clamp(0.1, 1.0), border);
+        }
+    }
+    if let Some((at, color)) = bar.axis {
+        let line = b.text_x(x + w * at, 0.0);
+        let dash = [2.0 * b.k, 1.5 * b.k];
+        pg.polyline(&[[line, y - pad], [line, y + h + pad]], (0.75 * b.k).clamp(0.1, 1.0), color, &dash);
+    }
+}
+
 /// Draws the cells of a block: fills, gridlines, data bars, borders and text.
 pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut crate::cf::CfCache, pics: &mut PicCache) {
     let (bx, by) = (b.xs.first().copied().unwrap_or(0.0), b.ys.first().copied().unwrap_or(0.0));
@@ -404,10 +428,16 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
         if merged && gridlines {
             pg.rect_stroke(b.text_x(x, w), y, w, h, (0.35 * b.scale).clamp(0.1, 0.5), [0xB0, 0xB0, 0xB0]);
         }
-        if let Some((frac, rgb, _)) = l.cf.as_ref().and_then(|cf| cf.bar) {
-            let pad = 1.5 * b.k;
-            let bwid = ((w - 2.0 * pad) * frac.clamp(0.0, 1.0)).max(0.0);
-            pg.fill_rect(b.text_x(x + pad, bwid), y + pad, bwid, (h - 2.0 * pad).max(0.0), rgb);
+        if let Some(bar) = l.cf.as_ref().and_then(|cf| cf.data_bar.as_ref()) {
+            draw_data_bar(pg, b, bar, (x, y, w, h));
+        }
+        if let Some((set, idx)) = l.cf.as_ref().and_then(|cf| cf.icon.as_ref()) {
+            let k = 12.0 * b.k / crate::cf::ICON_SIZE;
+            let ox = b.text_x(x + 2.0 * b.k, 12.0 * b.k);
+            pg.save();
+            pg.clip_rect(b.text_x(x, w), y, w, h);
+            draw_prims(pg, &crate::cf::icon(set, *idx), Xf { ox, oy: y + (h - 12.0 * b.k) / 2.0, k });
+            pg.restore();
         }
     }
     // Borders.

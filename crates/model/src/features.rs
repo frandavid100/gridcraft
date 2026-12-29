@@ -235,6 +235,9 @@ pub enum CfRule {
         color: Color,
         gradient: bool,
         show_value: bool,
+        /// What Excel 2010 added to data bars; `None` is a bar without it.
+        #[serde(default)]
+        look: Option<Box<DataBarLook>>,
     },
     /// Icon set name (`3Arrows`, `3TrafficLights1`, `4Rating`, `5Quarters`…).
     IconSet {
@@ -242,7 +245,62 @@ pub enum CfRule {
         thresholds: Vec<CfValueKind>,
         reverse: bool,
         show_value: bool,
+        /// The icon for each threshold when they aren't those of the set; else empty.
+        #[serde(default)]
+        icons: Vec<CfIcon>,
+        /// The places among `thresholds` of those only greater values reach, not equal ones.
+        #[serde(default)]
+        above: Vec<usize>,
     },
+}
+
+/// An icon of an icon set, from 0 (that of the lowest values).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CfIcon {
+    pub set: String,
+    pub index: usize,
+}
+
+impl CfIcon {
+    /// The name of the set that stands for no icon.
+    pub const NO_ICONS: &'static str = "NoIcons";
+}
+
+/// How a data bar of Excel 2010 looks (MS-XLSX 2.6.30, `CT_DataBar`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DataBarLook {
+    /// The least and the most of the cell a bar takes, in percent.
+    pub min_length: u8,
+    pub max_length: u8,
+    pub border: Option<Color>,
+    /// The colors of the bars of negative numbers; `None` is that of the others.
+    pub negative: Option<Color>,
+    pub negative_border: Option<Color>,
+    pub axis: DataBarAxis,
+    pub axis_color: Color,
+    pub direction: DataBarDirection,
+    /// The bars start at zero or below, and end at zero or above.
+    pub auto_min: bool,
+    pub auto_max: bool,
+}
+
+/// Where the bars of positive and negative numbers part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DataBarAxis {
+    /// By the numbers of the range, when some are negative.
+    #[default]
+    Automatic,
+    Middle,
+    /// All the bars start on the same side.
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DataBarDirection {
+    #[default]
+    Context,
+    LeftToRight,
+    RightToLeft,
 }
 
 impl CfRule {

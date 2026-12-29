@@ -275,12 +275,15 @@ fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
             color: crate::cmd::format::color_param(rule.get("color")).unwrap_or(Color::rgb(0x63, 0x8E, 0xC6)),
             gradient: rule.get("gradient").and_then(Json::as_bool).unwrap_or(true),
             show_value: true,
+            look: None,
         }),
         "iconSet" => Ok(CfRule::IconSet {
             set: g("set").unwrap_or_else(|| "3TrafficLights1".into()),
             thresholds: vec![],
             reverse: rule.get("reverse").and_then(Json::as_bool).unwrap_or(false),
             show_value: true,
+            icons: vec![],
+            above: vec![],
         }),
         other => Err(bad(cmd, format!("unknown rule type `{other}`"))),
     }

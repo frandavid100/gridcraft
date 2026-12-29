@@ -518,6 +518,8 @@ fn draw_rich(
 
 pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) {
     let TextPlacement { cell: c, look: l, rect, merged, merges, limits } = placement;
+    let icon = if l.cf.as_ref().is_some_and(|cf| cf.icon.is_some()) { (15.0 * b.k).min(rect.2) } else { 0.0 };
+    let rect = (rect.0 + icon, rect.1, rect.2 - icon, rect.3);
     let (x, y, w, h) = rect;
     let sh = b.sh;
     let wb = b.wb;

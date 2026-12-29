@@ -1,6 +1,6 @@
 use super::{
-    CfOperator, CfRule, CfValueKind, CondFormat, Ctx, El, ErrorStyle, MAX_COND_RANGES, RangeRef, Sheet, Style, Validation, ValidationKind, from_file,
-    parse_sqref, read_color,
+    CfIcon, CfOperator, CfRule, CfValueKind, Color, CondFormat, Ctx, DataBarAxis, DataBarDirection, DataBarLook, El, ErrorStyle, MAX_COND_RANGES,
+    RangeRef, Sheet, Style, Validation, ValidationKind, from_file, parse_sqref, read_color,
 };
 
 fn cf_op(s: Option<&str>) -> CfOperator {
@@ -92,6 +92,34 @@ fn push_cf(cx: &mut Ctx<'_>, sheet: &mut Sheet, ranges: &[RangeRef], block_range
     true
 }
 
+/// The looks of an `x14:dataBar`.
+fn data_bar_look(cx: &Ctx<'_>, db: &El) -> DataBarLook {
+    let color = |n: &str| db.child(n).map(|c| read_color(c, &cx.palette));
+    let length = |n: &str, or: u32| db.attr_u32(n).unwrap_or(or).min(100) as u8;
+    let auto = |i: usize, ty: &str| db.kids("cfvo").nth(i).is_some_and(|c| c.attr("type") == Some(ty));
+    let border = db.flag("border", false).then(|| color("borderColor")).flatten();
+    DataBarLook {
+        min_length: length("minLength", 10),
+        max_length: length("maxLength", 90),
+        border,
+        negative: color("negativeFillColor").filter(|_| !db.flag("negativeBarColorSameAsPositive", false)),
+        negative_border: color("negativeBorderColor").filter(|_| border.is_some() && !db.flag("negativeBarBorderColorSameAsPositive", true)),
+        axis: match db.attr("axisPosition") {
+            Some("middle") => DataBarAxis::Middle,
+            Some("none") => DataBarAxis::None,
+            _ => DataBarAxis::Automatic,
+        },
+        axis_color: color("axisColor").unwrap_or(Color::Rgb(0)),
+        direction: match db.attr("direction") {
+            Some("leftToRight") => DataBarDirection::LeftToRight,
+            Some("rightToLeft") => DataBarDirection::RightToLeft,
+            _ => DataBarDirection::Context,
+        },
+        auto_min: auto(0, "autoMin"),
+        auto_max: auto(1, "autoMax"),
+    }
+}
+
 /// The rule of a `cfRule` (main namespace or x14) of type `ty`, given its formulas and
 /// differential style; `None` for an unknown type or a scale, bar or icon set without its body.
 fn cf_rule(cx: &Ctx<'_>, r: &El, ty: &str, formulas: Vec<String>, style: Box<Style>) -> Option<CfRule> {
@@ -135,15 +163,29 @@ fn cf_rule(cx: &Ctx<'_>, r: &El, ty: &str, formulas: Vec<String>, style: Box<Sty
                 color: db.child("color").map(|c| read_color(c, &cx.palette)).unwrap_or_default(),
                 gradient: true,
                 show_value: db.flag("showValue", true),
+                look: None,
             }
         }
         "iconSet" => {
             let is = r.child("iconSet")?;
+            let thresholds = cfvos(is);
+            let mut icons: Vec<CfIcon> = is
+                .kids("cfIcon")
+                .map(|i| CfIcon {
+                    set: i.attr("iconSet").unwrap_or(CfIcon::NO_ICONS).to_string(),
+                    index: i.attr_u32("iconId").unwrap_or(0).min(4) as usize,
+                })
+                .collect();
+            if icons.len() != thresholds.len() {
+                icons.clear();
+            }
             CfRule::IconSet {
                 set: is.attr("iconSet").unwrap_or("3TrafficLights1").to_string(),
-                thresholds: cfvos(is),
+                above: is.kids("cfvo").enumerate().filter(|(_, v)| !v.flag("gte", true)).map(|(i, _)| i).collect(),
+                thresholds,
                 reverse: is.flag("reverse", false),
                 show_value: is.flag("showValue", true),
+                icons,
             }
         }
         _ => return None,
@@ -155,9 +197,9 @@ fn cf_rule(cx: &Ctx<'_>, r: &El, ty: &str, formulas: Vec<String>, style: Box<Sty
 /// `xm:f` formulas, an inline `x14:dxf` and priorities shared with the main-section rules.
 /// Read: cellIs, expression, (not)containsBlanks, (not)containsErrors, duplicate/unique values,
 /// top10, aboveAverage, timePeriod and, as formula rules, the text ones (containsText,
-/// notContainsText, beginsWith and endsWith). The x14 extension a main-section data bar links to by
-/// `x14:id` adds no rule, only that bar's solid fill (its other settings are skipped with a
-/// warning). Skipped with a warning (and so lost on save): other data bars, icon sets and
+/// notContainsText, beginsWith and endsWith), and the icon sets with icons of several sets or of
+/// the sets of Excel 2010. The x14 extension a main-section data bar links to by `x14:id` adds no
+/// rule, only that bar's looks. Skipped with a warning (and so lost on save): other data bars and
 /// colour scales.
 pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_ranges: &mut u64) {
     for cf in e.kids("conditionalFormatting") {
@@ -168,17 +210,17 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_rang
             let linked = r.attr("id").and_then(|id| cx.cf_ext_ids.iter().find(|(i, _)| i == id.trim())).map(|(_, n)| *n);
             if let Some(n) = linked {
                 match (sheet.cond_formats.get_mut(n), r.child("dataBar")) {
-                    (Some(CondFormat { rule: CfRule::DataBar { gradient, .. }, .. }), Some(db)) => {
+                    (Some(CondFormat { rule: CfRule::DataBar { gradient, look, .. }, .. }), Some(db)) => {
                         *gradient = db.flag("gradient", true);
-                        // Only the fill style is modelled, with negatives in the bar's colour and no axis;
-                        // borders, lengths, other axis positions or negative colours are lost.
-                        let modelled = |k: &str, v: &str| {
+                        // As this copy writes a solid bar of its own: from the low end, without axis.
+                        let plain = |k: &str, v: &str| {
                             k == "gradient"
                                 || (k == "axisPosition" && v == "none")
                                 || (k == "negativeBarColorSameAsPositive" && matches!(v, "1" | "true"))
                         };
-                        if db.attrs.iter().any(|(k, v)| !modelled(k, v)) || db.children.iter().any(|k| k.name != "cfvo") {
-                            cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was partly skipped (only its solid fill is kept)"));
+                        let ours = db.attr("axisPosition").is_some() && db.attrs.iter().all(|(k, v)| plain(k, v));
+                        if !ours || db.children.iter().any(|k| k.name != "cfvo") {
+                            *look = Some(Box::new(data_bar_look(cx, db)));
                         }
                     }
                     _ => cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was skipped")),
@@ -189,8 +231,7 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_rang
                 continue;
             }
             let text_rule = matches!(ty, "containsText" | "notContainsText" | "beginsWith" | "endsWith") && r.child("f").is_some();
-            // Only rule kinds whose formulas are kept and written back here; the others' x14
-            // forms add settings (bar fills and axes, custom icons) the model doesn't hold.
+            // Only rule kinds whose formulas are kept and written back here.
             let supported = matches!(
                 ty,
                 "cellIs"
@@ -204,6 +245,7 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_rang
                     | "top10"
                     | "aboveAverage"
                     | "timePeriod"
+                    | "iconSet"
             ) || text_rule;
             if !supported {
                 cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was skipped"));

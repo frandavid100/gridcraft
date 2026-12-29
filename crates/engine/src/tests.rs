@@ -7121,11 +7121,105 @@ fn icon_set_thresholds_from_files_pick_the_icon() {
             thresholds: vec![CfValueKind::Percent(0.0), CfValueKind::Number(10.0), CfValueKind::Number(25.0)],
             reverse: false,
             show_value: true,
+            icons: vec![],
+            above: vec![],
         },
         priority: 1,
         stop_if_true: false,
     }];
     assert_eq!([icon(&s, "A1"), icon(&s, "A2"), icon(&s, "A3"), icon(&s, "A4")], [Some(0), Some(1), Some(1), Some(2)]);
+    // Icons of other sets, none at all, and a threshold only greater values reach.
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    let CfRule::IconSet { icons, above, .. } = &mut sh.cond_formats[0].rule else { panic!() };
+    let own = |set: &str, index| gridcraft_model::CfIcon { set: set.into(), index };
+    *icons = vec![own("NoIcons", 0), own("5Quarters", 3), own("3Flags", 2)];
+    *above = vec![1];
+    let icon = |a: &str| crate::cf::CfCache::new().look(&s.doc().unwrap().wb, 0, CellRef::parse(a).unwrap()).and_then(|l| l.icon);
+    assert_eq!([icon("A2"), icon("A3"), icon("A4")], [None, Some(("5Quarters".into(), 3)), Some(("3Flags".into(), 2))]);
+}
+
+/// Data bars of Excel 2010: negative numbers grow the other way from an axis, in their color.
+#[test]
+fn data_bars_part_at_an_axis() {
+    use gridcraft_model::{CfRule, CfValueKind, Color, CondFormat, DataBarAxis, DataBarDirection, DataBarLook};
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[-50], [0], [75], [150]]})).unwrap();
+    let look = DataBarLook {
+        min_length: 0,
+        max_length: 100,
+        border: Some(Color::Rgb(0x0000FF)),
+        negative: Some(Color::Rgb(0xFF0000)),
+        negative_border: None,
+        axis: DataBarAxis::Automatic,
+        axis_color: Color::Rgb(0),
+        direction: DataBarDirection::Context,
+        auto_min: true,
+        auto_max: true,
+    };
+    let bars = |s: &mut Session, look: Option<DataBarLook>| {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        let (min, max) = (CfValueKind::Min, CfValueKind::Max);
+        let rule = CfRule::DataBar { min, max, color: Color::Rgb(0x00FF00), gradient: true, show_value: true, look: look.map(Box::new) };
+        sh.cond_formats =
+            vec![CondFormat { ranges: vec![gridcraft_core::RangeRef::parse("A1:A4").unwrap()], rule, priority: 1, stop_if_true: false }];
+        let wb = &s.doc().unwrap().wb;
+        ["A1", "A2", "A3", "A4"].map(|a| crate::cf::CfCache::new().look(wb, 0, CellRef::parse(a).unwrap()).unwrap().data_bar.unwrap())
+    };
+    let ends = |b: &[crate::cf::DataBar; 4]| b.map(|b| ((b.start * 1000.0).round() as i32, (b.end * 1000.0).round() as i32));
+    let all = bars(&mut s, Some(look.clone()));
+    assert_eq!(ends(&all), [(0, 250), (250, 250), (250, 625), (250, 1000)]);
+    assert_eq!((all[0].color, all[0].backwards, all[0].border), ([255, 0, 0], true, Some([0, 0, 255])));
+    assert_eq!((all[3].color, all[3].backwards, all[3].axis), ([0, 255, 0], false, Some((0.25, [0, 0, 0]))));
+    // It fades from the axis on.
+    assert_eq!((all[0].color_at(1.0), all[3].color_at(0.0)), ([255, 0, 0], [0, 255, 0]));
+    let middle = bars(&mut s, Some(DataBarLook { axis: DataBarAxis::Middle, direction: DataBarDirection::RightToLeft, ..look.clone() }));
+    assert_eq!(ends(&middle), [(500, 667), (500, 500), (250, 500), (0, 500)]);
+    let none = bars(&mut s, Some(DataBarLook { axis: DataBarAxis::None, min_length: 10, max_length: 90, ..look }));
+    assert_eq!(ends(&none), [(0, 100), (0, 300), (0, 600), (0, 900)]);
+    assert_eq!((none[0].axis, none[0].color), (None, [255, 0, 0]));
+    assert!(bars(&mut s, None).iter().all(|b| b.axis.is_none() && b.start == 0.0));
+}
+
+/// Every icon of every set has a drawing of its own, inside of its square.
+#[test]
+fn icons_of_icon_sets_are_drawn() {
+    let sets = [
+        "3Arrows",
+        "3ArrowsGray",
+        "3Flags",
+        "3TrafficLights1",
+        "3TrafficLights2",
+        "3Signs",
+        "3Symbols",
+        "3Symbols2",
+        "3Stars",
+        "3Triangles",
+        "4Arrows",
+        "4ArrowsGray",
+        "4RedToBlack",
+        "4Rating",
+        "4TrafficLights",
+        "5Arrows",
+        "5ArrowsGray",
+        "5Rating",
+        "5Quarters",
+        "5Boxes",
+    ];
+    for set in sets {
+        let icons: Vec<_> = (0..crate::cf::icon_count(set)).map(|i| format!("{:?}", crate::cf::icon(set, i))).collect();
+        let different: std::collections::HashSet<_> = icons.iter().collect();
+        assert_eq!(different.len(), icons.len(), "{set}");
+        for i in 0..icons.len() {
+            for prim in crate::cf::icon(set, i) {
+                let pts = match prim {
+                    gridcraft_chart::Prim::Polygon { pts, .. } | gridcraft_chart::Prim::Line { pts, .. } => pts,
+                    gridcraft_chart::Prim::Rect { x, y, w, h, .. } => vec![[x, y], [x + w, y + h]],
+                    _ => vec![],
+                };
+                assert!(pts.iter().flatten().all(|v| (0.0..=crate::cf::ICON_SIZE).contains(v)), "{set} {i} {pts:?}");
+            }
+        }
+    }
 }
 
 /// `home.conditionalFormat` styles take colours the way the other formatting commands do, refuse

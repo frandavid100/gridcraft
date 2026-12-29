@@ -149,33 +149,19 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
             b.push_str("</colorScale>");
             format!("<cfRule type=\"colorScale\" priority=\"{priority}\"{stop}>{b}</cfRule>")
         }
-        CfRule::DataBar { min, max, color, show_value, gradient } => format!(
+        CfRule::DataBar { min, max, color, show_value, gradient, look } => format!(
             "<cfRule type=\"dataBar\" priority=\"{priority}\"{stop}><dataBar{}>{}{}<color {}/></dataBar>{}</cfRule>",
             if *show_value { "" } else { " showValue=\"0\"" },
             cfvo_xml(min),
             cfvo_xml(max),
             if *color == Color::Auto { "rgb=\"FF638EC6\"".to_string() } else { color_attrs(color) },
-            if *gradient { String::new() } else { solid_bar_ext(priority) }
+            if *gradient && look.is_none() { String::new() } else { solid_bar_ext(priority) }
         ),
-        CfRule::IconSet { set, thresholds, reverse, show_value } => {
-            let mut b = format!("<iconSet iconSet=\"{}\"", esc_attr(set));
-            if *reverse {
-                b.push_str(" reverse=\"1\"");
-            }
-            if !*show_value {
-                b.push_str(" showValue=\"0\"");
-            }
-            b.push('>');
-            // CT_IconSet needs one cfvo per icon (minOccurs 2); the first is the lower bound.
-            let k = icon_count(set);
-            let defaults = default_icon_thresholds(set);
-            let cfvos: Vec<&CfValueKind> = match thresholds.len() {
-                n if n == k => thresholds.iter().collect(),
-                n if n + 1 == k => defaults.iter().take(1).chain(thresholds).collect(),
-                _ => defaults.iter().collect(),
-            };
-            for t in cfvos {
-                b.push_str(&cfvo_xml(t));
+        CfRule::IconSet { set, thresholds, reverse, show_value, above, .. } => {
+            let mut b = format!("<iconSet{}>", icon_set_attrs(set, *reverse, *show_value));
+            for (i, t) in icon_cfvos(set, thresholds).iter().enumerate() {
+                let xml = cfvo_xml(t);
+                b.push_str(&if above.contains(&i) { xml.replace("/>", " gte=\"0\"/>") } else { xml });
             }
             b.push_str("</iconSet>");
             format!("<cfRule type=\"iconSet\" priority=\"{priority}\"{stop}>{b}</cfRule>")
@@ -183,15 +169,97 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
     }
 }
 
+fn icon_set_attrs(set: &str, reverse: bool, show_value: bool) -> String {
+    let mut a = format!(" iconSet=\"{}\"", esc_attr(set));
+    if reverse {
+        a.push_str(" reverse=\"1\"");
+    }
+    if !show_value {
+        a.push_str(" showValue=\"0\"");
+    }
+    a
+}
+
+/// CT_IconSet needs one cfvo per icon (minOccurs 2); the first is the lower bound.
+fn icon_cfvos(set: &str, thresholds: &[CfValueKind]) -> Vec<CfValueKind> {
+    let k = icon_count(set);
+    match thresholds.len() {
+        n if n == k => thresholds.to_vec(),
+        n if n + 1 == k => default_icon_thresholds(set).into_iter().take(1).chain(thresholds.iter().cloned()).collect(),
+        _ => default_icon_thresholds(set),
+    }
+}
+
+/// The x14 form of an icon set with icons of several sets or of the sets Excel 2010 added, which
+/// the main section can't hold.
+fn icon_set_x14(cf: &CondFormat, priority: u32, out: &mut Out) -> Option<String> {
+    let CfRule::IconSet { set, thresholds, reverse, show_value, icons, above } = &cf.rule else { return None };
+    if icons.is_empty() && !matches!(set.as_str(), "3Stars" | "3Triangles" | "5Boxes") {
+        return None;
+    }
+    out.x14_cf_rules += 1;
+    let mut s = format!(
+        "<x14:cfRule type=\"iconSet\" priority=\"{priority}\"{} id=\"{}\"><x14:iconSet{}{}>",
+        if cf.stop_if_true { " stopIfTrue=\"1\"" } else { "" },
+        x14_cf_rule_guid(out.x14_cf_rules),
+        icon_set_attrs(set, *reverse, *show_value),
+        if icons.is_empty() { "" } else { " custom=\"1\"" }
+    );
+    for (i, t) in icon_cfvos(set, thresholds).iter().enumerate() {
+        let xml = x14_cfvo(t);
+        s.push_str(&if above.contains(&i) { xml.replacen("\">", "\" gte=\"0\">", 1) } else { xml });
+    }
+    for icon in icons {
+        let _ = write!(s, "<x14:cfIcon iconSet=\"{}\" iconId=\"{}\"/>", esc_attr(&icon.set), icon.index);
+    }
+    s.push_str("</x14:iconSet></x14:cfRule>");
+    Some(s)
+}
+
 /// The x14 rule a solid data bar's `cfRule` links to (it holds the fill); `None` for other rules.
 /// GridCraft draws negative values in the bar's colour from the low end, with no axis; the x14
 /// defaults are an automatic axis and a separate negative colour, so both are written out.
 pub(super) fn solid_bar_x14(cf: &CondFormat, priority: u32) -> Option<String> {
-    let CfRule::DataBar { min, max, gradient: false, .. } = &cf.rule else { return None };
-    let (id, lo, hi) = (solid_bar_id(priority), x14_cfvo(min), x14_cfvo(max));
-    Some(format!(
-        "<x14:cfRule type=\"dataBar\" id=\"{id}\"><x14:dataBar gradient=\"0\" negativeBarColorSameAsPositive=\"1\" axisPosition=\"none\">{lo}{hi}</x14:dataBar></x14:cfRule>"
-    ))
+    let CfRule::DataBar { min, max, gradient, look, .. } = &cf.rule else { return None };
+    let id = solid_bar_id(priority);
+    let Some(look) = look else {
+        let (lo, hi) = (x14_cfvo(min), x14_cfvo(max));
+        return (!gradient).then(|| {
+            format!(
+                "<x14:cfRule type=\"dataBar\" id=\"{id}\"><x14:dataBar gradient=\"0\" negativeBarColorSameAsPositive=\"1\" axisPosition=\"none\">{lo}{hi}</x14:dataBar></x14:cfRule>"
+            )
+        });
+    };
+    let mut s = format!(
+        "<x14:cfRule type=\"dataBar\" id=\"{id}\"><x14:dataBar minLength=\"{}\" maxLength=\"{}\"",
+        look.min_length.min(100),
+        look.max_length.min(100)
+    );
+    let attrs = [
+        (look.border.is_some(), " border=\"1\""),
+        (!gradient, " gradient=\"0\""),
+        (look.direction == DataBarDirection::LeftToRight, " direction=\"leftToRight\""),
+        (look.direction == DataBarDirection::RightToLeft, " direction=\"rightToLeft\""),
+        (look.negative.is_none(), " negativeBarColorSameAsPositive=\"1\""),
+        (look.negative_border.is_some(), " negativeBarBorderColorSameAsPositive=\"0\""),
+        (look.axis == DataBarAxis::Middle, " axisPosition=\"middle\""),
+        (look.axis == DataBarAxis::None, " axisPosition=\"none\""),
+    ];
+    attrs.iter().filter(|(on, _)| *on).for_each(|(_, a)| s.push_str(a));
+    s.push('>');
+    for (auto, ty, v) in [(look.auto_min, "autoMin", min), (look.auto_max, "autoMax", max)] {
+        s.push_str(&if auto { format!("<x14:cfvo type=\"{ty}\"/>") } else { x14_cfvo(v) });
+    }
+    let axis = (look.axis != DataBarAxis::None).then_some(look.axis_color);
+    for (name, color) in
+        [("borderColor", look.border), ("negativeFillColor", look.negative), ("negativeBorderColor", look.negative_border), ("axisColor", axis)]
+    {
+        if let Some(c) = color {
+            let _ = write!(s, "<x14:{name} {}/>", if c == Color::Auto { "rgb=\"FF000000\"".to_string() } else { color_attrs(&c) });
+        }
+    }
+    s.push_str("</x14:dataBar></x14:cfRule>");
+    Some(s)
 }
 
 /// Whether formula `f` refers to a sheet other than `own`, and whether it refers to a 3-D span of
@@ -217,6 +285,7 @@ pub(super) fn x14_cf_rule_xml(cf: &CondFormat, own: &str, priority: u32, out: &m
             ("cellIs", format!(" operator=\"{}\"", cf_op_name(*op)), std::iter::once(a.as_str()).chain(b.as_deref()).collect(), style)
         }
         CfRule::Expression { formula, style } => ("expression", String::new(), vec![formula.as_str()], style),
+        CfRule::IconSet { .. } => return icon_set_x14(cf, priority, out),
         _ => return None,
     };
     let refs: Vec<(bool, bool)> = formulas.iter().map(|f| sheet_refs(f, own)).collect();

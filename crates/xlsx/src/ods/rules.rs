@@ -8,7 +8,10 @@ use std::collections::HashMap;
 
 use craft_xml::El;
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, Formula, Sheet, Style, Validation, ValidationKind};
+use gridcraft_model::{
+    CfIcon, CfOperator, CfRule, CfValueKind, Color, CondFormat, DataBarAxis, DataBarDirection, DataBarLook, ErrorStyle, Formula, Sheet, Style,
+    Validation, ValidationKind,
+};
 
 use super::formula::{Translator, Untranslated};
 use super::{address_list, area, base_cell, rebase, style::Styles};
@@ -423,7 +426,36 @@ impl At<'_, '_> {
         let (entries, show_value) = self.entries(e)?;
         let [min, max] = <[CfValueKind; 2]>::try_from(entries).map_err(|_| Untranslated::Syntax)?;
         let color = e.attr("calcext:positive-color").and_then(craft_odf::units::rgb).unwrap_or(0x0055_90D0);
-        Ok(CfRule::DataBar { min, max, color: Color::Rgb(color), gradient: e.attr("calcext:gradient") != Some("false"), show_value })
+        let rgb = |n: &str| e.attr(n).and_then(craft_odf::units::rgb).map(Color::Rgb);
+        let length = |n: &str, or: f64| e.attr(n).and_then(|v| v.trim_end_matches('%').parse::<f64>().ok()).unwrap_or(or).clamp(0.0, 100.0) as u8;
+        let auto = |i: usize, ty: &str| {
+            let mut entries = e.elements().filter(|s| matches!(s.name.as_str(), "calcext:formatting-entry" | "calcext:data-bar-entry"));
+            entries.nth(i).is_some_and(|s| s.attr("calcext:type") == Some(ty))
+        };
+        let look = DataBarLook {
+            min_length: length("calcext:min-length", 0.0),
+            max_length: length("calcext:max-length", 100.0),
+            border: None,
+            negative: rgb("calcext:negative-color").or(Some(Color::Rgb(0xFF_0000))),
+            negative_border: None,
+            axis: match e.attr("calcext:axis-position") {
+                Some("middle") => DataBarAxis::Middle,
+                Some("none") => DataBarAxis::None,
+                _ => DataBarAxis::Automatic,
+            },
+            axis_color: rgb("calcext:axis-color").unwrap_or(Color::Rgb(0)),
+            direction: DataBarDirection::Context,
+            auto_min: auto(0, "auto-minimum"),
+            auto_max: auto(1, "auto-maximum"),
+        };
+        Ok(CfRule::DataBar {
+            min,
+            max,
+            color: Color::Rgb(color),
+            gradient: e.attr("calcext:gradient") != Some("false"),
+            show_value,
+            look: Some(Box::new(look)),
+        })
     }
 
     fn icon_set(&mut self, e: &El) -> Reading<CfRule> {
@@ -432,20 +464,22 @@ impl At<'_, '_> {
         if !(3..=5).contains(&thresholds.len()) || !set.starts_with(&thresholds.len().to_string()) {
             return Err(Untranslated::Syntax);
         }
-        // Icons of the reader's own choice can be only the set's own, in order or backwards.
-        let own: Vec<(&str, usize)> = e
+        let own: Vec<CfIcon> = e
             .children("calcext:custom-iconset")
             .map(|c| {
-                let index = c.attr("calcext:custom-iconset-index").and_then(|i| i.parse().ok());
-                (c.attr("calcext:custom-iconset-name").unwrap_or_default(), index.unwrap_or(usize::MAX))
+                let index = c.attr("calcext:custom-iconset-index").and_then(|i| i.parse().ok()).filter(|i| *i < 5);
+                let set = index.and(c.attr("calcext:custom-iconset-name")).unwrap_or(CfIcon::NO_ICONS);
+                CfIcon { set: set.to_string(), index: index.unwrap_or(0) }
             })
             .collect();
-        let is = |order: &mut dyn Iterator<Item = usize>| own.iter().copied().eq(order.map(|i| (set.as_str(), i)));
-        let backwards = !own.is_empty() && is(&mut (0..thresholds.len()).rev());
-        if !own.is_empty() && !backwards && !is(&mut (0..thresholds.len())) {
+        if !own.is_empty() && own.len() != thresholds.len() {
             return Err(Untranslated::Syntax);
         }
+        // The icons of the set itself, in order or backwards, are not a choice.
+        let is = |order: &mut dyn Iterator<Item = usize>| own.iter().map(|i| (i.set.as_str(), i.index)).eq(order.map(|i| (set.as_str(), i)));
+        let backwards = !own.is_empty() && is(&mut (0..thresholds.len()).rev());
+        let icons = if backwards || is(&mut (0..thresholds.len())) { vec![] } else { own };
         let reverse = backwards != (e.attr("calcext:reverse") == Some("true"));
-        Ok(CfRule::IconSet { set, thresholds, reverse, show_value })
+        Ok(CfRule::IconSet { set, thresholds, reverse, show_value, icons, above: vec![] })
     }
 }
