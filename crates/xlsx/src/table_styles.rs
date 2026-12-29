@@ -119,7 +119,28 @@ pub(super) fn read(bytes: &[u8], palette: &[u32]) -> Result<Option<PreservedTabl
     if root.path(&[craft_xml::Local("colors"), craft_xml::Local("indexedColors")]).is_some() {
         kept.indexed_colors = palette.to_vec();
     }
+    kept.extensions = slicer_styles(&root);
     Ok(Some(kept))
+}
+
+/// The extensions that hold the formats of slicer and timeline styles. They refer to nothing but
+/// each other and the names of the table styles.
+fn slicer_styles(root: &El) -> Vec<String> {
+    let Some(list) = root.elements().find(|e| e.local() == "extLst") else { return vec![] };
+    let own = |e: &&El| e.elements().any(|c| matches!(c.local(), "dxfs" | "slicerStyles" | "timelineStyles"));
+    let standalone = |e: &El| {
+        let mut e = e.clone();
+        for (prefix, uri) in list.ns_decls().chain(root.ns_decls()) {
+            let bare = prefix.is_empty() && output_namespace(uri) == MAIN;
+            if !bare && namespace(&e, prefix).is_none() {
+                let name = if prefix.is_empty() { "xmlns".to_owned() } else { format!("xmlns:{prefix}") };
+                e.set_attr(&name, uri);
+            }
+        }
+        normalize_dxf_namespaces(&mut e);
+        e.to_xml()
+    };
+    list.elements().filter(own).map(standalone).collect()
 }
 
 /// Append these formats after all formats the sheet and pivot writers already assigned.

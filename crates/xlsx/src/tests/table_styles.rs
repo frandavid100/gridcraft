@@ -258,3 +258,22 @@ fn locale_number_formats_without_a_code_keep_their_id_in_table_styles() {
         assert_eq!(declared, [("164", "0.000"), ("165", "yyyy/m/d"), ("166", "0.0000")], "{save}");
     }
 }
+
+/// A slicer style is a table style whose other formats are in extensions of the style sheet.
+#[test]
+fn slicer_styles_keep_their_formats() {
+    let x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+    let formats = r#"<ext uri="{46F421CA-312F-682f-3DD2-61675219B42D}"><x14:dxfs count="1"><dxf><font><b/></font></dxf></x14:dxfs></ext>"#;
+    let styles = r#"<ext uri="{EB79DEF2-80B8-43e5-95BD-54CBDDF9020C}"><x14:slicerStyles defaultSlicerStyle="Mine"><x14:slicerStyle name="Mine"><x14:slicerStyleElements><x14:slicerStyleElement type="selectedItemWithData" dxfId="0"/></x14:slicerStyleElements></x14:slicerStyle></x14:slicerStyles></ext>"#;
+    let sheet = format!(
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14="{x14}"><fonts count="1"><font/></fonts><cellXfs count="1"><xf/></cellXfs><tableStyles count="1"><tableStyle name="Mine" pivot="0" table="0" count="0"/></tableStyles><extLst>{formats}{styles}</extLst></styleSheet>"#
+    );
+    let rel = r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let (wb, _) = crate::read_xlsx(&super::minimal("<sheetData/>", &[("xl/styles.xml", &sheet)], rel, "")).unwrap();
+    let saved = crate::write_xlsx(&wb).unwrap();
+    let part = crate::package::Package::open(&saved).unwrap().read("xl/styles.xml").unwrap().unwrap();
+    let (before, after) = (crate::xml::parse(sheet.as_bytes()).unwrap(), crate::xml::parse(&part).unwrap());
+    let exts = |x: &crate::xml::El| x.child("extLst").unwrap().children.iter().map(|e| e.children.clone()).collect::<Vec<_>>();
+    assert_eq!(exts(&before), exts(&after));
+    assert_eq!(after.child("tableStyles").unwrap().children.len(), 1);
+}

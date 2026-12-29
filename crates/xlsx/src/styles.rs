@@ -825,6 +825,9 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     } else {
         s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>");
     }
+    if let Some(styles) = table_styles.filter(|styles| !styles.extensions.is_empty()) {
+        let _ = write!(s, "<extLst>{}</extLst>", styles.extensions.concat());
+    }
     s.push_str("</styleSheet>");
     (s, nf.map)
 }

@@ -206,6 +206,9 @@ pub struct PreservedTableStyles {
     /// Prefixed namespace declarations inherited from the source style sheet and DXF list.
     pub dxf_namespaces: Vec<(String, String)>,
     pub indexed_colors: Vec<u32>,
+    /// The style sheet's extensions with the formats of slicer and timeline styles, whose names
+    /// are among `styles`.
+    pub extensions: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
