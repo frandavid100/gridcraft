@@ -307,6 +307,215 @@ fn text_for_print(
     with_fill_space(formatted.text, formatted.fill)
 }
 
+/// A stretch of a printed line in one font.
+struct RichPiece {
+    text: String,
+    /// Index into the runs' looks.
+    look: usize,
+    width: f32,
+}
+
+/// How a run of formatted text is drawn, at the page's scale.
+struct RunLook {
+    font: Font,
+    size: f32,
+    /// How far above the line's baseline it stands (superscript), or below (negative).
+    rise: f32,
+    color: gridcraft_pdf::Rgb,
+    underline: Underline,
+    strike: bool,
+}
+
+impl RunLook {
+    fn new(font: &gridcraft_model::Font, color: gridcraft_pdf::Rgb, scale: f32) -> RunLook {
+        use gridcraft_model::VertAlign;
+        let full = font.size.clamp(1.0, 409.0) * scale;
+        let (size, rise) = match font.vert {
+            VertAlign::Baseline => (full, 0.0),
+            VertAlign::Superscript => (full * 0.66, full * 0.33),
+            VertAlign::Subscript => (full * 0.66, full * -0.14),
+        };
+        let face = Font::styled(Font::family_for(&font.name), font.bold, font.italic);
+        RunLook { font: face, size, rise, color, underline: font.underline, strike: font.strike }
+    }
+
+    fn width(&self, text: &str) -> f32 {
+        gridcraft_pdf::text_width_with_direction(self.font, self.size, text, TextDirection::LeftToRight)
+    }
+}
+
+/// `spans` (text and look) cut into lines at line breaks and, with a `width`, between words, and
+/// inside a word too long for a line.
+fn rich_lines(spans: &[(String, usize)], looks: &[RunLook], width: Option<f32>) -> Vec<Vec<RichPiece>> {
+    let mut lines: Vec<Vec<RichPiece>> = vec![vec![]];
+    let mut used = 0.0;
+    let measure = |text: &str, look: usize| looks.get(look).map_or(0.0, |l| l.width(text));
+    let push = |lines: &mut Vec<Vec<RichPiece>>, text: &str, look: usize, w: f32| {
+        let Some(line) = lines.last_mut() else { return };
+        match line.last_mut().filter(|p| p.look == look) {
+            Some(p) => {
+                p.text.push_str(text);
+                p.width += w;
+            }
+            None => line.push(RichPiece { text: text.to_string(), look, width: w }),
+        }
+    };
+    // A word can go through several runs: it is gathered until a space or a line break ends it.
+    let mut word: Vec<(String, usize, f32)> = vec![];
+    let mut flush = |lines: &mut Vec<Vec<RichPiece>>, word: &mut Vec<(String, usize, f32)>, used: &mut f32| {
+        let total: f32 = word.iter().map(|p| p.2).sum();
+        let over = |used: f32, w: f32| width.is_some_and(|max| used > 0.0 && used + w > max);
+        if over(*used, total) {
+            lines.push(vec![]);
+            *used = 0.0;
+        }
+        for (text, look, w) in word.drain(..) {
+            if width.is_none_or(|max| *used + w <= max) {
+                push(lines, &text, look, w);
+                *used += w;
+                continue;
+            }
+            for g in text.graphemes(true) {
+                let w = measure(g, look);
+                if over(*used, w) {
+                    lines.push(vec![]);
+                    *used = 0.0;
+                }
+                push(lines, g, look, w);
+                *used += w;
+            }
+        }
+    };
+    for (text, look) in spans {
+        for (i, para) in text.split('\n').enumerate() {
+            if i > 0 {
+                flush(&mut lines, &mut word, &mut used);
+                lines.push(vec![]);
+                used = 0.0;
+            }
+            for part in para.split_inclusive(' ') {
+                let body = part.strip_suffix(' ').unwrap_or(part);
+                if !body.is_empty() {
+                    word.push((body.to_string(), *look, measure(body, *look)));
+                }
+                if body.len() < part.len() {
+                    flush(&mut lines, &mut word, &mut used);
+                    // A space the line has no room for hangs past its end.
+                    let w = measure(" ", *look);
+                    push(&mut lines, " ", *look, w);
+                    used += w;
+                }
+            }
+            if lines.len() > MAX_WRAP_LINES {
+                return lines;
+            }
+        }
+    }
+    flush(&mut lines, &mut word, &mut used);
+    if width.is_some() {
+        // A line that was wrapped is aligned without its last space.
+        for line in &mut lines {
+            if let Some(p) = line.last_mut().filter(|p| p.text.ends_with(' ')) {
+                p.text.pop();
+                p.width -= looks.get(p.look).map_or(0.0, |l| l.width(" "));
+            }
+        }
+    }
+    lines
+}
+
+/// Draws text with several fonts in one cell, each run in its own. `cell_color` is the cell's text
+/// colour and whether a conditional format sets it, which goes over the runs' own.
+fn draw_rich(
+    pg: &mut Page,
+    b: &Block,
+    placement: &TextPlacement<'_>,
+    rich: &gridcraft_model::RichText,
+    (cell_color, recolored): (gridcraft_pdf::Rgb, bool),
+    wrap: bool,
+    h_align: HAlign,
+) {
+    let (x, y, w, h) = placement.rect;
+    let st = &placement.look.style;
+    let pad = PAD_PX * b.k;
+    let indent = st.align.indent as f32 * 9.0 * b.k;
+    let avail = (w - 2.0 * pad - indent).max(0.0);
+    let looks_at = |scale: f32| -> Vec<RunLook> {
+        let look = |(_, run): (&str, &gridcraft_model::TextRun)| match &run.font {
+            Some(font) => {
+                let color = rgb_of(font.color, b.wb).filter(|_| !recolored);
+                RunLook::new(font, color.unwrap_or(if recolored { cell_color } else { [0, 0, 0] }), scale)
+            }
+            None => RunLook::new(&st.font, cell_color, scale),
+        };
+        rich.spans().into_iter().map(look).collect()
+    };
+    let spans: Vec<(String, usize)> =
+        rich.spans().into_iter().enumerate().map(|(i, (t, _))| (if wrap { t.replace('\r', "") } else { t.replace(['\n', '\r'], " ") }, i)).collect();
+    let mut looks = looks_at(b.scale);
+    let mut lines = rich_lines(&spans, &looks, wrap.then_some(avail.max(1.0)));
+    let line_width = |line: &[RichPiece]| line.iter().map(|p| p.width).sum::<f32>();
+    let mut tw = lines.iter().map(|l| line_width(l)).fold(0.0, f32::max);
+    if st.align.shrink && !st.align.wrap && tw > avail && tw > 0.0 {
+        looks = looks_at(b.scale * (avail / tw).max(0.05));
+        lines = rich_lines(&spans, &looks, None);
+        tw = lines.iter().map(|l| line_width(l)).fold(0.0, f32::max);
+    }
+    // Each line is as tall as its largest letters; an empty one as the cell's.
+    let cell_size = st.font.size.clamp(1.0, 409.0) * b.scale;
+    let sizes: Vec<f32> = lines
+        .iter()
+        .map(|l| l.iter().filter_map(|p| looks.get(p.look)).map(|k| k.size + k.rise.max(0.0)).reduce(f32::max).unwrap_or(cell_size))
+        .collect();
+    let total: f32 = sizes.iter().map(|s| s * 1.2).sum();
+    let mut top = match st.align.v {
+        VAlign::Top => y + pad,
+        VAlign::Center | VAlign::Justify | VAlign::Distributed => y + (h - total) / 2.0,
+        VAlign::Bottom => y + h - pad - total,
+    };
+    let across_on = st.align.h == HAlign::CenterAcross && !wrap && !placement.merged;
+    let across = if across_on { center_across_width(&b.wb.styles, b.sh, placement.cell, placement.merges) * b.k } else { 0.0 };
+    let (mut clip_l, mut clip_r) = (x, x + w + across);
+    let need = tw + 2.0 * pad + indent - w;
+    if !wrap && !placement.merged && across <= 0.0 && need > 0.0 {
+        (clip_l, clip_r) = extend_text_bounds(b.sh, placement.cell, placement.merges, b.k, need, h_align, (clip_l, clip_r));
+    }
+    let (clip_l, clip_r) = (clip_l.max(placement.limits.0), clip_r.min(placement.limits.1));
+    pg.save();
+    pg.clip_rect(b.text_x(clip_l, clip_r - clip_l), y, (clip_r - clip_l).max(0.0), h);
+    for (line, size) in lines.iter().zip(&sizes) {
+        let baseline = top + size * 0.98;
+        top += size * 1.2;
+        if baseline - size > y + h || baseline < y - size {
+            continue;
+        }
+        let lw = line_width(line);
+        let lx = match h_align {
+            HAlign::Right => x + w - pad - lw - indent,
+            HAlign::Center => x + (w + across - lw) / 2.0,
+            _ => x + pad + indent,
+        };
+        let mut lx = b.text_x(lx, lw);
+        for p in line {
+            let Some(k) = looks.get(p.look) else { continue };
+            pg.text_with_direction(Point::new(lx, baseline - k.rise), k.size, k.font, k.color, &p.text, TextDirection::LeftToRight);
+            let thick = (k.size * 0.06).max(0.2);
+            let mut rule = |at: f32| pg.stroke_line(lx, at, lx + p.width, at, thick, k.color);
+            if k.underline != Underline::None {
+                rule(baseline + k.size * 0.12);
+                if matches!(k.underline, Underline::Double | Underline::DoubleAccounting) {
+                    rule(baseline + k.size * 0.24);
+                }
+            }
+            if k.strike {
+                rule(baseline - k.rise - k.size * 0.3);
+            }
+            lx += p.width;
+        }
+    }
+    pg.restore();
+}
+
 pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) {
     let TextPlacement { cell: c, look: l, rect, merged, merges, limits } = placement;
     let (x, y, w, h) = rect;
@@ -345,6 +554,16 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         return;
     }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
+    // Rotated, stacked and right-to-left text is laid out whole, in the cell's font.
+    if rot == 0
+        && direction != TextDirection::RightToLeft
+        && let Some(rich) = sh.cell(c).and_then(|cell| cell.rich_text())
+        && text.chars().eq(rich.text.chars().map(|ch| if !wrap && matches!(ch, '\n' | '\r') { ' ' } else { ch }))
+    {
+        let recolored = l.cf.as_ref().and_then(|x| x.style.as_ref()).is_some_and(|s| s.font.color != Color::Auto);
+        let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
+        return draw_rich(pg, b, &TextPlacement { cell: c, look: l, rect, merged, merges, limits }, rich, (color, recolored), wrap, h_align);
+    }
     let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {
         size = (size * fit_width / tw).max(1.0);

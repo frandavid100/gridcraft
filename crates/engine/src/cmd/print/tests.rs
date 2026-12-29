@@ -2423,3 +2423,31 @@ fn text_no_font_can_draw_still_exports_and_warns_the_caller() {
     s.execute("cell.set", json!({"cell": "A1", "input": "Total"})).unwrap();
     assert!(s.execute("file.exportPdf", json!({})).unwrap().get("warning").is_none(), "no warning when everything draws");
 }
+
+/// Text with several fonts in one cell is drawn run by run, on one line and wrapped.
+#[test]
+fn rich_text_prints_each_run_in_its_font() {
+    use gridcraft_model::{Font as CellFont, RichText, TextRun};
+    let mut s = s();
+    let mut put = |cell: &str, runs: &[(&str, Option<CellFont>)]| {
+        let text: std::sync::Arc<str> = runs.iter().map(|r| r.0).collect::<String>().into();
+        let runs = runs.iter().map(|(t, font)| TextRun { len: t.chars().count() as u32, font: font.clone(), source: None }).collect();
+        let c = CellRef::parse(cell).unwrap();
+        s.execute("cell.set", json!({"cell": cell, "input": &*text})).unwrap();
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.cells.get_mut(c).unwrap().rich = RichText::new(text, runs).map(std::sync::Arc::new);
+    };
+    let red = CellFont { bold: true, color: Color::Rgb(0x00FF_0000), underline: Underline::Single, ..CellFont::default() };
+    let small = CellFont { vert: gridcraft_model::VertAlign::Superscript, ..CellFont::default() };
+    put("A1", &[("Plain ", None), ("red", Some(red.clone())), ("2", Some(small))]);
+    put("A3", &[("wrapped words ", None), ("go to other lines", Some(red))]);
+    s.execute("home.wrapText", json!({"range": "A3", "on": true})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 120})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    for text in ["(Plain ) Tj", "(red) Tj", "(2) Tj", "(wrapped) Tj"] {
+        assert_eq!(page.matches(text).count(), 1, "{text}: {page}");
+    }
+    assert!(!page.contains("(Plain red2)") && page.contains("1 0 0 rg"), "{page}");
+    let x = |t: &str| exported_text_x(page.as_bytes(), t);
+    assert!(x("Plain ") < x("red") && x("red") < x("2"));
+}
