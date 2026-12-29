@@ -724,6 +724,8 @@ impl Reader<'_, '_, '_> {
         for e in el.elements() {
             if e.name == "office:annotation" {
                 note = Some(note_of(e)?);
+                // Its box is placed with the drawings.
+                drawings.push(El { children: vec![], ..e.clone() });
             } else if e.name.starts_with("draw:") || e.name.starts_with("dr3d:") {
                 drawings.push(e.clone());
             }

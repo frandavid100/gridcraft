@@ -7,8 +7,8 @@ use craft_odf::units::length_pt;
 use craft_xml::El;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
 use gridcraft_model::{
-    Anchor, AnchorMode, Color, Image, LineIndex, Preserved, PreservedChart, PreservedPart, Shape, ShapeFormat, ShapeKind, ShapeTextAlign,
-    ShapeTextAnchor, Workbook,
+    Anchor, AnchorMode, Color, Image, LineIndex, NoteBox, NoteCorner, Preserved, PreservedChart, PreservedPart, Shape, ShapeFormat, ShapeKind,
+    ShapeTextAlign, ShapeTextAnchor, Workbook,
 };
 
 use super::content::{Drawing, part, plain_text};
@@ -85,6 +85,10 @@ impl<'a, 'p> Reader<'a, 'p> {
         };
         drawings.sort_by_key(|d| d.el.attr("draw:z-index").and_then(|z| z.parse::<i64>().ok()).unwrap_or(0));
         for d in drawings {
+            if d.el.name == "office:annotation" {
+                note(wb, &grid, &d);
+                continue;
+            }
             let mode = match d.cell {
                 None => AnchorMode::Absolute,
                 Some(_) if d.el.attr("table:end-cell-address").is_some() => AnchorMode::MoveAndSize,
@@ -341,6 +345,23 @@ impl Grid {
             mode,
         }
     }
+}
+
+/// The size of a note's box and, when it is always shown, its place. LibreOffice puts the others
+/// beside their cell.
+fn note(wb: &mut Workbook, grid: &Grid, d: &Drawing) {
+    let (Some(width), Some(height)) = (px(&d.el, "svg:width"), px(&d.el, "svg:height")) else { return };
+    let Some((cell, note)) = d.cell.and_then(|c| Some((c, wb.sheet_mut(grid.si)?.comments.get_mut(&c)?))) else { return };
+    let beside = (grid.cols.start((cell.col + 1).min(MAX_COLS - 1)) + 15.0, grid.rows.start(cell.row) + 2.0);
+    let shown = note.visible.then(|| px(&d.el, "svg:x").zip(px(&d.el, "svg:y"))).flatten();
+    let (x, y) = shown.unwrap_or(beside);
+    let corner = |x: f64, y: f64| {
+        let a = grid.anchor(Place { x, y, width: 0.0, height: 0.0, turn: 0.0 }, AnchorMode::Absolute);
+        let from = |line: u32, cell: u32| i64::from(line) - i64::from(cell);
+        NoteCorner { col: from(a.cell.col, cell.col), col_px: a.dx.round() as u32, row: from(a.cell.row, cell.row), row_px: a.dy.round() as u32 }
+    };
+    let (width, height) = (width.clamp(1.0, 1e5), height.clamp(1.0, 1e5));
+    note.note_box = Some(NoteBox { from: corner(x, y), to: corner(x + width, y + height), size_pt: Some((width / PX_PER_PT, height / PX_PER_PT)) });
 }
 
 fn px(e: &El, name: &str) -> Option<f64> {

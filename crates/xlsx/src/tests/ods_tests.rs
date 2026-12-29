@@ -578,7 +578,7 @@ fn links_and_notes_of_cells() {
           <table:table-cell office:value-type="string"><text:p><text:a xlink:href="#Mi%20hoja">c</text:a></text:p></table:table-cell>
           <table:table-cell office:value-type="string"><text:p><text:a xlink:href="../otro.ods#Hoja1">d</text:a></text:p></table:table-cell>
           <table:table-cell office:value-type="string"><text:p><text:a xlink:href="#A5.1.C3">e</text:a></text:p></table:table-cell>
-          <table:table-cell><office:annotation office:display="true" svg:width="3cm"><dc:creator>Ana</dc:creator><dc:date>2026-01-02T00:00:00</dc:date><text:p>uno</text:p><text:p>dos <text:span>tres</text:span></text:p></office:annotation></table:table-cell>
+          <table:table-cell><office:annotation office:display="true" svg:width="150pt" svg:height="60pt" svg:x="330pt" svg:y="15pt"><dc:creator>Ana</dc:creator><dc:date>2026-01-02T00:00:00</dc:date><text:p>uno</text:p><text:p>dos <text:span>tres</text:span></text:p></office:annotation></table:table-cell>
         </table:table-row></table:table><table:table table:name="Mi hoja"/><table:table table:name="A5.1"/>"##,
     );
     let (wb, report) = read_ods(&bytes).unwrap();
@@ -597,6 +597,9 @@ fn links_and_notes_of_cells() {
     );
     let note = &sh.comments[&CellRef::new(0, 6)];
     assert_eq!((note.author.as_str(), note.text.as_str(), note.visible), ("Ana", "uno\ndos tres", true));
+    let b = note.note_box.unwrap();
+    assert_eq!(b.size_pt, Some((150.0, 60.0)));
+    assert_eq!((b.from.row, b.to.row), (1, 5), "15 and 75 points down, over rows of 12.8");
     assert!(sh.cell(CellRef::new(0, 6)).is_none());
     assert_eq!(report.left_out, [(crate::LeftOut::Links, 1)].into());
     assert_eq!(crate::LeftOut::counts(&report.warnings), report.left_out);
