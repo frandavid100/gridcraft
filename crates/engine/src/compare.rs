@@ -18,6 +18,40 @@ use serde::Serialize;
 pub struct Compare {
     pub name: String,
     pub other: Arc<Workbook>,
+    /// What was rejected: no longer listed and never accepted.
+    pub rejected: Vec<Rejected>,
+}
+
+/// A difference to leave out of the list. Its place is the open workbook's.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rejected {
+    /// A sheet, by its name.
+    Sheet(String),
+    /// Cells of a sheet, by its name.
+    Cells(String, RangeRef),
+}
+
+impl Compare {
+    pub fn new(name: String, other: Workbook) -> Compare {
+        Compare { name, other: Arc::new(other), rejected: vec![] }
+    }
+
+    pub fn reject(&mut self, change: &Change) {
+        self.rejected.push(match (change.what, change.range) {
+            (What::Cells, Some(range)) => Rejected::Cells(change.name.to_lowercase(), range),
+            _ => Rejected::Sheet(change.name.to_lowercase()),
+        });
+    }
+
+    /// The rejected cells of a sheet.
+    fn rejected_in(&self, sheet: &str) -> Vec<RangeRef> {
+        let sheet = sheet.to_lowercase();
+        self.rejected.iter().filter_map(|r| if let Rejected::Cells(name, range) = r { (*name == sheet).then_some(*range) } else { None }).collect()
+    }
+
+    fn rejected_sheet(&self, sheet: &str) -> bool {
+        self.rejected.contains(&Rejected::Sheet(sheet.to_lowercase()))
+    }
 }
 
 /// What [`diff`] leaves out, for the caller to say so.
@@ -90,9 +124,20 @@ fn only_in(kind: ChangeKind) -> Option<&'static str> {
     }
 }
 
-/// The differences of `now`, the open workbook, against `before`, in sheet order; and whether
-/// there were more than [`MAX_CHANGES`].
-pub fn diff(now: &Workbook, before: &Workbook) -> (Vec<Change>, bool) {
+/// The differences of `now`, the open workbook, against the one `c` holds, in sheet order and
+/// without the rejected ones; and whether there were more than [`MAX_CHANGES`].
+pub fn diff(now: &Workbook, c: &Compare) -> (Vec<Change>, bool) {
+    diff_up_to(now, c, MAX_CHANGES)
+}
+
+/// Every difference, however many.
+pub fn all(now: &Workbook, c: &Compare) -> Vec<Change> {
+    diff_up_to(now, c, usize::MAX).0
+}
+
+/// [`diff`] with at most `max` differences.
+fn diff_up_to(now: &Workbook, c: &Compare, max: usize) -> (Vec<Change>, bool) {
+    let before: &Workbook = &c.other;
     let mut out = vec![];
     // Excel's sheet names are unique whatever their case.
     let place: HashMap<String, usize> = now.sheets.iter().enumerate().map(|(i, s)| (s.name.to_lowercase(), i)).collect();
@@ -103,21 +148,25 @@ pub fn diff(now: &Workbook, before: &Workbook) -> (Vec<Change>, bool) {
         if let Some(i) = place.get(&sheet.name.to_lowercase()) {
             matched.insert(*i, sheet);
             at = i + 1;
-        } else {
+        } else if !c.rejected_sheet(&sheet.name) {
             out.push(whole_sheet(ChangeKind::Inserted, at, sheet));
         }
     }
     let mut truncated = false;
     for (i, sheet) in now.sheets.iter().enumerate() {
         match matched.get(&i) {
+            None if c.rejected_sheet(&sheet.name) => {}
             None => out.push(whole_sheet(ChangeKind::Deleted, i, sheet)),
-            Some(other) => truncated |= !cells(now, i, sheet, before, other, &mut out),
+            Some(other) => {
+                let rejected = c.rejected_in(&sheet.name);
+                truncated |= !cells((now, i, sheet), (before, other), &rejected, max.saturating_sub(out.len()), &mut out);
+            }
         }
     }
     // A sheet that would go at an open one's place goes before it.
     out.sort_by_key(|c| (c.sheet, c.kind != ChangeKind::Inserted || c.what != What::Sheet));
-    truncated |= out.len() > MAX_CHANGES;
-    out.truncate(MAX_CHANGES);
+    truncated |= out.len() > max;
+    out.truncate(max);
     (out, truncated)
 }
 
@@ -126,12 +175,17 @@ fn whole_sheet(kind: ChangeKind, at: usize, sheet: &Sheet) -> Change {
 }
 
 /// Adds the cells that differ between sheet `i` of the open workbook and its match, neighbours
-/// together. `false` when there are too many for the list.
-fn cells(now: &Workbook, i: usize, sheet: &Sheet, before: &Workbook, other: &Sheet, out: &mut Vec<Change>) -> bool {
+/// together, except the `rejected` ones. `false` when there are more than `room`.
+fn cells(
+    (now, i, sheet): (&Workbook, usize, &Sheet),
+    (before, other): (&Workbook, &Sheet),
+    rejected: &[RangeRef],
+    room: usize,
+    out: &mut Vec<Change>,
+) -> bool {
     let mut groups = Groups::default();
-    let room = MAX_CHANGES.saturating_sub(out.len());
     let mut whole = true;
-    for (c, kind) in differing(sheet, other) {
+    for (c, kind) in differing(sheet, other).filter(|(c, _)| !rejected.iter().any(|r| r.contains(*c))) {
         if !groups.add(c, kind, room) {
             whole = false;
             break;
@@ -233,7 +287,10 @@ fn differing<'a>(now: &'a Sheet, before: &'a Sheet) -> impl Iterator<Item = (Cel
 /// The ranges array formulas fill, with their first cell.
 fn filled(sheet: &Sheet) -> Vec<(CellRef, RangeRef)> {
     let arrays = sheet.cells.iter().filter_map(|(c, cell)| Some((c, cell.formula.as_ref()?.array?)));
-    let mut out: Vec<_> = arrays.chain(sheet.spill_ranges.iter().map(|(c, r)| (*c, *r))).filter(|(_, r)| !r.is_single()).collect();
+    // The filled ranges are of the last calculation: one whose formula has gone since fills nothing.
+    let spilled =
+        sheet.spill_ranges.iter().map(|(c, r)| (*c, *r)).filter(|(c, _)| sheet.cell(*c).is_some_and(|x| x.formula.is_some() || x.py.is_some()));
+    let mut out: Vec<_> = arrays.chain(spilled).filter(|(_, r)| !r.is_single()).collect();
     out.sort_unstable_by_key(|(c, _)| *c);
     out.dedup();
     out
@@ -285,5 +342,8 @@ fn side(wb: &Workbook, sheet: &Sheet, c: CellRef) -> Option<Side> {
     Some(Side { text: clip(&crate::display::value_text_as(wb, &sheet.value(c), code.as_str())), formula })
 }
 
+mod accept;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use accept::{accept, accept_all};

@@ -69,6 +69,16 @@ pub fn specs() -> Vec<CommandSpec> {
         // Not journaled: the params can hold a password.
         cmd!(query "review.compare", "Compare Workbooks…", ["Review", "Compare"], None, "{path} | {name, data: base64}, plus {password} for a password-protected workbook — compare the open workbook with another copy of it, which is only read → {name, byPosition, truncated, notCompared, changes: [{kind: inserted|deleted|changed, what: sheet|cells, sheet (0-based), name, range?, onlyIn?: book|file, before?: {text, formula}, now?: {text, formula}}]}; `before` is the compared file and `now` the open workbook, both of the first cell of `range`; `onlyIn: book` is in the open workbook and not in the file, `onlyIn: file` the other way round; byPosition: true = cells match by their place, so an inserted row marks what is below it", has_doc, compare),
         cmd!(query "review.revisions", "Revisions", [], None, "{} → the list review.compare gives, worked out again from the workbook as it is now", comparing, |s, _| revisions(s)),
+        cmd!(
+            "review.accept",
+            "Accept",
+            ["Review", "Compare"],
+            None,
+            "{index} | {all: true} → {left} — take the compared file's side of a difference of review.revisions, or of them all, in one undo step: cells get the file's value or formula and keep their format, a sheet only the file has is added, one only the open workbook has is deleted. With all: true, what can't be taken stays in the list (`left` counts it): locked cells of a protected sheet, formulas linked to workbooks the open one isn't linked to, the last visible sheet",
+            comparing,
+            accept
+        ),
+        cmd!(noundo "review.reject", "Reject", ["Review", "Compare"], None, "{index} | {all: true} → {left} — drop a difference from the list, or all of them; the open workbook stays as it is", comparing, reject),
         cmd!(noundo "review.endCompare", "End Review", ["Review", "Compare"], None, "{}", comparing, |s, _| {
             s.doc_mut()?.compare = None;
             Ok(Json::Null)
@@ -95,14 +105,56 @@ fn compare(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     // Both sides are shown the same way.
     other.region = region;
-    d.compare = Some(crate::compare::Compare { name: file, other: std::sync::Arc::new(other) });
+    d.compare = Some(crate::compare::Compare::new(file, other));
     revisions(s)
+}
+
+/// The differences `index` or `all` asks for; `None` is all.
+fn picked(s: &Session, p: &Json, cmd: &str) -> Result<Option<crate::compare::Change>> {
+    if bool_param(p, "all") == Some(true) {
+        return Ok(None);
+    }
+    let i = p.get("index").and_then(Json::as_u64).ok_or_else(|| bad(cmd, "give `index` or `all`"))?;
+    let d = s.doc()?;
+    let c = d.compare.as_ref().ok_or_else(|| bad(cmd, "not comparing workbooks"))?;
+    let change = usize::try_from(i).ok().and_then(|i| crate::compare::diff(&d.wb, c).0.into_iter().nth(i));
+    change.map(Some).ok_or_else(|| bad(cmd, "no such difference"))
+}
+
+fn left(s: &Session) -> Result<Json> {
+    let d = s.doc()?;
+    Ok(json!({"left": d.compare.as_ref().map_or(0, |c| crate::compare::all(&d.wb, c).len())}))
+}
+
+fn accept(s: &mut Session, p: &Json) -> Result<Json> {
+    let change = picked(s, p, "review.accept")?;
+    let c = s.doc()?.compare.clone().ok_or_else(|| bad("review.accept", "not comparing workbooks"))?;
+    edit(s, |cx| match &change {
+        Some(change) => crate::compare::accept(cx, &c, change),
+        None => crate::compare::accept_all(cx, &c),
+    })?;
+    // Its formulas and code came from a file.
+    let d = s.doc_mut()?;
+    d.trust = d.trust.receive(crate::Trust::FromFile);
+    left(s)
+}
+
+fn reject(s: &mut Session, p: &Json) -> Result<Json> {
+    let change = picked(s, p, "review.reject")?;
+    let d = s.doc_mut()?;
+    let wb = d.wb.clone();
+    let c = d.compare.as_mut().ok_or_else(|| bad("review.reject", "not comparing workbooks"))?;
+    match &change {
+        Some(change) => c.reject(change),
+        None => crate::compare::all(&wb, c).iter().for_each(|change| c.reject(change)),
+    }
+    left(s)
 }
 
 fn revisions(s: &Session) -> Result<Json> {
     let d = s.doc()?;
     let c = d.compare.as_ref().ok_or_else(|| bad("review.revisions", "not comparing workbooks"))?;
-    let (changes, truncated) = crate::compare::diff(&d.wb, &c.other);
+    let (changes, truncated) = crate::compare::diff(&d.wb, c);
     Ok(json!({"name": c.name, "byPosition": true, "truncated": truncated, "notCompared": crate::compare::NOT_COMPARED, "changes": changes}))
 }
 

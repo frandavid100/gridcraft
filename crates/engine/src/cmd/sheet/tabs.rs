@@ -45,33 +45,39 @@ pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     if d.wb.sheets.iter().filter(|s| s.visibility == Visibility::Visible).count() <= 1 {
         return Err(EngineError::Other("A workbook must contain at least one visible worksheet.".into()));
     }
-    let name = d.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
-    let order: Vec<String> = d.wb.sheets.iter().map(|s| s.name.clone()).collect();
     let d = s.doc_mut()?;
-    edit_doc(d, |cx| {
-        cx.wb.sheets.remove(i);
-        cx.wb.names_mut().retain(|n| n.scope != Some(i));
-        // Every reference into the deleted sheet becomes #REF!.
-        cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order));
-        crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order))?;
-        for n in cx.wb.names_mut().iter_mut() {
-            if let Some(sc) = n.scope.as_mut()
-                && *sc > i
-            {
-                *sc -= 1;
-            }
-        }
-        if cx.wb.active_sheet() >= cx.wb.sheets.len() || cx.wb.active_sheet() > i {
-            cx.wb.set_active_sheet(cx.wb.active_sheet().saturating_sub(1).min(cx.wb.sheets.len().saturating_sub(1)));
-        }
-        *cx.sel = crate::Selection::default();
-        cx.structural = true;
-        Ok(())
-    })?;
+    edit_doc(d, |cx| remove_sheet(cx, i))?;
     if i < d.sheet_selections.len() {
         d.sheet_selections.remove(i);
     }
     ok()
+}
+
+/// Takes sheet `i` out, with its names; references to it become `#REF!`.
+pub(crate) fn remove_sheet(cx: &mut Ctx, i: usize) -> Result<()> {
+    let name = cx.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
+    let order: Vec<String> = cx.wb.sheets.iter().map(|s| s.name.clone()).collect();
+    if i >= order.len() {
+        return Ok(());
+    }
+    cx.wb.sheets.remove(i);
+    cx.wb.names_mut().retain(|n| n.scope != Some(i));
+    // Every reference into the deleted sheet becomes #REF!.
+    cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order));
+    crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order))?;
+    for n in cx.wb.names_mut().iter_mut() {
+        if let Some(sc) = n.scope.as_mut()
+            && *sc > i
+        {
+            *sc -= 1;
+        }
+    }
+    if cx.wb.active_sheet() >= cx.wb.sheets.len() || cx.wb.active_sheet() > i {
+        cx.wb.set_active_sheet(cx.wb.active_sheet().saturating_sub(1).min(cx.wb.sheets.len().saturating_sub(1)));
+    }
+    *cx.sel = crate::Selection::default();
+    cx.structural = true;
+    Ok(())
 }
 
 pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {

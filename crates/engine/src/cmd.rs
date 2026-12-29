@@ -370,7 +370,7 @@ pub(crate) fn cell_param_on(s: &Session, p: &Json, key: &str, sheet: usize) -> R
 /// (full recalc).
 pub struct Ctx<'a> {
     before: &'a Workbook,
-    unlocked_ranges: &'a [(String, String)],
+    pub(crate) unlocked_ranges: &'a [(String, String)],
     pub wb: Workbook,
     pub changed: Vec<Key>,
     pub structural: bool,

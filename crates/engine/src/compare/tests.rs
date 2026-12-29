@@ -100,3 +100,104 @@ fn a_long_list_is_cut_and_says_so() {
     assert_eq!((r["changes"].as_array().unwrap().len(), &r["truncated"]), (MAX_CHANGES, &json!(true)));
     assert!(s.execute("review.compare", json!({})).is_err());
 }
+
+fn shown(s: &Session, sheet: &str, cell: &str) -> String {
+    let wb = &s.doc().unwrap().wb;
+    crate::display::cell_text(wb, wb.sheet(wb.sheet_index(sheet).unwrap()).unwrap(), CellRef::parse(cell).unwrap())
+}
+
+fn left(s: &mut Session) -> usize {
+    run(s, "review.revisions", json!({}))["changes"].as_array().unwrap().len()
+}
+
+#[test]
+fn accepting_takes_the_files_cells_in_one_undo_step() {
+    let mut s = book();
+    let data = file_of(&s);
+    run(&mut s, "home.numberFormat", json!({"range": "B2", "code": "0.00"}));
+    run(&mut s, "range.setValues", json!({"range": "B2:B3", "values": [[1], [2]]}));
+    run(&mut s, "cell.set", json!({"cell": "B5", "input": "gone"}));
+    run(&mut s, "cell.set", json!({"cell": "D9", "input": "new"}));
+    compare(&mut s, &data);
+    assert_eq!(left(&mut s), 3);
+    assert_eq!(run(&mut s, "review.accept", json!({"index": 0})), json!({"left": 2}));
+    // The cell's format stays, and what depends on it is worked out again.
+    assert_eq!((shown(&s, "Budget", "B2"), shown(&s, "Budget", "B4")), ("120.00".into(), "200".into()));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((shown(&s, "Budget", "B2"), left(&mut s)), ("1.00".into(), 3));
+    assert_eq!(run(&mut s, "review.accept", json!({"all": true})), json!({"left": 0}));
+    assert_eq!((shown(&s, "Budget", "B5"), shown(&s, "Budget", "D9")), ("400".into(), String::new()));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((shown(&s, "Budget", "B5"), left(&mut s)), ("gone".into(), 3));
+    assert!(s.execute("review.accept", json!({"index": 9})).is_err() && s.execute("review.accept", json!({})).is_err());
+}
+
+#[test]
+fn rejecting_drops_a_difference_and_leaves_the_workbook() {
+    let mut s = book();
+    let data = file_of(&s);
+    run(&mut s, "range.setValues", json!({"range": "B2:C2", "values": [[1, 2]]}));
+    run(&mut s, "home.insertSheet", json!({"name": "New"}));
+    compare(&mut s, &data);
+    assert_eq!(run(&mut s, "review.reject", json!({"index": 0})), json!({"left": 2}));
+    assert_eq!(run(&mut s, "review.accept", json!({"all": true})), json!({"left": 0}));
+    assert_eq!(shown(&s, "Budget", "B2"), "1", "rejected, so not taken");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(run(&mut s, "review.reject", json!({"all": true})), json!({"left": 0}));
+    assert_eq!((shown(&s, "Budget", "C2"), s.doc().unwrap().wb.sheets.len()), ("2".into(), 2));
+}
+
+#[test]
+fn a_deleted_sheet_comes_back_with_its_formats_names_and_tables() {
+    let mut s = book();
+    run(&mut s, "home.insertSheet", json!({"name": "Rates"}));
+    run(&mut s, "range.setValues", json!({"range": "A1:B2", "values": [["Kind", "Rate"], ["low", 0.5]]}));
+    run(&mut s, "home.numberFormat", json!({"range": "B2", "code": "0%"}));
+    run(&mut s, "insert.table", json!({"range": "A1:B2", "header": true, "name": "RateTable"}));
+    run(&mut s, "formulas.defineName", json!({"name": "BaseRate", "refersTo": "=Rates!$B$2"}));
+    run(&mut s, "cell.set", json!({"cell": "D1", "input": "=BaseRate*2"}));
+    run(&mut s, "cell.set", json!({"cell": "D2", "input": "=SUM(RateTable[Rate])"}));
+    run(&mut s, "sheet.activate", json!({"sheet": "Budget"}));
+    run(&mut s, "cell.set", json!({"cell": "C1", "input": "=Rates!B2*10"}));
+    let data = file_of(&s);
+    let place = |s: &Session, name: &str| s.doc().unwrap().wb.sheet_index(name);
+    let at = place(&s, "Rates").unwrap();
+    run(&mut s, "home.deleteSheet", json!({"sheet": at}));
+    run(&mut s, "formulas.deleteName", json!({"name": "BaseRate"}));
+    assert_eq!(shown(&s, "Budget", "C1"), "#REF!");
+    compare(&mut s, &data);
+    assert_eq!(run(&mut s, "review.accept", json!({"all": true})), json!({"left": 0}));
+    assert_eq!(place(&s, "Rates"), Some(at));
+    assert_eq!(shown(&s, "Rates", "B2"), "50%");
+    assert_eq!((shown(&s, "Rates", "D1"), shown(&s, "Rates", "D2"), shown(&s, "Budget", "C1")), ("1".into(), "0.5".into(), "5".into()));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(place(&s, "Rates"), None);
+}
+
+#[test]
+fn arrays_come_and_go_whole() {
+    let mut s = book();
+    run(&mut s, "cell.set", json!({"cell": "D1", "input": "=SEQUENCE(3)"}));
+    let with = file_of(&s);
+    run(&mut s, "cell.set", json!({"cell": "D1", "input": ""}));
+    run(&mut s, "range.setValues", json!({"range": "D1:D3", "values": [[7], [8], [9]]}));
+    let without = file_of(&s);
+    compare(&mut s, &with);
+    assert_eq!(run(&mut s, "review.accept", json!({"all": true})), json!({"left": 0}));
+    assert_eq!((shown(&s, "Budget", "D1"), shown(&s, "Budget", "D3")), ("1".into(), "3".into()));
+    compare(&mut s, &without);
+    assert_eq!(run(&mut s, "review.accept", json!({"all": true})), json!({"left": 0}));
+    assert_eq!((shown(&s, "Budget", "D1"), shown(&s, "Budget", "D3")), ("7".into(), "9".into()));
+}
+
+#[test]
+fn locked_cells_and_the_last_sheet_stay() {
+    let mut s = book();
+    let data = file_of(&s);
+    run(&mut s, "cell.set", json!({"cell": "B2", "input": "1"}));
+    run(&mut s, "review.protectSheet", json!({}));
+    compare(&mut s, &data);
+    assert!(s.execute("review.accept", json!({"index": 0})).is_err());
+    assert_eq!(run(&mut s, "review.accept", json!({"all": true})), json!({"left": 1}));
+    assert_eq!(shown(&s, "Budget", "B2"), "1");
+}
