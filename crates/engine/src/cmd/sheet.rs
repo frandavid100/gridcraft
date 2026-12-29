@@ -985,7 +985,7 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
             (axis, if axis == Axis::Rows { range.height() } else { range.width() })
         }
         // A move takes ranges whole, which `rehost_rule` handles by their offset.
-        Edit::Move { .. } | Edit::MoveToSheet { .. } => return c,
+        Edit::Move { .. } | Edit::MoveToSheet { .. } | Edit::Replace { .. } => return c,
     };
     let along = |d: i64| match axis {
         Axis::Rows => c.offset(d, 0),

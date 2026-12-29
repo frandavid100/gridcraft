@@ -932,6 +932,31 @@ fn drag_and_drop_asks_before_replacing_spilled_values() {
 }
 
 #[test]
+fn references_to_the_cells_a_move_replaces_are_lost() {
+    // As in Excel. The moved formulas read the cells they replaced, and were left reading themselves.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A3", "values": [[1], [2], [3]]})).unwrap();
+    for (cell, input) in
+        [("B1", "=A1*3"), ("B2", "=A2*3"), ("B3", "=A3+$C$9"), ("D1", "=SUM(A1:A3)"), ("D2", "=SUM(A1:A9)"), ("D3", "=B2+1"), ("D4", "=B4")]
+    {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let input = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap()["input"].as_str().unwrap().to_string();
+    s.execute("range.move", json!({"range": "B1:B3", "to": "A1", "overwrite": true})).unwrap();
+    let after = ["A1", "A2", "A3", "D1", "D2", "D3", "D4"].map(|a| input(&mut s, a));
+    assert_eq!(after, ["=#REF!*3", "=#REF!*3", "=#REF!+$C$9", "=SUM(#REF!)", "=SUM(A1:A9)", "=A2+1", "=B4"]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(["B1", "D1"].map(|a| input(&mut s, a)), ["=A1*3", "=SUM(A1:A3)"]);
+    // To another sheet, and onto cells the block itself is read from.
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Two!F1", "input": "=B1+Sheet1!B2"})).unwrap();
+    s.execute("edit.cut", json!({"range": "Sheet1!B1:B2"})).unwrap();
+    s.execute("edit.paste", json!({"at": "Two!B1"})).unwrap();
+    assert_eq!(input(&mut s, "Two!F1"), "=#REF!+Two!B2");
+}
+
+#[test]
 fn drag_and_drop_on_another_sheet_stays_on_that_sheet() {
     // The move was checked on the range's sheet but pasted on the active one, replacing its data
     // without asking.

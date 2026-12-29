@@ -541,13 +541,18 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(live) = &live_source {
             move_cut_rules(cx, live, (src_index, dest_sheet), src, at)?;
-            // References elsewhere to the moved block now point to its new place.
-            let e = if dest_sheet == src_index {
-                gridcraft_formula::adjust::Edit::Move { from: src, to_row: at.row, to_col: at.col }
+            // References to the cells it replaced are lost, and those to the moved block now point
+            // to its new place.
+            use gridcraft_formula::adjust::Edit;
+            let range = RangeRef::new(at, at.offset_clamped(i64::from(src.height()) - 1, i64::from(src.width()) - 1));
+            if dest_sheet == src_index {
+                let edits = [Edit::Replace { range, moved: Some(src) }, Edit::Move { from: src, to_row: at.row, to_col: at.col }];
+                rewrite_all_formulas_many(&mut cx.wb, &src_sheet_name, &edits)?;
             } else {
-                gridcraft_formula::adjust::Edit::MoveToSheet { from: src, to_sheet: dest_name.clone(), to_row: at.row, to_col: at.col }
-            };
-            rewrite_all_formulas(&mut cx.wb, &src_sheet_name, &e)?;
+                rewrite_all_formulas(&mut cx.wb, &dest_name, &Edit::Replace { range, moved: None })?;
+                let e = Edit::MoveToSheet { from: src, to_sheet: dest_name.clone(), to_row: at.row, to_col: at.col };
+                rewrite_all_formulas(&mut cx.wb, &src_sheet_name, &e)?;
+            }
             cx.structural = true;
         }
         let end = at.offset_clamped((tiles_r * h) as i64 - 1, (tiles_c * w) as i64 - 1);

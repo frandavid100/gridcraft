@@ -195,6 +195,11 @@ mod old {
                 moved.sheet = SheetSel::Named(to_sheet.clone());
                 Some(moved)
             }
+            Edit::Replace { range, moved } => {
+                let own = r.range();
+                let stays = moved.as_ref().is_some_and(|m| m.contains_range(&own));
+                if range.contains_range(&own) && !stays { None } else { Some(r.clone()) }
+            }
         }
     }
 }
@@ -303,6 +308,8 @@ fn edits() -> Vec<Edit> {
     let targets = [(9, 3), (0, 0), (1, 1), (MAX_ROWS - 1, MAX_COLS - 1), (MAX_ROWS - 2, 0)];
     for from in blocks {
         for (to_row, to_col) in targets {
+            v.push(Edit::Replace { range: from, moved: None });
+            v.push(Edit::Replace { range: from, moved: Some(RangeRef::cell(from.start)) });
             v.push(Edit::Move { from, to_row, to_col });
             for to_sheet in ["Dest", "S", "s", "Other"] {
                 v.push(Edit::MoveToSheet { from, to_sheet: to_sheet.to_string(), to_row, to_col });

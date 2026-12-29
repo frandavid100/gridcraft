@@ -155,6 +155,9 @@ pub enum Edit {
     DeleteCells { axis: Axis, range: RangeRef },
     /// Cut-paste to another sheet; fully contained references follow the destination sheet too.
     MoveToSheet { from: RangeRef, to_sheet: String, to_row: u32, to_col: u32 },
+    /// Cut-paste over `range`, before the move itself: references to its cells alone are lost, as
+    /// Excel loses them, except those into `moved`, the block being cut on the same sheet.
+    Replace { range: RangeRef, moved: Option<RangeRef> },
 }
 
 /// Whether `r`, in a formula living on sheet `host`, points into sheet `target`.
@@ -331,6 +334,10 @@ fn adjust_ref(r: Reference, edit: &Edit) -> Option<Reference> {
             let mut moved = adjust_ref(r, &Edit::Move { from: *from, to_row: *to_row, to_col: *to_col })?;
             moved.sheet = SheetSel::Named(to_sheet.clone());
             Some(moved)
+        }
+        Edit::Replace { range, moved } => {
+            let own = r.range();
+            (!range.contains_range(&own) || moved.is_some_and(|m| m.contains_range(&own))).then_some(r)
         }
     }
 }
