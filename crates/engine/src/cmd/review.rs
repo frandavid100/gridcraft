@@ -99,7 +99,7 @@ fn compare(s: &mut Session, p: &Json) -> Result<Json> {
     } else {
         return Err(bad("review.compare", "give `path` or `data`"));
     };
-    let (mut other, _) = crate::io::open_bytes_with_password(&name, &bytes, str_param(p, "password"))?;
+    let (mut other, _) = crate::io::open_bytes_in(&name, &bytes, str_param(p, "password"), false, s.region())?;
     let file = std::path::Path::new(&name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(&name).to_string();
     let region = s.region();
     let d = s.doc_mut()?;

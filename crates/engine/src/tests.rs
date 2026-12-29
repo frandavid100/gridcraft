@@ -11287,3 +11287,136 @@ fn find_and_replace_look_at_the_same_text() {
     let value = |c: &str| sheet.value(CellRef::parse(c).unwrap());
     assert_eq!((value("A1"), value("A2"), value("A3")), (Value::Number(1291.5), Value::Number(46750.0), Value::Number(2.5)));
 }
+
+/// What a CSV or text file opened in `region` holds, and the file saved again.
+fn csv_in(name: &str, bytes: &[u8], region: &str) -> (gridcraft_model::Workbook, Vec<String>, Vec<u8>) {
+    let region = gridcraft_core::region::find(region).unwrap();
+    let (wb, warnings) = crate::io::open_bytes_in(name, bytes, None, false, region).unwrap();
+    let saved = crate::io::save_bytes(&wb, name).unwrap();
+    (wb, warnings, saved)
+}
+
+#[test]
+fn a_csv_is_read_and_saved_with_the_regions_numbers_and_dates() {
+    let source = "a;b;c;d\r\n1.234,50;12,5;05/01/2027;3,5%\r\n-0,25;1.234;13/01/2027;4-ene-26\r\n";
+    let (wb, warnings, saved) = csv_in("ventas.csv", source.as_bytes(), "es-ES");
+    let sh = wb.sheet(0).unwrap();
+    let n = |a: &str| sh.value(CellRef::parse(a).unwrap());
+    let day = |y, m, d| Value::Number(gridcraft_core::date::serial_from_ymd(wb.date_system, y, m, d).unwrap());
+    assert_eq!(n("A2"), Value::Number(1234.5));
+    assert_eq!(n("B2"), Value::Number(12.5));
+    assert_eq!(n("C2"), day(2027, 1, 5));
+    assert_eq!(n("A3"), Value::Number(-0.25));
+    assert_eq!(n("B3"), Value::Number(1234.0));
+    assert_eq!(n("C3"), day(2027, 1, 13));
+    assert_eq!(n("D3"), day(2026, 1, 4));
+    assert_eq!(warnings, Vec::<String>::new());
+    let saved = String::from_utf8(saved).unwrap();
+    assert!(saved == source.replace("3,5%", "3,50%"), "{saved}");
+    // The same file for someone in the United States reads as it always has.
+    let (us, ..) = csv_in("ventas.csv", b"a;b\n1.5;05/01/2027\n", "en-US");
+    assert_eq!(us.sheet(0).unwrap().value(CellRef::new(1, 0)), Value::Number(1.5));
+    assert_eq!(us.sheet(0).unwrap().value(CellRef::new(1, 1)), day(2027, 5, 1));
+}
+
+#[test]
+fn a_csv_says_which_decimal_mark_and_date_order_it_has() {
+    let cell = |wb: &gridcraft_model::Workbook, a: &str| wb.sheet(0).unwrap().value(CellRef::parse(a).unwrap());
+    // Comma-separated: a decimal point, but the region's day and month.
+    let (wb, _, saved) = csv_in("a.csv", b"1.5,05/01/2027,\"1,234.50\"\r\n", "es-ES");
+    assert_eq!((cell(&wb, "A1"), cell(&wb, "C1")), (Value::Number(1.5), Value::Number(1234.5)));
+    assert_eq!(String::from_utf8(saved).unwrap(), "1.5,05/01/2027,\"1,234.50\"\r\n");
+    // Semicolons with a decimal point, as programs in English write them here.
+    let (wb, _, saved) = csv_in("a.csv", b"1.5;1.234\r\n12.5;x\r\n", "es-ES");
+    assert_eq!((cell(&wb, "A1"), cell(&wb, "B1")), (Value::Number(1.5), Value::Number(1.234)));
+    assert_eq!(saved, b"1.5;1.234\r\n12.5;x\r\n");
+    // Both marks: the region's numbers, and the rest (versions, say) stays text.
+    let (wb, _, saved) = csv_in("a.csv", b"1.5;12,5\r\n0.123;1.5.2\r\n", "es-ES");
+    assert_eq!((cell(&wb, "A1"), cell(&wb, "B1"), cell(&wb, "A2")), (Value::text("1.5"), Value::Number(12.5), Value::text("0.123")));
+    assert_eq!(saved, b"1.5;12,5\r\n0.123;01/05/2002\r\n");
+    // Every line has as many commas as semicolons, or more: they are decimal marks.
+    let (wb, _, saved) = csv_in("a.csv", b"1,5;2,5\r\n3,25;4,75\r\n", "es-ES");
+    assert_eq!((cell(&wb, "A1"), cell(&wb, "B2")), (Value::Number(1.5), Value::Number(4.75)));
+    assert_eq!(saved, b"1,5;2,5\r\n3,25;4,75\r\n");
+    let (wb, ..) = csv_in("a.csv", b"1,2,3\r\n4,5,6\r\n", "es-ES");
+    assert_eq!(cell(&wb, "C2"), Value::Number(6.0));
+    // A column with a month over 12 in second place is month first whatever the region.
+    let (wb, ..) = csv_in("a.csv", b"d;n\n05/01/2027;1,5\n12/31/2027;2\n", "es-ES");
+    assert_eq!(cell(&wb, "A2"), Value::Number(gridcraft_core::date::serial_from_ymd(wb.date_system, 2027, 5, 1).unwrap()));
+}
+
+#[test]
+fn a_csv_keeps_its_decimal_mark_readable_after_an_edit() {
+    let region = gridcraft_core::region::find("es-ES").unwrap();
+    let (mut wb, _) = crate::io::open_bytes_in("a.csv", b"12.5;1.234\r\n", None, false, region).unwrap();
+    // Without 12.5 nothing shows that the point is a decimal mark.
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::Number(3.0));
+    let saved = crate::io::save_bytes(&wb, "a.csv").unwrap();
+    assert_eq!(saved, b"3;1,234\r\n");
+}
+
+#[test]
+fn a_csv_keeps_its_encoding() {
+    let latin = b"Espa\xF1a;12,5 \x80\r\n".to_vec();
+    assert_eq!(csv_in("a.csv", &latin, "es-ES").2, b"Espa\xF1a;12,50 \x80\r\n");
+    let bom = "\u{feff}España;1\r\n".as_bytes().to_vec();
+    assert_eq!(csv_in("a.csv", &bom, "es-ES").2, bom);
+    let wide: Vec<u8> = "\u{feff}España\t1\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(csv_in("a.txt", &wide, "es-ES").2, wide);
+    let plain = "España;1\r\n".as_bytes().to_vec();
+    assert_eq!(csv_in("a.csv", &plain, "es-ES").2, plain);
+    // What Windows-1252 can't hold isn't lost.
+    let region = gridcraft_core::region::find("es-ES").unwrap();
+    let (mut wb, _) = crate::io::open_bytes_in("a.csv", &latin, None, false, region).unwrap();
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::text("Ж"));
+    assert_eq!(crate::io::save_bytes(&wb, "a.csv").unwrap(), "\u{feff}Ж;12,50 €\r\n".as_bytes());
+}
+
+#[test]
+fn saving_and_opening_a_csv_changes_no_value_in_any_region() {
+    let values = [0.0_f64, 1.0, 12.5, -12.25, 1234.0, 1234.5, 1_234_567.25, 0.5, 0.123, 99_999.0, 46_391.0, 46_404.0];
+    let formats = ["General", "0", "#,##0", "0.00", "#,##0.00", "0%", "0.00%", "m/d/yyyy", "yyyy-mm-dd"];
+    for region in gridcraft_core::region::all().iter().copied() {
+        for name in ["a.csv", "a.txt"] {
+            for delimiter in [None, Some(b','), Some(b';')] {
+                for point in [false, true] {
+                    let mut wb = gridcraft_model::Workbook::new();
+                    (wb.region, wb.csv_delimiter, wb.csv_point_decimals) = (region, delimiter, point);
+                    for (c, code) in formats.iter().enumerate() {
+                        for (r, v) in values.iter().enumerate() {
+                            let at = CellRef::new(r as u32, c as u32);
+                            let style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
+                            // Dates are whole days here; other formats show what they round to.
+                            if code.contains('y') && (*v < 100.0 || v.fract() != 0.0) {
+                                continue;
+                            }
+                            let sh = wb.sheet_mut(0).unwrap();
+                            sh.set_value(at, Value::Number(*v));
+                            sh.set_style(at, style);
+                        }
+                    }
+                    let first = crate::io::save_bytes(&wb, name).unwrap();
+                    let (again, _) = crate::io::open_bytes_in(name, &first, None, false, region).unwrap();
+                    let context = || format!("{} {name} {delimiter:?} {point}", region.tag);
+                    for (c, code) in formats.iter().enumerate() {
+                        for (r, v) in values.iter().enumerate() {
+                            let at = CellRef::new(r as u32, c as u32);
+                            if wb.sheet(0).unwrap().value(at) == Value::Empty {
+                                continue;
+                            }
+                            let scale = match *code {
+                                "0" | "#,##0" => 1.0,
+                                "0%" | "0.00" | "#,##0.00" => 100.0,
+                                "0.00%" => 1e4,
+                                _ => 1e9,
+                            };
+                            let got = again.sheet(0).unwrap().value(at);
+                            let Value::Number(n) = got else { panic!("{}: {code} {v} reads as {got:?}", context()) };
+                            assert!((n - v).abs() <= 0.5001 / scale, "{}: {code} {v} reads as {n}", context());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

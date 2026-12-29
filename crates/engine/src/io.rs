@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{CalcSettings, LineIndex, Sheet, Workbook};
+use gridcraft_model::{CalcSettings, CsvEncoding, LineIndex, Sheet, Workbook};
 
 use crate::{EngineError, Result};
 
@@ -83,8 +83,21 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
 /// the text it holds, with no number, date or boolean conversion (identifiers such as GTINs, SKUs
 /// and ZIP codes survive). It does not apply to other formats.
 pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+    open_bytes_in(name, bytes, password, csv_as_text, gridcraft_core::region::default_region())
+}
+
+/// [`open_bytes_with`] for a person in `region`, which becomes the workbook's: a CSV or text file is
+/// read the way the region writes its numbers and dates (see [`gridcraft_xlsx::csv_region`]), and
+/// [`save_bytes`] writes it the same way.
+pub fn open_bytes_in(
+    name: &str,
+    bytes: &[u8],
+    password: Option<&str>,
+    csv_as_text: bool,
+    region: &'static gridcraft_core::Region,
+) -> Result<(Workbook, Vec<String>)> {
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
-        let (mut wb, warnings) = open_plain(name, bytes, csv_as_text)?;
+        let (mut wb, warnings) = open_plain(name, bytes, csv_as_text, region)?;
         fit_imported_rows(&mut wb);
         return Ok((wb, warnings));
     }
@@ -98,7 +111,7 @@ pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_
     if gridcraft_xlsx::sniff(&plain) == gridcraft_xlsx::Format::Encrypted {
         return Err(EngineError::Other(format!("We can't open '{name}': the encrypted file is damaged (it holds another encrypted file).")));
     }
-    let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text)?;
+    let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text, region)?;
     fit_imported_rows(&mut wb);
     warnings.insert(0, DECRYPTED_NOTICE.into());
     Ok((wb, warnings))
@@ -147,8 +160,9 @@ fn decrypt_message(name: &str, e: gridcraft_xlsx::DecryptError) -> String {
 /// Parses bytes that aren't encrypted, then takes the workbook's macros, and the button actions
 /// xlsx has no place for, out of their hidden names, and adopts the Python cells they hold (see
 /// [`adopt_python`]) within the limits of [`enforce_python_limits`].
-fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
-    let (mut wb, mut warnings) = read_plain(name, bytes, csv_as_text)?;
+fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool, region: &'static gridcraft_core::Region) -> Result<(Workbook, Vec<String>)> {
+    let (mut wb, mut warnings) = read_plain(name, bytes, csv_as_text, region)?;
+    wb.region = region;
     warnings.extend(crate::macros::load(&mut wb));
     crate::cmd::controls::load_action_names(&mut wb);
     warnings.extend(adopt_python(&mut wb));
@@ -316,7 +330,7 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
 }
 
 /// Parses bytes that aren't encrypted, as they are.
-fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool, region: &'static gridcraft_core::Region) -> Result<(Workbook, Vec<String>)> {
     let kind = FileKind::from_path(name);
     let sniffed = gridcraft_xlsx::sniff(bytes);
     if sniffed == gridcraft_xlsx::Format::Xls {
@@ -397,16 +411,18 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             Ok((wb, warnings))
         }
         Some(FileKind::Tsv) => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_as_text, ..Default::default() };
+            let opts = gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_as_text, region, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            wb.csv_encoding = csv_encoding(bytes);
             // Tab is what makes it a .tsv/.txt; saved as .csv it gets the CSV default.
             wb.csv_delimiter = None;
             rename_first_sheet(&mut wb, name);
             Ok((wb, report.warnings))
         }
         _ => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
+            let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, region, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            wb.csv_encoding = csv_encoding(bytes);
             if let Some(sh) = wb.sheet_mut(0)
                 && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
             {
@@ -624,7 +640,11 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
             Err(EngineError::Other("SYLK (.slk) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
-        FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
+        FileKind::Csv => wb
+            .sheet(sheet)
+            .map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or_else(|| default_delimiter(wb.region)))))
+            .transpose()
+            .map(Option::unwrap_or_default),
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
@@ -678,8 +698,9 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// Save As CSV/Text writes "the text and values as they are displayed in cells" with "all
 /// characters in each cell" (Microsoft Support, *Excel formatting and features that are not
 /// transferred to other file formats*): number formats applied, never column-width `#####`.
-/// Always with en-US separators and names, whatever the workbook's region: CSV is read back with
-/// en-US rules (`gridcraft_xlsx::read_csv`), so a regional `1.000` would reopen as 1.
+/// The separators, names and date order are the ones the file is read with in the workbook's region
+/// ([`gridcraft_xlsx::csv_region`]), so opening and saving it changes no value: a comma-separated
+/// file always has a decimal point, since a regional `1.000` would reopen as 1.
 /// One intentional difference: a number shown as General is not narrowed to the cell width and
 /// never gets an exponent (`gridcraft_numfmt::format_value_full`). Below 1E+15 it is written as
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
@@ -687,12 +708,70 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// that `&` writes in scientific notation as their 15 digits in full.
 /// `delimiter` `None` writes a tab-separated file (`.tsv`, `.txt`).
 fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
-    let text = |c| crate::display::value_text(wb, sh, c);
-    match delimiter {
-        Some(d) => gridcraft_xlsx::write_csv_with_min_columns(sh, d, sh.csv_min_columns, text),
-        None => gridcraft_xlsx::write_tsv(sh, text),
+    let delim = delimiter.unwrap_or(b'\t');
+    let write = |point: bool| {
+        let region = gridcraft_xlsx::csv_region(wb.region, delim, point);
+        let text = |c| crate::display::value_text_in(wb, sh, c, &region);
+        match delimiter {
+            Some(d) => gridcraft_xlsx::write_csv_with_min_columns(sh, d, sh.csv_min_columns, wb.region, text),
+            None => gridcraft_xlsx::write_tsv(sh, text),
+        }
+        .map_err(|e| EngineError::Other(e.to_string()))
+    };
+    // Reading the file again picks the decimal mark from its numbers, so the one written has to be
+    // the one they show: with no `12.5` left, a file that had points would lose them.
+    let reads_as =
+        |bytes: &[u8]| std::str::from_utf8(bytes).is_ok_and(|text| gridcraft_xlsx::has_point_decimals(text, char::from(delim), '"', wb.region));
+    let mut bytes = write(wb.csv_point_decimals)?;
+    if reads_as(&bytes) != wb.csv_point_decimals && wb.region.decimal != '.' && delim != b',' {
+        let other = write(!wb.csv_point_decimals)?;
+        if reads_as(&other) != wb.csv_point_decimals {
+            bytes = other;
+        }
     }
-    .map_err(|e| EngineError::Other(e.to_string()))
+    Ok(encode_csv(bytes, wb.csv_encoding))
+}
+
+/// What Save As CSV separates fields with in a workbook that wasn't read from one: the list
+/// separator of the system in Excel, a semicolon where the comma is the decimal mark.
+fn default_delimiter(region: &gridcraft_core::Region) -> u8 {
+    if region.decimal == ',' { b';' } else { b',' }
+}
+
+/// The encoding `gridcraft_xlsx::decode_text` reads `bytes` in.
+fn csv_encoding(bytes: &[u8]) -> CsvEncoding {
+    match bytes {
+        [0xEF, 0xBB, 0xBF, ..] => CsvEncoding::Utf8Bom,
+        [0xFF, 0xFE, ..] => CsvEncoding::Utf16Le,
+        [0xFE, 0xFF, ..] => CsvEncoding::Utf16Be,
+        _ if std::str::from_utf8(bytes).is_ok() => CsvEncoding::Utf8,
+        _ if encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0 == gridcraft_xlsx::decode_text(bytes) => CsvEncoding::Windows1252,
+        _ => CsvEncoding::Windows1256,
+    }
+}
+
+/// UTF-8 text in `encoding`. A Windows code page that can't hold all of it (a character typed
+/// since) gives UTF-8 with a byte order mark instead, which Excel recognizes, and loses nothing.
+fn encode_csv(utf8: Vec<u8>, encoding: CsvEncoding) -> Vec<u8> {
+    const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+    let page = match encoding {
+        CsvEncoding::Utf8 => return utf8,
+        CsvEncoding::Utf8Bom => return [&BOM, utf8.as_slice()].concat(),
+        CsvEncoding::Utf16Le | CsvEncoding::Utf16Be => {
+            let bytes = if encoding == CsvEncoding::Utf16Le { u16::to_le_bytes } else { u16::to_be_bytes };
+            let text = String::from_utf8_lossy(&utf8);
+            return std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(bytes).collect();
+        }
+        CsvEncoding::Windows1252 => encoding_rs::WINDOWS_1252,
+        CsvEncoding::Windows1256 => encoding_rs::WINDOWS_1256,
+    };
+    // French groups digits with a narrow no-break space, which the code pages don't have; the plain
+    // one reads the same.
+    let text = String::from_utf8_lossy(&utf8).replace('\u{202F}', "\u{A0}");
+    match page.encode(&text) {
+        (bytes, _, false) => bytes.into_owned(),
+        _ => [&BOM, utf8.as_slice()].concat(),
+    }
 }
 
 /// The active sheet as CSV of raw cell values, for automation: numbers at full precision, dates and

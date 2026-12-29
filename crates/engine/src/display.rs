@@ -2,7 +2,7 @@
 
 use gridcraft_core::{CellRef, RangeRef, Region, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
+use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_full_in, format_value_in};
 
 /// Parsed number formats are cached by code, per thread (numfmt's cache).
 pub(crate) fn parsed(code: &str) -> NumberFormat {
@@ -155,9 +155,15 @@ pub fn cell_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -
 /// as [`format_value_full`] writes it, never with an exponent: `&`'s 15 significant digits below
 /// 1E+15 (`124412140710`, not `1.24412E+11`), the shortest round-trip digits from 1E+15 (every
 /// integer below 1e16 exactly). Excel writes the cell display. Always en-US, whatever the
-/// workbook's region: CSV is read back with en-US rules, so a region's separators must not reach it.
+/// workbook's region; [`value_text_in`] takes one.
 pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     value_text_of(wb, sheet, c, &sheet.value(c))
+}
+
+/// [`value_text`] with the separators, names and system dates of `region`.
+pub fn value_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -> String {
+    let style = wb.styles.get(sheet.style_id(c));
+    with_fill_space(format_value_full_in(&sheet.value(c), &parsed(style.num_fmt.as_str()), wb.date_system, region))
 }
 
 /// [`value_text`] of a value given apart from the cell (a formula's result not yet stored),

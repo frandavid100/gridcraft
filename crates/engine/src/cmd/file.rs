@@ -85,7 +85,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     let (mut wb, warnings) = if empty_placeholder {
         (gridcraft_model::Workbook::new(), Vec::new())
     } else {
-        crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?
+        crate::io::open_bytes_in(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false), s.region())?
     };
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;

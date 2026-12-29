@@ -52,7 +52,10 @@ use gridcraft_core::{CellRef, DateSystem};
 use gridcraft_model::{CalcSettings, Sheet, Workbook};
 
 pub use crypto::{DecryptError, EncryptError, check_encryption, check_password, decrypt, encrypt};
-pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
+pub use csv::{
+    MAX_CSV_BYTES, csv_region, decode_text, has_point_decimals, read_csv, read_csv_with_report, write_csv, write_csv_limited,
+    write_csv_with_min_columns, write_tsv,
+};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::read_ods;
 pub use package::MAX_PART;
@@ -301,11 +304,20 @@ pub struct CsvOptions {
     /// Refuse (with [`IoError::TooLarge`], while reading) a file whose used range, from its first to
     /// its last non-empty cell, would pass this many cells; `None` for no limit.
     pub max_used_cells: Option<u64>,
+    /// The region the file's numbers and dates are read in: see [`csv_region`].
+    pub region: &'static gridcraft_core::Region,
 }
 
 impl Default for CsvOptions {
     fn default() -> Self {
-        CsvOptions { delimiter: b',', quote: b'"', date_system: DateSystem::D1900, parse_values: true, max_used_cells: None }
+        CsvOptions {
+            delimiter: b',',
+            quote: b'"',
+            date_system: DateSystem::D1900,
+            parse_values: true,
+            max_used_cells: None,
+            region: gridcraft_core::region::default_region(),
+        }
     }
 }
 

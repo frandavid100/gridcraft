@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
-use gridcraft_core::parse::{Parsed, parse_input};
-use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Value, col_to_letters};
+use gridcraft_core::parse::{Parsed, parse_input, parse_input_in};
+use gridcraft_core::region::{DateOrder, EN_US};
+use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Region, Value, col_to_letters};
 use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
 use crate::{CsvOptions, IoError, ReadReport};
@@ -60,6 +61,26 @@ fn stand_ins(text: &str, delim: Option<char>, quote: Option<char>) -> Result<(ch
     Ok((delim.unwrap_or(d), quote.unwrap_or(q)))
 }
 
+/// [`sniff_delimiter`], and where the comma is the decimal mark, the commas of numbers don't count:
+/// in `1,5;2` on every line both separate the same, and the semicolon is the one that does.
+fn detect_delimiter(text: &str, quote: char, region: &Region) -> u8 {
+    /// As many characters as `sniff_delimiter` reads, and one more, so it knows when it is a part.
+    const SAMPLE: usize = (64 << 10) + 1;
+    let found = sniff_delimiter(text, quote);
+    if found != b',' || region.decimal != ',' {
+        return found;
+    }
+    let mut sample = String::new();
+    let mut chars = text.chars().take(SAMPLE).peekable();
+    let mut before = ' ';
+    while let Some(c) = chars.next() {
+        let mark = c == ',' && before.is_ascii_digit() && chars.peek().is_some_and(char::is_ascii_digit);
+        sample.push(if mark { '.' } else { c });
+        before = c;
+    }
+    sniff_delimiter(&sample, quote)
+}
+
 /// Two characters `text` doesn't hold: noncharacters when it leaves two of them free, else the
 /// first two free scalar values (a 136 KiB bitset, only for a text holding all 32 noncharacters).
 fn unused_chars(text: &str) -> Option<[char; 2]> {
@@ -97,7 +118,8 @@ enum DateRule {
     MonthFirst,
     /// A value reads only day first (`31/05/2026`), none reads only month first.
     DayFirst,
-    /// Every date is ambiguous (`03/04/2026`): keep the input parser's month-first reading.
+    /// Every date is ambiguous (`03/04/2026`): the region's order, month first where it writes the
+    /// year first.
     Ambiguous,
     /// Values read only day first and values read only month first: the dates stay text.
     Conflict,
@@ -135,9 +157,10 @@ struct NumericDate {
 
 impl NumericDate {
     /// The field under the column's rule: a date when that reading is valid, else text.
-    fn read(&self, field: &str, rule: DateRule) -> Parsed {
+    fn read(&self, field: &str, rule: DateRule, region: &Region) -> Parsed {
         let serial = match rule {
             DateRule::DayFirst => self.day_first,
+            DateRule::Ambiguous if region.date_order == DateOrder::Dmy => self.day_first,
             DateRule::MonthFirst | DateRule::Ambiguous => self.month_first,
             DateRule::Conflict | DateRule::NoDates => None,
         };
@@ -279,11 +302,12 @@ fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem) -> Vec<(DateRule, Dat
     columns.into_iter().map(|c| (DateRule::of(c.day_first, c.month_first, c.ambiguous), c)).collect()
 }
 
-/// Warns when the sample could not choose a date order: an all-ambiguous column keeps the
-/// month-first reading, and a column with both kinds keeps its dates as text.
-fn date_warnings(columns: &[(DateRule, DateEvidence)], report: &mut ReadReport) {
+/// Warns when neither the sample nor the region could choose a date order: an all-ambiguous column
+/// keeps the month-first reading, and a column with both kinds keeps its dates as text.
+fn date_warnings(columns: &[(DateRule, DateEvidence)], region: &Region, report: &mut ReadReport) {
     for (col, (rule, evidence)) in columns.iter().enumerate() {
         match rule {
+            DateRule::Ambiguous if region.date_order == DateOrder::Dmy => {}
             DateRule::Ambiguous => report.warn(format!(
                 "column {}: every date is ambiguous, so it was read month first ({})",
                 col_to_letters(col as u32),
@@ -300,12 +324,89 @@ fn date_warnings(columns: &[(DateRule, DateEvidence)], report: &mut ReadReport) 
     }
 }
 
-/// Reads one field with the column's date rule; other values go through typed input.
-fn read_field(field: &str, sys: DateSystem, rule: DateRule) -> Parsed {
-    match numeric_date(field, sys) {
-        Some(date) if rule != DateRule::NoDates => date.read(field, rule),
-        _ => parse_input(field, sys),
+/// The conventions a delimited file is read and written with in `region`: its dates and names, and
+/// its numbers too, except that a comma-separated file writes a decimal point, as does one that
+/// showed it does (`point_decimals`, see [`has_point_decimals`]).
+pub fn csv_region(region: &Region, delimiter: u8, point_decimals: bool) -> Region {
+    if region.decimal == '.' || !(point_decimals || matches!(delimiter, 0 | b',')) {
+        return *region;
     }
+    Region { decimal: EN_US.decimal, group: EN_US.group, grouping: EN_US.grouping, ..*region }
+}
+
+/// Whether a file's numbers have a decimal point although `region` writes a comma: some of them
+/// read only that way (`12.5`), and none only the region's (`12,5`, `1.234,50`). Always false
+/// where [`csv_region`] doesn't ask: comma-separated text, or a region with a decimal point.
+pub fn has_point_decimals(text: &str, delimiter: char, quote: char, region: &Region) -> bool {
+    if region.decimal == '.' || delimiter == ',' {
+        return false;
+    }
+    let (mut point, mut comma) = (false, false);
+    parse_records(text, delimiter, quote, |record| {
+        for field in &record {
+            // A number is short, and only one with a separator says anything.
+            if field.len() > 40 || !field.contains(['.', ',']) || !field.contains(|c: char| c.is_ascii_digit()) {
+                continue;
+            }
+            match (is_number(field, region), is_number(field, &EN_US)) {
+                (true, false) => comma = true,
+                (false, true) => point = true,
+                _ => {}
+            }
+        }
+        !comma
+    });
+    point && !comma
+}
+
+/// True when a field reads as a number, not a date, in `region`.
+fn is_number(field: &str, region: &Region) -> bool {
+    let p = parse_input_in(field, DateSystem::D1900, region);
+    matches!(p.value, Value::Number(_)) && !p.format.is_some_and(is_date_format) && !zero_grouped(field, region)
+}
+
+/// The automatic formats of dates and times.
+fn is_date_format(code: &str) -> bool {
+    code.contains(['d', 'y', 'h'])
+}
+
+/// `0.123` where a point groups digits: no one groups a number that starts with 0, so it isn't 123.
+fn zero_grouped(field: &str, region: &Region) -> bool {
+    let mut digits = field.trim_start_matches(|c: char| !c.is_ascii_digit()).chars();
+    digits.next() == Some('0') && digits.find(|c| !c.is_ascii_digit()).is_some_and(|c| region.is_group(c))
+}
+
+/// Reads one field with the column's date rule; other values go through typed input in `region`
+/// (what [`csv_region`] gives).
+fn read_field(field: &str, sys: DateSystem, rule: DateRule, region: &Region) -> Parsed {
+    match numeric_date(field, sys) {
+        Some(date) if rule != DateRule::NoDates => date.read(field, rule, region),
+        _ if *region == EN_US => parse_input(field, sys),
+        _ => read_regional(field, sys, region),
+    }
+}
+
+/// Typed input in `region`, without the readings that would guess, and with the en-US ones (month
+/// names, `$`) that can't be mistaken for another value.
+fn read_regional(field: &str, sys: DateSystem, region: &Region) -> Parsed {
+    let text = || Parsed { value: Value::text(field), format: None };
+    let regional = parse_input_in(field, sys, region);
+    if matches!(regional.value, Value::Number(_)) {
+        let date = regional.format.is_some_and(is_date_format);
+        // `1.5` is a number with the other decimal mark, or a version, before it is the 1st of May.
+        let dotted = date && field.trim().split('.').count() == 2 && field.trim().bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        return if dotted || (!date && zero_grouped(field, region)) { text() } else { regional };
+    }
+    if !matches!(regional.value, Value::Text(_)) || field.starts_with('\'') {
+        return regional;
+    }
+    let us = parse_input(field, sys);
+    let same = if us.format.is_some_and(is_date_format) {
+        field.contains(|c: char| c.is_ascii_alphabetic())
+    } else {
+        region.decimal == '.' || !field.contains(['.', ','])
+    };
+    if same { us } else { regional }
 }
 
 pub fn read_csv(bytes: &[u8], opts: &CsvOptions) -> Result<Workbook, IoError> {
@@ -327,13 +428,14 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             // (Excel saves with its list separator and drops the line); else with the CSV default,
             // comma. `sep=;` over `a;b,c` keeps commas: detection would pick them.
             let body = text.get(skip..).unwrap_or_default();
-            wb.csv_delimiter =
-                d.filter(|d| [',', ';', '\t'].contains(d) && sniff_delimiter(body, quote) as char == *d).and_then(|d| u8::try_from(d).ok());
+            wb.csv_delimiter = d
+                .filter(|d| [',', ';', '\t'].contains(d) && detect_delimiter(body, quote, opts.region) as char == *d)
+                .and_then(|d| u8::try_from(d).ok());
             // `sep="`: Excel splits at the quotes, so nothing is quoted.
             (body, d, Some(quote).filter(|q| d != Some(*q)))
         }
         None => {
-            let delim = if opts.delimiter == 0 { sniff_delimiter(&text, quote) } else { opts.delimiter } as char;
+            let delim = if opts.delimiter == 0 { detect_delimiter(&text, quote, opts.region) } else { opts.delimiter } as char;
             if delim == quote {
                 return Err(IoError::Format("the delimiter and quote character must differ".into()));
             }
@@ -342,9 +444,12 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
         }
     };
     let (delim, quote) = stand_ins(body, delim, quote)?;
+    let point = opts.parse_values && has_point_decimals(body, delim, quote, opts.region);
+    wb.csv_point_decimals = point;
+    let region = csv_region(opts.region, if delim == ',' { b',' } else { b';' }, point);
     let date_columns = if opts.parse_values { infer_date_rules(&sample_records(body, delim, quote), opts.date_system) } else { vec![] };
     let mut report = ReadReport::default();
-    date_warnings(&date_columns, &mut report);
+    date_warnings(&date_columns, &region, &mut report);
     let mut sheet = Sheet::new("Sheet1");
     let mut styles = std::mem::take(&mut wb.styles);
     let mut fmt_cache: Vec<(&'static str, StyleId)> = vec![];
@@ -375,7 +480,7 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             used = Some((r0, c0, row, c1));
             let cell = if opts.parse_values {
                 let rule = date_columns.get(col).map_or(DateRule::NoDates, |(rule, _)| *rule);
-                let p = read_field(&f, opts.date_system, rule);
+                let p = read_field(&f, opts.date_system, rule, &region);
                 let style = match p.format {
                     Some(code) => match fmt_cache.iter().find(|(c, _)| *c == code) {
                         Some((_, id)) => *id,
@@ -429,33 +534,36 @@ pub fn write_csv(sheet: &Sheet, delimiter: u8, cell_text: impl FnMut(CellRef) ->
 
 /// [`write_csv`] with the output cap `limit` (bytes) given.
 pub fn write_csv_limited(sheet: &Sheet, delimiter: u8, limit: usize, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
-    write_delimited(sheet, delimiter, limit, true, 0, cell_text)
+    write_delimited(sheet, delimiter, limit, Some(&EN_US), 0, cell_text)
 }
 
 /// Writes CSV with at least `min_columns` fields on every emitted row, for a source CSV
-/// whose trailing fields were empty. An empty sheet still has no used rows to export.
+/// whose trailing fields were empty. An empty sheet still has no used rows to export. `region` is
+/// the one the file will be opened in.
 pub fn write_csv_with_min_columns(
     sheet: &Sheet,
     delimiter: u8,
     min_columns: u32,
+    region: &Region,
     cell_text: impl FnMut(CellRef) -> String,
 ) -> Result<Vec<u8>, IoError> {
-    write_delimited(sheet, delimiter, MAX_CSV_BYTES, true, min_columns.min(MAX_COLS), cell_text)
+    write_delimited(sheet, delimiter, MAX_CSV_BYTES, Some(region), min_columns.min(MAX_COLS), cell_text)
 }
 
 /// The sheet as tab-separated text (`.tsv`, `.txt`), like [`write_csv`] with tabs. Such a file is
 /// read with tabs given, never by detection, so a first cell like `sep=;` stays data without the
 /// `sep=` line a CSV needs: that line would come back as an extra row.
 pub fn write_tsv(sheet: &Sheet, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
-    write_delimited(sheet, b'\t', MAX_CSV_BYTES, false, 0, cell_text)
+    write_delimited(sheet, b'\t', MAX_CSV_BYTES, None, 0, cell_text)
 }
 
-/// [`write_csv_limited`], and with `sep_guard` a first row that reads as a `sep=` line gets one.
+/// [`write_csv_limited`], and with `sep_guard` (the region the file is opened in) a first row that
+/// reads as a `sep=` line gets one.
 fn write_delimited(
     sheet: &Sheet,
     delimiter: u8,
     limit: usize,
-    sep_guard: bool,
+    sep_guard: Option<&Region>,
     min_columns: u32,
     mut cell_text: impl FnMut(CellRef) -> String,
 ) -> Result<Vec<u8>, IoError> {
@@ -496,7 +604,7 @@ fn write_delimited(
     // Excel's `sep=` line (a lone `sep=;` cell) stays data, and output that detection would read
     // with another delimiter (`a,b;x` once `"a,b"` lost its quotes) keeps its own.
     let first_is_sep = out.split(['\r', '\n']).next().is_some_and(|first| sep_line(first, '"').is_some());
-    if sep_guard && (first_is_sep || sniff_delimiter(&out, '"') != delim as u8) {
+    if sep_guard.is_some_and(|region| first_is_sep || detect_delimiter(&out, '"', region) != delim as u8) {
         let line = format!("sep={delim}\r\n");
         // The line counts against the cap like the rows.
         if out.len().saturating_add(line.len()) > limit {

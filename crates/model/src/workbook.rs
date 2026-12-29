@@ -432,6 +432,21 @@ pub struct PhoneticString {
     pub props: Option<PhoneticProps>,
 }
 
+/// How a CSV or text file encodes its text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CsvEncoding {
+    /// UTF-8 without a byte order mark.
+    #[default]
+    Utf8,
+    /// UTF-8 with one.
+    Utf8Bom,
+    /// UTF-16 with a byte order mark, little-endian (Excel's Unicode Text).
+    Utf16Le,
+    Utf16Be,
+    Windows1252,
+    Windows1256,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workbook {
     pub sheets: Vec<Arc<Sheet>>,
@@ -493,6 +508,14 @@ pub struct Workbook {
     /// separator back (a `;` file stays a `;` file). `None` = not read from CSV: CSV saves use `,`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csv_delimiter: Option<u8>,
+    /// The text encoding of the CSV or text file this workbook was read from, which saving it as one
+    /// keeps where it can hold the text.
+    #[serde(skip)]
+    pub csv_encoding: CsvEncoding,
+    /// The CSV or text file this workbook was read from writes a decimal point although the region
+    /// writes a comma, so saving it as one keeps the point.
+    #[serde(skip)]
+    pub csv_point_decimals: bool,
     /// GridCraft macros (typed command lists, not VBA), in the order the macro list shows them.
     /// The JSON format keeps them as this field; xlsx keeps them in hidden defined names.
     #[serde(default, skip_serializing_if = "crate::macros::Macros::is_empty", skip_deserializing)]
@@ -886,6 +909,8 @@ impl Workbook {
             phonetics: vec![],
             vba_project: None,
             csv_delimiter: None,
+            csv_encoding: CsvEncoding::default(),
+            csv_point_decimals: false,
             macros: crate::macros::Macros::default(),
             macros_read: vec![],
             macros_unread: Arc::default(),
