@@ -34,6 +34,10 @@ draw, and a shape drawn over a chart, are left out and counted.
 
 Sparklines are read too, without the marks of their highest, lowest, first and last points.
 
+A file with a password opens with it: the ones LibreOffice writes now (the whole package with
+AES-256-GCM) and wrote before (each file with AES-256-CBC), and the Blowfish of Apache OpenOffice.
+Saved as `.xlsx`, it keeps the password.
+
 Form controls, PivotTables and other embedded objects are not read yet. What a file has and is left out is counted, one warning for each kind with the number first,
 and by kind in `ReadReport::left_out`. GridCraft does not write ODS files.
 

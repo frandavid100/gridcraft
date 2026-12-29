@@ -7,6 +7,7 @@
 
 mod chart;
 mod content;
+pub(crate) mod crypt;
 mod drawing;
 mod formula;
 mod lines;
@@ -66,7 +67,7 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     let limits = craft_odf::Limits { max_entry: MAX_PART, max_total: MAX_TOTAL, ..craft_odf::Limits::DEFAULT };
     let mut package = craft_odf::Package::open(bytes, &limits).map_err(package_error)?;
     if package.is_encrypted() {
-        return Err(IoError::Format("encrypted ODS files are not supported".into()));
+        return Err(IoError::Format("the file is encrypted, and needs its password".into()));
     }
     let xml = package.read("content.xml").map_err(package_error)?.ok_or_else(|| IoError::Format("content.xml is missing".into()))?;
 

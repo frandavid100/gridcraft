@@ -27,8 +27,11 @@ impl From<craft_offcrypto::Error> for DecryptError {
     }
 }
 
-/// The plain OOXML package (a zip) inside an encrypted workbook.
+/// The plain package (a zip) inside an encrypted workbook, `.xlsx` or `.ods`.
 pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, DecryptError> {
+    if is_zip(bytes) {
+        return crate::ods::crypt::decrypt(bytes, password);
+    }
     craft_offcrypto::decrypt(bytes, Some(password)).map_err(DecryptError::from)
 }
 
@@ -65,6 +68,9 @@ impl From<craft_offcrypto::Error> for EncryptError {
 /// error names a scheme no password opens (RC4, rights management…) or damage, so callers can
 /// say so instead of asking for a password first.
 pub fn check_encryption(bytes: &[u8]) -> Result<(), DecryptError> {
+    if is_zip(bytes) {
+        return crate::ods::crypt::check(bytes);
+    }
     craft_offcrypto::check(bytes).map_err(DecryptError::from)
 }
 
@@ -72,4 +78,9 @@ pub fn check_encryption(bytes: &[u8]) -> Result<(), DecryptError> {
 /// back to a search for the stream names, so the file is still reported as encrypted.
 pub(crate) fn is_encrypted(bytes: &[u8]) -> bool {
     ["EncryptedPackage", "EncryptionInfo"].iter().any(|n| craft_cfb::has_entry_named(bytes, n, &craft_cfb::Limits::default()))
+}
+
+/// An encrypted OpenDocument file is a zip with encrypted files; the others are compound files.
+fn is_zip(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK")
 }

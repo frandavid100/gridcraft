@@ -451,7 +451,7 @@ pub enum Format {
 pub fn sniff(bytes: &[u8]) -> Format {
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") || bytes.starts_with(b"PK\x07\x08") {
         return if ods::has_mimetype(bytes) {
-            Format::Ods
+            if ods::crypt::is_encrypted(bytes) { Format::Encrypted } else { Format::Ods }
         } else if xlsb::is_xlsb(bytes) {
             Format::Xlsb
         } else {
