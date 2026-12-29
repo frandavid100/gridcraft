@@ -4170,7 +4170,7 @@ fn opening_a_file_keeps_the_saved_results_of_formulas_that_fail_here() {
     assert_eq!(t.get("B5"), Value::Error(CellError::Div0));
     assert_eq!(t.num("B6"), 3.0, "a formula that calculates shows its result");
     assert_eq!(t.get("B7"), Value::Error(CellError::Name), "nothing saved");
-    assert_eq!(t.get("B8"), Value::Error(CellError::Circ));
+    assert_eq!((t.num("B8"), &t.calc.circular[..]), (1.0, &[(0, c("B8"))][..]));
     assert_eq!(t.num("B9"), 12.0, "the report can't be looked up");
     // Everything is calculated again, as after inserting a row: the same.
     t.calc.recalc_all(&mut t.wb);
@@ -4183,6 +4183,8 @@ fn opening_a_file_keeps_the_saved_results_of_formulas_that_fail_here() {
     assert_eq!(t.get("B1"), Value::Error(CellError::Value));
     assert_eq!(t.num("B2"), 0.0);
     assert_eq!(t.get("B3"), Value::text("Title"));
+    t.set("B8", "=B8");
+    assert_eq!(t.get("B8"), Value::Error(CellError::Circ));
 
     let mut t = saved();
     t.wb.recalc_on_open = true;

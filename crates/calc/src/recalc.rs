@@ -294,7 +294,8 @@ impl Calc {
     /// and calculates a formula again when something it reads changes, or on each calculation if
     /// it is volatile: until then `=DATEVALUE("12/31/2020")` shows its date in Spain, and a
     /// formula whose name was deleted shows what it last found. An edit that reaches the formula
-    /// calculates it as usual. Files that ask to be calculated on opening are.
+    /// calculates it as usual. A loop of formulas also shows what the file has for it, and is in
+    /// [`Self::circular`]. Files that ask to be calculated on opening are.
     pub fn recalc_opened(&mut self, wb: &mut Workbook) -> Vec<(Key, SavedFormulaReason)> {
         self.held = HeldResults::default();
         self.held.opening = !wb.recalc_on_open && !wb.calc.iterative;

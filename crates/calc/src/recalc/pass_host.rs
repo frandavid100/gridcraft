@@ -460,7 +460,6 @@ impl PassHost<'_> {
         // A report read from a file whose source has changed can't be looked up until it is
         // refreshed: an IFERROR around the lookup would hide what the file showed.
         let v = match v {
-            Value::Error(CellError::Circ) => v,
             _ if missed_report || matches!(v, Value::Error(_)) => match self.held.and_then(|held| held.result(self.wb, k)) {
                 Some(saved) => {
                     self.kept.push(k);
