@@ -75,6 +75,12 @@ pub(crate) fn remove_sheet(cx: &mut Ctx, i: usize) -> Result<()> {
     if cx.wb.active_sheet() >= cx.wb.sheets.len() || cx.wb.active_sheet() > i {
         cx.wb.set_active_sheet(cx.wb.active_sheet().saturating_sub(1).min(cx.wb.sheets.len().saturating_sub(1)));
     }
+    // Never a hidden one: the next that shows, else the one before.
+    let (at, count) = (cx.wb.active_sheet(), cx.wb.sheets.len());
+    let shows = |i: &usize| cx.wb.sheet(*i).is_some_and(|s| s.visibility == Visibility::Visible);
+    if let Some(shown) = (at..count).find(shows).or_else(|| (0..at).rev().find(shows)) {
+        cx.wb.set_active_sheet(shown);
+    }
     *cx.sel = crate::Selection::default();
     cx.structural = true;
     Ok(())

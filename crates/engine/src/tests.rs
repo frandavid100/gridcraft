@@ -11590,3 +11590,23 @@ fn a_series_without_a_name_is_shown_in_the_applications_language_and_not_saved()
     assert_eq!(names(&crate::io::open_bytes("a.xlsx", &after).unwrap().0), ["Series1"]);
     assert_eq!(before.len(), after.len());
 }
+
+/// Deleting a sheet never leaves a hidden one active: the next that shows is, or else the one
+/// before. Undo goes back to the deleted sheet.
+#[test]
+fn deleting_a_sheet_activates_one_that_shows() {
+    use gridcraft_model::Visibility;
+    // Which sheets are hidden, the active one that is deleted, and the one active then.
+    for (hidden, active, next) in [(vec![1], 2, "A"), (vec![2], 1, "D"), (vec![1, 2], 3, "A"), (vec![], 1, "C")] {
+        let mut s = s();
+        let count = if active == 2 { 3 } else { 4 };
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheets = ["A", "B", "C", "D"][..count].iter().map(|n| std::sync::Arc::new(gridcraft_model::Sheet::new(*n))).collect();
+        hidden.iter().for_each(|&i| wb.sheet_mut(i).unwrap().visibility = Visibility::Hidden);
+        wb.set_active_sheet(active);
+        s.execute("home.deleteSheet", json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().name, next, "{hidden:?} {active}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active_sheet(), active, "undo {hidden:?}");
+    }
+}
