@@ -21,6 +21,8 @@ pub(super) struct SavedFormula {
     formula: Arc<Formula>,
     value: Value,
     pub(super) unparsed_external: bool,
+    /// Whether the value is known to be the saved result, and not one the formula calculated.
+    pub(super) confirmed: bool,
 }
 
 impl SavedFormula {
@@ -37,7 +39,12 @@ impl SavedFormula {
         if !external && has_candidate != Some(true) {
             return None;
         }
-        Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), unparsed_external: has_candidate.is_none() })
+        Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), unparsed_external: has_candidate.is_none(), confirmed: true })
+    }
+
+    /// The same, for a value taken from the cell after an edit.
+    pub(super) fn unconfirmed(self) -> Self {
+        Self { confirmed: false, ..self }
     }
 
     pub(super) fn same_formula(&self, wb: &Workbook, (sheet, at): Key) -> bool {

@@ -11161,3 +11161,51 @@ fn get_data_without_a_file_asks_for_one_with_the_import_options() {
     let [crate::UiRequest::Dialog(name, p)] = requests.as_slice() else { panic!("expected one dialog request") };
     assert_eq!((name.as_str(), &p["delimiter"], &p["sheet"]), ("getData", &json!(";"), &json!("Sales")));
 }
+
+/// Rows and columns that move a formula, or shift its references, leave the saved result of
+/// another workbook with it, and so does undoing that.
+#[test]
+fn saved_results_of_other_workbooks_move_with_their_formulas() {
+    use crate::{DocState, Trust};
+    use gridcraft_calc::Calc;
+    use gridcraft_core::CellError;
+    use gridcraft_model::{Cell, Formula, Workbook};
+
+    let at = |name: &str| CellRef::parse(name).unwrap();
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.set_value(at("A3"), Value::Number(5.0));
+    sheet.set_value(at("A4"), Value::Bool(false));
+    for (name, formula, saved) in [
+        ("B3", "='[1]Plan'!$C$2", 40.0),
+        ("C3", "=VLOOKUP(A3,'[1]Plan'!$A:$B,2,)", 7.0),
+        ("D3", "=B3+C3", 47.0),
+        ("E3", "=IF(A4,'[1]Plan'!$C$2,A3)", 5.0),
+    ] {
+        sheet.cells.set(at(name), Cell { value: Value::Number(saved), ..Cell::formula(Formula::new(formula)) });
+    }
+    let mut calc = Calc::new();
+    calc.recalc_all_with_saved_unavailable(&mut wb);
+    let mut d = DocState::from_saved(wb, None, "x".into(), Trust::FromFile);
+    d.calc = calc;
+    let mut s = Session::new();
+    s.add_document(d);
+    let row = |s: &Session, n: u32| ["B", "C", "D", "E"].map(|c| s.active().unwrap().wb.sheet(0).unwrap().value(at(&format!("{c}{n}"))));
+    let n = Value::Number;
+    let saved = [n(40.0), n(7.0), n(47.0), n(5.0)];
+
+    s.execute("home.insertRows", json!({"rows": "2:2"})).unwrap();
+    assert_eq!(row(&s, 4), saved);
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(row(&s, 5), saved);
+    // What a formula calculated by itself is not a saved result.
+    s.execute("cell.set", json!({"cell": "A6", "value": "TRUE"})).unwrap();
+    assert_eq!(row(&s, 5)[3], Value::Error(CellError::Ref));
+    for _ in 0..3 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(row(&s, 3), saved);
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(row(&s, 3), saved);
+}

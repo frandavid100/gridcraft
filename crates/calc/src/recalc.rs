@@ -68,6 +68,8 @@ pub struct Calc {
     /// [`Calc::resolve_again`] build the graph again first when the workbook's setting differs.
     iterative: bool,
     saved_formulas: HashMap<Key, SavedFormula>,
+    /// The saved formulas as they were loaded: undo can bring one back after an edit moved it.
+    loaded_formulas: HashMap<Key, SavedFormula>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -180,6 +182,7 @@ impl Default for Calc {
             name_charges: HashMap::default(),
             iterative: false,
             saved_formulas: HashMap::default(),
+            loaded_formulas: HashMap::default(),
         }
     }
 }
@@ -258,7 +261,8 @@ impl Calc {
     /// can overwrite the saved results. Returns each retained cell and the reason.
     /// A saved result remains an alternative for the original formula at its original
     /// cell until that formula is replaced. A reachable unavailable error can select it
-    /// again after a successful calculation. Legacy arrays and saved spills calculate normally.
+    /// again after a successful calculation. A formula that an edit moves or whose references it
+    /// shifts takes the result it shows with it. Legacy arrays and saved spills calculate normally.
     pub fn recalc_all_with_saved_unavailable(&mut self, wb: &mut Workbook) -> Vec<(Key, SavedFormulaReason)> {
         self.saved_formulas.clear();
         let mut retained = HashMap::default();
@@ -272,6 +276,7 @@ impl Calc {
                 }
             }
         }
+        self.loaded_formulas.clone_from(&self.saved_formulas);
         self.recalc_all_recording(wb, Some(&mut retained));
         let mut retained: Vec<_> = retained.into_iter().collect();
         retained.sort_by_key(|&((sheet, at), _)| (sheet, at.row, at.col));
@@ -287,7 +292,7 @@ impl Calc {
 
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
-        self.saved_formulas.retain(|&key, saved| saved.same_formula(wb, key));
+        self.keep_saved_formulas(wb);
         self.graph = Graph::default();
         self.iterative = wb.calc.iterative;
         let mut circ = Vec::new();
@@ -314,6 +319,48 @@ impl Calc {
         self.graph.settle();
         self.name_areas = names.stored();
         self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
+    }
+
+    /// After cells may have moved: drops the saved results whose formula isn't at its place any
+    /// more, and takes those of formulas that need an unavailable workbook or function and have
+    /// none from what their cells show. Inserting a row moves such a formula or shifts its
+    /// references, which doesn't change what it shows; the next calculation tells whether that was
+    /// a saved result ([`Self::confirm_saved`]).
+    fn keep_saved_formulas(&mut self, wb: &Workbook) {
+        self.saved_formulas.retain(|&key, saved| saved.same_formula(wb, key));
+        if self.loaded_formulas.is_empty() {
+            return;
+        }
+        for (sheet, sh) in wb.sheets.iter().enumerate() {
+            for (at, cell) in sh.cells.iter().filter(|(_, cell)| cell.formula.is_some()) {
+                let key = (sheet, at);
+                if self.saved_formulas.contains_key(&key) {
+                    continue;
+                }
+                let loaded = self.loaded_formulas.get(&key).filter(|saved| saved.same_formula(wb, key)).cloned();
+                if let Some(saved) = loaded.or_else(|| SavedFormula::capture(wb, sheet, at, cell).map(SavedFormula::unconfirmed)) {
+                    self.saved_formulas.insert(key, saved);
+                }
+            }
+        }
+    }
+
+    /// After a pass over `keys`: a result taken from a cell stays saved only if the formula used
+    /// it. One that calculated without the unavailable workbook or function showed a result of
+    /// its own, which must not come back later.
+    fn confirm_saved(&mut self, keys: &[Key], used: &HashMap<Key, SavedFormulaReason>) {
+        for key in keys {
+            if let Some(saved) = self.saved_formulas.get_mut(key)
+                && !saved.confirmed
+                && !saved.unparsed_external
+            {
+                if used.contains_key(key) {
+                    saved.confirmed = true;
+                } else {
+                    self.saved_formulas.remove(key);
+                }
+            }
+        }
     }
 
     /// Gives back to `names` what the formulas at `keys` were charged, each key once: a batch does
@@ -767,11 +814,13 @@ impl Calc {
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
+            let unconfirmed = self.saved_formulas.values().any(|saved| !saved.confirmed);
+            let mut used = HashMap::default();
             let (results, spills, cycles) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
                 if !self.saved_formulas.is_empty() {
                     host.saved_formulas = Some(&self.saved_formulas);
-                    host.retained = retained.as_deref_mut();
+                    host.retained = if unconfirmed { Some(&mut used) } else { retained.as_deref_mut() };
                 }
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
@@ -787,6 +836,12 @@ impl Calc {
                 (host.results, host.spills, host.cycles)
             };
             self.rng = rng;
+            if unconfirmed {
+                self.confirm_saved(&dirty, &used);
+                if let Some(retained) = retained.as_deref_mut() {
+                    retained.extend(used);
+                }
+            }
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
                 eprintln!("  eval {} formulas {:.1} ms", results.len(), prof_now() - tp);
             }
