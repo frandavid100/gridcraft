@@ -70,7 +70,11 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         for (coord, src_cell) in src_sheet.cells {
             // A typed value that cannot be read (an unparsable number or date, an error cache,
             // a formula without a result) keeps what the cell showed, else its raw value.
-            let Some(value) = src_cell.value().map(map_value) else {
+            // LibreOffice writes the empty text of `=IF(A1="";"";…)` as a paragraph with nothing in
+            // it and no type; a formula that was never calculated has no paragraph.
+            let empty_text = src_cell.formula.is_some() && src_cell.paragraphs > 0 && src_cell.text.is_empty() && src_cell.raw.is_none();
+            let value = if empty_text { Some(Value::text("")) } else { src_cell.value().map(map_value) };
+            let Some(value) = value else {
                 if !warned_unavailable {
                     warned_unavailable = true;
                     report.warn("Some ODS values or formula caches were unsupported or missing; their displayed text (or raw value) was kept as text. A formula without either is marked [Unavailable ODS formula result].");

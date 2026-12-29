@@ -277,3 +277,16 @@ fn ods_blank_repeats_past_the_sheet_edge_are_clipped() {
     );
     assert!(matches!(read_ods(&late), Err(IoError::TooLarge(_))));
 }
+
+#[test]
+fn an_ods_formula_with_an_empty_text_result_is_not_marked_unavailable() {
+    // As LibreOffice 24 writes them.
+    let bytes = row(r#"
+        <table:table-cell table:formula="of:=IF([.A2]=&quot;&quot;;&quot;&quot;;1)"><text:p/></table:table-cell>
+        <table:table-cell table:formula="of:=T([.A2])" office:value-type="string" office:string-value=""><text:p/></table:table-cell>
+    "#);
+    let (wb, report) = read_ods(&bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!((sh.value(CellRef::new(0, 0)), sh.value(CellRef::new(0, 1))), (text(""), text("")));
+    assert!(!report.warnings.iter().any(|w| w.contains("unsupported or missing")));
+}
