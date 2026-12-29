@@ -315,6 +315,8 @@ pub struct Evaluator<'h> {
     depth: usize,
     /// Mark unavailable inputs before ordinary error handling so a formula can catch them.
     track_unavailable: bool,
+    /// A reference to a workbook that isn't available was read, whatever became of its error.
+    missed_workbook: std::cell::Cell<bool>,
     /// LAMBDA calls in progress.
     calls: usize,
     /// `stack_position()` at the outermost `eval`.
@@ -393,6 +395,7 @@ impl Ctx for FnCtx<'_, '_> {
             env,
             depth: self.ev.depth,
             track_unavailable: false,
+            missed_workbook: std::cell::Cell::new(false),
             calls: self.ev.calls,
             stack_top: self.ev.stack_top,
             fuel: self.ev.fuel,
@@ -438,6 +441,7 @@ impl<'h> Evaluator<'h> {
             env: Vec::new(),
             depth: 0,
             track_unavailable: false,
+            missed_workbook: std::cell::Cell::new(false),
             calls: 0,
             stack_top: 0,
             fuel: LAMBDA_FUEL,
@@ -449,6 +453,11 @@ impl<'h> Evaluator<'h> {
 
     pub(crate) fn track_unavailable(&mut self) {
         self.track_unavailable = true;
+    }
+
+    /// Whether the formula read a workbook that isn't available, even if it handled the error.
+    pub(crate) fn missed_workbook(&self) -> bool {
+        self.missed_workbook.get()
     }
 
     /// Gives this evaluation `work` units instead of [`EVAL_WORK`] (never more than that).
@@ -535,6 +544,7 @@ impl<'h> Evaluator<'h> {
                     SheetSel::Span(a, b) => external(a) || external(b),
                 }
             {
+                self.missed_workbook.set(true);
                 CellError::UnavailableWorkbook
             } else {
                 error
@@ -785,7 +795,11 @@ impl<'h> Evaluator<'h> {
     /// qualifier names a workbook that isn't available.
     fn missing_name_error(&self, n: &str, missing: CellError) -> CellError {
         let external = n.rsplit_once('!').is_some_and(|(qualifier, _)| gridcraft_formula::is_external_workbook_qualifier(qualifier));
-        if self.track_unavailable && external { CellError::UnavailableWorkbook } else { missing }
+        if !self.track_unavailable || !external {
+            return missing;
+        }
+        self.missed_workbook.set(true);
+        CellError::UnavailableWorkbook
     }
 
     fn structured(&mut self, s: &StructRef) -> Ev {

@@ -4117,7 +4117,7 @@ fn opt_in_recalculates_scalar_if_and_keeps_a_saved_scalar_for_an_unavailable_arr
 }
 
 #[test]
-fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
+fn opt_in_keeps_the_saved_result_of_what_reads_a_missing_workbook() {
     use crate::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
 
     let mut t = T::new();
@@ -4143,11 +4143,17 @@ fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
     }
     sh.cells.set(c("C1"), Cell::formula(Formula::new("=B1+B2")));
 
-    assert_eq!(t.calc.recalc_all_with_saved_unavailable(&mut t.wb), [((0, c("B9")), UnknownFunction), ((0, c("B10")), ExternalWorkbook)]);
-    for at in ["B1", "B2", "B3", "B4", "B13"] {
+    // A missing function counts only when its error reaches the result.
+    let kept = [("B4", ExternalWorkbook), ("B6", ExternalWorkbook), ("B8", ExternalWorkbook), ("B9", UnknownFunction)];
+    let kept = kept.into_iter().chain([("B10", ExternalWorkbook), ("B12", ExternalWorkbook)]).map(|(at, why)| ((0, c(at)), why));
+    assert_eq!(t.calc.recalc_all_with_saved_unavailable(&mut t.wb), kept.collect::<Vec<_>>());
+    for at in ["B1", "B2", "B3", "B13"] {
         assert_eq!(t.num(at), 7.0, "{at}");
     }
-    for (at, error) in [("B5", CellError::Name), ("B6", CellError::Ref), ("B7", CellError::Name), ("B8", CellError::Ref)] {
+    for at in ["B4", "B6", "B8", "B9", "B10"] {
+        assert_eq!(t.num(at), 4.0, "{at}");
+    }
+    for (at, error) in [("B5", CellError::Name), ("B7", CellError::Name)] {
         assert_eq!(t.get(at), Value::Error(error), "{at}");
     }
     assert_eq!(t.num("B11"), 5.0);
