@@ -6,13 +6,14 @@
 //! sheet's kept content disappears with the sheet. Only workbook chart-sheet graphs are also
 //! retained in native JSON; other unmodelled content remains XLSX-only.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod chart_sheets;
 
-use crate::features::{Chart, PivotTable, Shape};
+use crate::features::{Anchor, Chart, Image, PivotTable, Shape};
 use crate::sheet::Visibility;
 use crate::style::Style;
 
@@ -188,6 +189,62 @@ pub struct ObjectSource(pub Option<Arc<PreservedObject>>);
 impl PartialEq for ObjectSource {
     fn eq(&self, _: &Self) -> bool {
         true
+    }
+}
+
+/// An object of the sheet's drawing that is kept as it was (an element of [`Preserved::drawing`]):
+/// where it is, which follows the cells as that of any other object, and what painters show for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptObject {
+    /// Its place in the drawing's `elements`.
+    pub element: usize,
+    pub anchor: Anchor,
+    /// The anchor as read: the element has it.
+    pub read: Anchor,
+    /// The objects of a group, in the order to paint them. Empty for what isn't shown.
+    pub parts: Vec<GroupPart>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupPart {
+    Shape(Box<Shape>),
+    Image(Box<Image>),
+    Chart(Box<Chart>),
+}
+
+impl GroupPart {
+    pub fn anchor(&self) -> &Anchor {
+        match self {
+            GroupPart::Shape(o) => &o.anchor,
+            GroupPart::Image(o) => &o.anchor,
+            GroupPart::Chart(o) => &o.anchor,
+        }
+    }
+    fn anchor_mut(&mut self) -> &mut Anchor {
+        match self {
+            GroupPart::Shape(o) => &mut o.anchor,
+            GroupPart::Image(o) => &mut o.anchor,
+            GroupPart::Chart(o) => &mut o.anchor,
+        }
+    }
+}
+
+impl KeptObject {
+    /// The parts with their anchors where the group is now.
+    pub fn placed(&self) -> impl Iterator<Item = Cow<'_, GroupPart>> {
+        let (from, to) = (self.read, self.anchor);
+        let scale = |new: f32, old: f32| if old > 0.0 { new / old } else { 1.0 };
+        let (sx, sy) = (scale(to.width, from.width), scale(to.height, from.height));
+        self.parts.iter().map(move |part| {
+            if from == to {
+                return Cow::Borrowed(part);
+            }
+            // A part's anchor has the group's cell.
+            let mut part = part.clone();
+            let a = part.anchor_mut();
+            *a = Anchor { dx: to.dx + (a.dx - from.dx) * sx, dy: to.dy + (a.dy - from.dy) * sy, width: a.width * sx, height: a.height * sy, ..to };
+            Cow::Owned(part)
+        })
     }
 }
 

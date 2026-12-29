@@ -33,11 +33,20 @@ impl Keeper {
         ObjectSource(self.object(anchor, placed, read).map(Arc::new))
     }
 
+    /// The same for an object of a group.
+    pub fn keep_part(&mut self, object: &El, placed: &Anchor, read: ReadObject) -> ObjectSource {
+        ObjectSource(self.keep_object(object, None, placed, read).map(Arc::new))
+    }
+
     fn object(&mut self, anchor: &CraftAnchor, placed: &Anchor, read: ReadObject) -> Option<PreservedObject> {
-        if anchor.object.descendants().any(|e| GROUP_TIES.contains(&e.local())) {
+        self.keep_object(&anchor.object, anchor.client_data.as_ref(), placed, read)
+    }
+
+    fn keep_object(&mut self, object: &El, client_data: Option<&El>, placed: &Anchor, read: ReadObject) -> Option<PreservedObject> {
+        if object.descendants().any(|e| GROUP_TIES.contains(&e.local())) {
             return None;
         }
-        let mut object = anchor.object.clone();
+        let mut object = object.clone();
         // The cell whose text a shape shows moves with edits this copy doesn't see.
         if object.attr("textlink").is_some() {
             object.set_attr("textlink", "");
@@ -59,7 +68,7 @@ impl Keeper {
         }
         let xml = object.to_xml();
         self.left = self.left.checked_sub(xml.len())?;
-        Some(PreservedObject { xml, client_data: anchor.client_data.as_ref().map(El::to_xml), links, size: (placed.width, placed.height), read })
+        Some(PreservedObject { xml, client_data: client_data.map(El::to_xml), links, size: (placed.width, placed.height), read })
     }
 }
 

@@ -833,6 +833,17 @@ impl Workbook {
                 v.iter_mut().for_each(rewrite_chart);
                 v
             });
+            // Those shown in groups follow what the group is saved with.
+            let shown = |o: &crate::KeptObject| o.parts.iter().any(|p| matches!(p, crate::GroupPart::Chart(c) if chart_changes(c)));
+            let kept_objects = sh.kept_objects.iter().any(shown).then(|| {
+                let mut v = sh.kept_objects.clone();
+                for part in v.iter_mut().flat_map(|o| &mut o.parts) {
+                    if let crate::GroupPart::Chart(c) = part {
+                        rewrite_chart(c);
+                    }
+                }
+                v
+            });
             // The charts' original parts, kept for saving, follow the model's charts.
             let preserved = sh.preserved.as_deref().and_then(|p| p.rewrite_charts(&chart_changes, &rewrite_chart, &|t| rewrite_text(t, &f)));
             let sparklines = sh.sparklines.iter().any(|sp| changes(&sp.source)).then(|| {
@@ -861,6 +872,7 @@ impl Workbook {
                 && cond_formats.is_none()
                 && validations.is_none()
                 && charts.is_none()
+                && kept_objects.is_none()
                 && preserved.is_none()
                 && sparklines.is_none()
                 && pivots.is_none()
@@ -882,6 +894,9 @@ impl Workbook {
             }
             if let Some(v) = charts {
                 sh.charts = v;
+            }
+            if let Some(v) = kept_objects {
+                sh.kept_objects = v;
             }
             if let Some(v) = preserved {
                 sh.preserved = Some(Arc::new(v));

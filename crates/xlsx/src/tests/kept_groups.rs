@@ -20,7 +20,6 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n a logo";
 const CHART: &str = r#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Data!$A$1:$A$2</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
 const LOGO: (&str, &str, &str) = ("rId7", "image", "../media/image1.png");
 const PLOT: (&str, &str, &str) = ("rId3", "chart", "../charts/chart1.xml");
-const KEPT: &str = "kept for saving as XLSX";
 const SKIPPED: &str = "grouped shapes are not supported and were skipped";
 
 fn relationships(items: &[(&str, &str, &str)]) -> String {
@@ -196,7 +195,7 @@ fn part_names(bytes: &[u8]) -> Vec<String> {
 fn a_group_is_written_back_with_its_picture_and_chart() {
     let source = drawing("", &cover());
     let (saved, warnings) = resaved(&package("officeDocument", &source, &[LOGO, PLOT]));
-    assert!(warnings.iter().any(|w| w.contains(KEPT)) && !warnings.iter().any(|w| w.contains(SKIPPED)), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains(SKIPPED)), "{warnings:?}");
 
     let (tree, _) = saved_drawing(&saved);
     let before = crate::xml::parse(source.as_bytes()).unwrap();
@@ -206,7 +205,7 @@ fn a_group_is_written_back_with_its_picture_and_chart() {
 
     // A second save has the same parts and the same drawing: nothing is lost and nothing piles up.
     let (again, warnings) = resaved(&saved);
-    assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains(SKIPPED)), "{warnings:?}");
     assert_eq!(saved_drawing(&again).1, saved_drawing(&saved).1);
     assert_eq!(part_names(&again), part_names(&saved));
 }
@@ -283,7 +282,7 @@ fn a_group_that_cannot_be_kept_whole_is_skipped() {
         let source = source.replace("</xdr:wsDr>", &format!("{}</xdr:wsDr>", anchor(10, &picture(20, "rId7"))));
         let (wb, warnings) = read_with_room(&package(root, &source, &rels), budget, MAX_KEPT_PARTS);
         let messages = |what: &str| warnings.iter().filter(|w| w.contains(what)).count();
-        assert_eq!((messages(SKIPPED), messages(KEPT)), (1, 0), "{case}: {warnings:?}");
+        assert_eq!((messages(SKIPPED), wb.sheet(0).unwrap().kept_objects.len()), (1, 0), "{case}: {warnings:?}");
         let pictures = 1 + usize::from(case.starts_with("an object"));
         assert_eq!(wb.sheet(0).unwrap().images.len(), pictures, "{case}");
         let (tree, _) = saved_drawing(&write_xlsx(&wb).unwrap());
@@ -304,7 +303,7 @@ fn a_group_in_alternate_content_is_kept_with_its_alternatives() {
     for body in [whole, anchor(2, &format!("<mc:AlternateContent>{empty}</mc:AlternateContent>"))] {
         let source = drawing(&format!(r#"xmlns:mc="{NS_MC}" xmlns:later="{NS_LATER}" mc:Ignorable="later""#), &body);
         let (saved, warnings) = resaved(&package("officeDocument", &source, &[]));
-        assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+        assert!(!warnings.iter().any(|w| w.contains(SKIPPED)), "{warnings:?}");
         let (tree, text) = saved_drawing(&saved);
         assert_eq!(without_rel_ids(&tree).children, without_rel_ids(&crate::xml::parse(source.as_bytes()).unwrap()).children);
         // What the root said about the alternatives still holds for them.
@@ -321,7 +320,7 @@ fn a_group_keeps_the_default_namespace_of_its_drawing() {
     let (saved, _) = resaved(&package("officeDocument", &source, &[]));
     // The reader goes by namespaces, so it finds the group again only when they are the same.
     let (again, warnings) = resaved(&saved);
-    assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains(SKIPPED)), "{warnings:?}");
     assert_eq!(attrs(&saved_drawing(&again).0, "cNvPr", "name"), ["Group 2", "Box 3"]);
 }
 
@@ -339,7 +338,7 @@ fn links_in_a_group_keep_their_targets() {
     let rels = [cell, ("rId2", "hyperlink", "https://example.com/plan"), PLOT];
     let in_chart = [("xl/charts/_rels/chart1.xml.rels", relationships(&[cell]))];
     let (saved, warnings) = resaved(&with_parts(&package("officeDocument", &drawing("", &body), &rels), &in_chart));
-    assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains(SKIPPED)), "{warnings:?}");
     let mut p = Package::open(&saved).unwrap();
     let written = p.read_xml("xl/drawings/_rels/drawing1.xml.rels").unwrap().unwrap();
     let links: Vec<_> = attrs(&saved_drawing(&saved).0, "hlinkClick", "id")
@@ -400,7 +399,7 @@ fn a_picture_grouped_on_several_sheets_is_read_and_written_once() {
         wb.sheet(0).unwrap().preserved.as_ref().unwrap().drawing.as_ref().unwrap().elements[0].xml.len()
     };
     let (wb, warnings) = read_with_room(&source, PNG.len() + 3 * (CHART.len() + group), MAX_KEPT_PARTS);
-    assert_eq!(warnings.iter().filter(|w| w.contains(KEPT)).count(), 3, "{warnings:?}");
+    assert!(wb.sheets.iter().all(|s| s.kept_objects.len() == 1) && wb.sheets.len() == 3, "{warnings:?}");
 
     let saved = write_xlsx(&wb).unwrap();
     let mut p = Package::open(&saved).unwrap();
@@ -425,7 +424,8 @@ fn a_damaged_picture_in_a_group_does_not_keep_the_workbook_from_opening() {
     let (wb, report) = read_xlsx(&source).expect("the sheets are fine");
     assert_eq!(wb.sheets.len(), 20);
     // The group without the picture is kept on each of them.
-    assert_eq!([SKIPPED, KEPT].map(|what| report.warnings.iter().filter(|w| w.contains(what)).count()), [20, 20], "{:?}", report.warnings);
+    assert!(wb.sheets.iter().all(|s| s.kept_objects.len() == 1));
+    assert_eq!(report.warnings.iter().filter(|w| w.contains(SKIPPED)).count(), 20, "{:?}", report.warnings);
 }
 
 /// The newer charts (histogram, treemap…) have a part of another kind.
@@ -438,7 +438,62 @@ fn a_group_keeps_a_newer_chart_with_its_parts() {
     let kind = format!("{micro}/2014/relationships/chartEx");
     let rels = [("rId4", kind.as_str(), "../charts/chart1.xml")];
     let (saved, warnings) = resaved(&package("officeDocument", &drawing("", &anchor(2, &group(2, &modern))), &rels));
-    assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains(SKIPPED)), "{warnings:?}");
     let (tree, _) = saved_drawing(&saved);
     assert_eq!(behind(&saved, &attrs(&tree, "chart", "id")[0]), CHART.as_bytes());
+}
+
+/// A group's objects are placed in a space of the group's own, which can be inside of another.
+#[test]
+fn the_objects_of_a_group_are_shown_where_they_are_and_move_with_the_cells() {
+    use gridcraft_model::{GroupPart, KeptObject};
+    let place = |x: u32, y: u32, w: u32, h: u32| format!(r#"<a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/>"#);
+    let space = |x: u32, y: u32, w: u32, h: u32| format!(r#"<a:chOff x="{x}" y="{y}"/><a:chExt cx="{w}" cy="{h}"/></a:xfrm>"#);
+    let at = |object: String, place: String| {
+        object
+            .replace("<xdr:spPr><a:prst", &format!("<xdr:spPr>{place}</a:xfrm><a:prst"))
+            .replace("<xdr:spPr/>", &format!("<xdr:spPr>{place}</a:xfrm></xdr:spPr>"))
+    };
+    let boxed = |object: String, xfrm: String| object.replace("<xdr:grpSpPr/>", &format!("<xdr:grpSpPr>{xfrm}</xdr:grpSpPr>"));
+    let plot = frame(6).replace("<xdr:xfrm/>", &format!("{}</xdr:xfrm>", place(1000, 900, 100, 100).replace("<a:xfrm>", "<xdr:xfrm>")));
+    // The inner group fills the right half of the outer one, at a scale of its own.
+    let inner = boxed(group(4, &at(picture(5, "rId7"), place(10, 10, 10, 5))), place(1100, 500, 100, 500) + &space(0, 0, 20, 20));
+    let hidden = at(shape(7, "no"), place(1000, 500, 10, 10)).replace("name=\"Box 7\"", "name=\"Box 7\" hidden=\"1\"");
+    let all = [at(shape(3, "yes"), place(1000, 500, 50, 250)), inner, plot, hidden].concat();
+    let whole = boxed(group(2, &all), place(0, 0, 9, 9) + &space(1000, 500, 200, 500));
+    let (wb, warnings) = read_with_room(
+        &package("officeDocument", &drawing("", &anchor(2, &whole)), &[LOGO, ("rId3", "chart", "../charts/chart1.xml")]),
+        MAX_KEPT_TOTAL,
+        MAX_KEPT_PARTS,
+    );
+    assert!(warnings.iter().all(|w| !w.contains("group")), "{warnings:?}");
+    let sheet = wb.sheet(0).unwrap();
+    assert!(sheet.shapes.is_empty() && sheet.images.is_empty() && sheet.charts.is_empty());
+    let [kept] = sheet.kept_objects.as_slice() else { panic!("{:?}", sheet.kept_objects) };
+    let (w, h) = (kept.anchor.width, kept.anchor.height);
+    let places = |kept: &KeptObject| -> Vec<[f32; 4]> {
+        kept.placed()
+            .map(|p| *p.anchor())
+            .map(|a| [a.dx - kept.anchor.dx, a.dy - kept.anchor.dy, a.width, a.height].map(|v| (v * 100.0).round() / 100.0))
+            .collect()
+    };
+    let expected = |w: f32, h: f32| {
+        [[0.0, 0.0, w / 4.0, h / 2.0], [w * 0.75, h / 2.0, w / 4.0, h / 4.0], [0.0, h * 0.8, w / 2.0, h / 5.0]]
+            .map(|r| r.map(|v: f32| (v * 100.0).round() / 100.0))
+    };
+    assert_eq!(places(kept), expected(w, h));
+    assert!(matches!(kept.parts.as_slice(), [GroupPart::Shape(s), GroupPart::Image(_), GroupPart::Chart(_)] if s.text == "yes"));
+
+    // It goes with its cell, on the screen and in the file, and its objects with it.
+    let mut wb = wb;
+    let a = wb.sheet_mut(0).unwrap().object_anchors_mut().last().unwrap();
+    (a.cell.row, a.cell.col, a.width) = (a.cell.row + 3, a.cell.col + 1, a.width * 2.0);
+    let kept = &wb.sheet(0).unwrap().kept_objects[0];
+    assert_eq!(places(kept), expected(w * 2.0, h));
+    assert!(kept.placed().all(|p| p.anchor().cell == kept.anchor.cell));
+    let anchor = kept.anchor;
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let kept = &again.sheet(0).unwrap().kept_objects[0];
+    assert_eq!((kept.anchor.cell, kept.anchor.dx, kept.anchor.width, kept.anchor.height), (anchor.cell, anchor.dx, anchor.width, anchor.height));
+    assert_eq!(kept.parts.len(), 3);
 }

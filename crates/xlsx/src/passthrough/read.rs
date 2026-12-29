@@ -1,4 +1,5 @@
 use super::*;
+use gridcraft_model::KeptObject;
 
 use crate::document_properties::{CONTENT_TYPE as CUSTOM_PROPERTIES_CONTENT_TYPE, PropertyRoots, SourceProperties};
 
@@ -134,17 +135,21 @@ pub struct DrawingGroups {
     decls: Vec<(String, String)>,
     /// The object number in messages, what it is, and the XML of each child of the drawing's root
     /// to keep; `None` for one that can't be cut out.
-    found: Vec<(usize, KeptKind, Option<String>)>,
+    found: Vec<(usize, KeptKind, Option<String>, Option<KeptObject>)>,
 }
 
 impl DrawingGroups {
     /// Cuts `found`, the place of each child among the root's children, its object number and
     /// what it is, out of the drawing part `part`.
-    pub fn cut(part: &str, xml: &[u8], found: &[(usize, usize, KeptKind)]) -> DrawingGroups {
+    pub fn cut(part: &str, xml: &[u8], found: &[(usize, usize, KeptKind)], mut objects: HashMap<usize, KeptObject>) -> DrawingGroups {
         let text = xml::to_utf8(xml);
         let (decls, children) = std::str::from_utf8(&text).ok().and_then(drawing_children).unwrap_or_default();
         let cut = |child: usize| children.get(child).filter(|x| x.len() <= MAX_FRAGMENT).map(|x| x.to_string());
-        DrawingGroups { part: part.to_string(), decls, found: found.iter().map(|(child, n, kind)| (*n, *kind, cut(*child))).collect() }
+        DrawingGroups {
+            part: part.to_string(),
+            decls,
+            found: found.iter().map(|(child, n, kind)| (*n, *kind, cut(*child), objects.remove(child))).collect(),
+        }
     }
 }
 
@@ -560,12 +565,16 @@ impl KeptReader {
             }
             let (mut d, mut seen) = (Preserved::default(), HashSet::new());
             let slicers = wb.sheet(sheet).map(super::slicers::kept_names).unwrap_or_default();
-            for (n, kind, xml) in found {
+            let mut objects = vec![];
+            for (n, kind, xml, object) in found {
                 let slicer = kind == KeptKind::Slicer;
                 // A slicer without its parts is only a frame.
                 let whole = |x: &String| super::slicers::frames(x).iter().all(|name| slicers.contains(name));
                 let slot = if slicer { "slicer" } else { "group" };
                 let kept = self.on && xml.filter(whole).is_some_and(|x| self.group(cx, &mut d, slot, &x, &decls, &by_id, &mut seen).is_ok());
+                if let Some(object) = object.filter(|_| kept) {
+                    objects.push(KeptObject { element: d.elements.len().saturating_sub(1), ..object });
+                }
                 if slicer {
                     if !kept {
                         cx.warn(format!("a slicer or timeline can't be kept and was skipped ({part}, object {n})"));
@@ -574,9 +583,7 @@ impl KeptReader {
                     if !kept {
                         cx.warn(format!("a hidden object can't be kept and was skipped ({part}, object {n})"));
                     }
-                } else if kept {
-                    cx.warn(format!("grouped shapes are not shown; they are kept for saving as XLSX ({part}, object {n})"));
-                } else {
+                } else if !kept {
                     cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
                 }
             }
@@ -586,6 +593,7 @@ impl KeptReader {
                 let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
                 p.drawing = Some(Box::new(d));
                 sheet.preserved = Some(Arc::new(p));
+                sheet.kept_objects = objects;
             }
         }
     }

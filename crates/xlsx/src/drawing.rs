@@ -6,12 +6,14 @@
 //! text. Both carry the source in `descr="gridcraft:latex:…"`, which wins on reading; without it,
 //! Office Math in the subset `omml` reads is converted back to LaTeX.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
-use gridcraft_model::{Anchor, AnchorMode, Color, Image, ReadObject, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
+use gridcraft_model::{
+    Anchor, AnchorMode, Color, Image, KeptObject, ReadObject, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme,
+};
 
 use crate::IoError;
 use crate::passthrough::KeptKind;
@@ -20,6 +22,7 @@ use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
 pub mod figure;
+mod group;
 mod ink;
 mod outline;
 mod source;
@@ -189,6 +192,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     let mut groups: Vec<(usize, usize)> = Vec::new();
     let mut slicers: Vec<(usize, usize)> = Vec::new();
     let mut hidden: Vec<(usize, usize)> = Vec::new();
+    // What is kept of each of those children, by its place.
+    let mut kept: HashMap<usize, KeptObject> = HashMap::new();
     let mut shown: HashSet<usize> = HashSet::new();
     let mut keeper = source::Keeper::new(crate::passthrough::link_rels(cx, part));
     let direct = anchors.len();
@@ -201,6 +206,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             Some(source::Hidden::Control) => continue,
             Some(source::Hidden::Object) if whole => {
                 hidden.push((child, n));
+                kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts: vec![] });
                 continue;
             }
             _ => {}
@@ -221,6 +227,12 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         // `note_groups` has to know of a group even when the fallback is read instead of it.
         if obj_el.name == "AlternateContent" && obj_el.kids("Choice").any(|c| c.child("grpSp").is_some()) {
             groups.push((child, n));
+            let group = craft_a.object.elements().filter(|e| e.name == "mc:Choice").find_map(|c| c.child("xdr:grpSp"));
+            let parts = match group {
+                Some(group) => group::parts(cx, &rels, &mut keeper, group, &anchor)?,
+                None => vec![],
+            };
+            kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts });
         }
         for obj in objs {
             match obj.name.as_str() {
@@ -286,6 +298,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         }
                     } else if gd.child("slicer").is_some() || gd.child("timeslicer").is_some() {
                         slicers.push((child, n));
+                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts: vec![] });
                     } else if uri.contains("chartex") || uri.contains("chartEx") {
                         cx.warn(format!("a histogram, waterfall, treemap… chart without its chart part was skipped ({part}, object {n})"));
                     } else {
@@ -303,13 +316,19 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         sheet.shapes.push(Shape { id, source, ..s });
                     }
                 }
-                "grpSp" => groups.push((child, n)),
+                "grpSp" => {
+                    groups.push((child, n));
+                    if craft_a.object.name == "xdr:grpSp" {
+                        let parts = group::parts(cx, &rels, &mut keeper, &craft_a.object, &anchor)?;
+                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts });
+                    }
+                }
                 _ => {}
             }
         }
         shown.extend((object_count(sheet) > before).then_some(child));
     }
-    note_groups(cx, part, &bytes, groups, [slicers, hidden], &shown);
+    note_groups(cx, part, &bytes, groups, [slicers, hidden], &shown, kept);
     Ok(())
 }
 
@@ -319,7 +338,15 @@ fn object_count(sheet: &Sheet) -> usize {
 
 /// Hands the groups, the slicers and timelines and the hidden objects to the reader of kept content, which keeps the child of the drawing's root
 /// that holds them. Not one in `shown`: an object read from the same child would come back twice.
-fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: &[u8], mut groups: Vec<(usize, usize)>, others: [Vec<(usize, usize)>; 2], shown: &HashSet<usize>) {
+fn note_groups(
+    cx: &mut Ctx<'_>,
+    part: &str,
+    xml: &[u8],
+    mut groups: Vec<(usize, usize)>,
+    others: [Vec<(usize, usize)>; 2],
+    shown: &HashSet<usize>,
+    kept: HashMap<usize, KeptObject>,
+) {
     groups.dedup();
     let (shared, found): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(child, _)| shown.contains(child));
     for (_, n) in shared {
@@ -332,7 +359,7 @@ fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: &[u8], mut groups: Vec<(usize,
     found.sort_unstable_by_key(|(child, n, _)| (*child, *n));
     found.dedup_by_key(|(child, ..)| *child);
     if !found.is_empty() {
-        cx.groups = Some(crate::passthrough::DrawingGroups::cut(part, xml, &found));
+        cx.groups = Some(crate::passthrough::DrawingGroups::cut(part, xml, &found, kept));
     }
 }
 
@@ -816,6 +843,36 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], kept: Vec<O
     }
     let dr = CraftDrawing { items, attrs: Vec::new() };
     with_groups(String::from_utf8_lossy(&dr.to_xml()).into_owned(), groups)
+}
+
+/// The anchor `xml` of a kept object, put at `anchor`.
+pub(crate) fn move_anchor(mut xml: String, sheet: &Sheet, anchor: &Anchor) -> String {
+    let CraftPlacement::TwoCell { from, to, .. } = to_placement(sheet, &Anchor { mode: AnchorMode::MoveAndSize, ..*anchor }) else { return xml };
+    for (name, marker) in [("from", from), ("to", to)] {
+        // The element has its own prefix, and stands once in each alternative.
+        let Some(prefix) = ["xdr:", ""]
+            .map(str::to_string)
+            .into_iter()
+            .chain(xml.find(&format!(":{name}>")).and_then(|at| Some(format!("{}:", xml.get(..at)?.rsplit(['<', '/']).next()?))))
+            .find(|prefix| xml.contains(&format!("<{prefix}{name}>")))
+        else {
+            continue;
+        };
+        let (open, close) = (format!("<{prefix}{name}>"), format!("</{prefix}{name}>"));
+        let inside: String = [("col", i64::from(marker.col)), ("colOff", marker.col_off), ("row", i64::from(marker.row)), ("rowOff", marker.row_off)]
+            .map(|(tag, v)| format!("<{prefix}{tag}>{v}</{prefix}{tag}>"))
+            .concat();
+        let mut out = String::with_capacity(xml.len());
+        let mut rest = xml.as_str();
+        while let Some((before, after)) = rest.split_once(open.as_str()) {
+            let Some((_, tail)) = after.split_once(close.as_str()) else { break };
+            out.extend([before, &open, &inside, &close]);
+            rest = tail;
+        }
+        out.push_str(rest);
+        xml = out;
+    }
+    xml
 }
 
 /// `drawing` with `groups` before its other anchors.

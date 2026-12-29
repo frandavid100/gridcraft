@@ -564,7 +564,12 @@ pub fn write_groups(sheet: &Sheet, d: &Preserved, drawing_rels: &mut Rels, out: 
     let names = write_parts(out, &d.parts);
     let mut ids = attach(drawing_rels, &d.rels, &names);
     ids.insert(String::new(), String::new());
-    d.elements.iter().filter(|e| super::slicers::frames_written(sheet, &e.xml, &out.kept)).filter_map(|e| remap(&e.xml, &ids)).collect()
+    let moved = |i: usize, xml: String| match sheet.kept_objects.iter().find(|o| o.element == i && o.anchor != o.read) {
+        Some(o) => crate::drawing::move_anchor(xml, sheet, &o.anchor),
+        None => xml,
+    };
+    let written = d.elements.iter().enumerate().filter(|(_, e)| super::slicers::frames_written(sheet, &e.xml, &out.kept));
+    written.filter_map(|(i, e)| Some(moved(i, remap(&e.xml, &ids)?))).collect()
 }
 
 /// The ids of the drawing objects in a kept group (`cNvPr id`), and of those its connectors join

@@ -235,6 +235,10 @@ pub struct Sheet {
     /// tables). Goes away with the sheet; not in JSON.
     #[serde(skip)]
     pub preserved: Option<Arc<crate::preserved::Preserved>>,
+    /// The objects of the drawing in `preserved`: where they are now, and the grouped shapes to
+    /// show. Not in JSON.
+    #[serde(skip)]
+    pub kept_objects: Vec<crate::KeptObject>,
 }
 
 fn yes() -> bool {
@@ -304,6 +308,7 @@ impl Sheet {
             view: SheetViewMode::Normal,
             view_zooms: SheetViewZooms::default(),
             preserved: None,
+            kept_objects: vec![],
         }
     }
 
@@ -422,7 +427,8 @@ impl Sheet {
         }
     }
 
-    /// Every floating object's anchor in a fixed order (charts, images, shapes, slicers, controls)
+    /// Every floating object's anchor in a fixed order (charts, images, shapes, slicers, controls,
+    /// kept objects)
     /// that [`Sheet::object_anchors_mut`] repeats, so a pass can compute new anchors from the old
     /// ones and write them back in step.
     pub fn object_anchors(&self) -> impl Iterator<Item = &Anchor> {
@@ -433,6 +439,7 @@ impl Sheet {
             .chain(self.shapes.iter().map(|o| &o.anchor))
             .chain(self.slicers.iter().map(|o| &o.anchor))
             .chain(self.controls.iter().map(|o| &o.anchor))
+            .chain(self.kept_objects.iter().map(|o| &o.anchor))
     }
 
     pub fn object_anchors_mut(&mut self) -> impl Iterator<Item = &mut Anchor> {
@@ -443,6 +450,7 @@ impl Sheet {
             .chain(self.shapes.iter_mut().map(|o| &mut o.anchor))
             .chain(self.slicers.iter_mut().map(|o| &mut o.anchor))
             .chain(self.controls.iter_mut().map(|o| &mut o.anchor))
+            .chain(self.kept_objects.iter_mut().map(|o| &mut o.anchor))
     }
     /// Displayed value of a cell: its own value, or a spilled value.
     pub fn value(&self, c: CellRef) -> Value {
