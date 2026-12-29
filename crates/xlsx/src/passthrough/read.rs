@@ -604,7 +604,7 @@ impl KeptReader {
         let before = (self.budget, self.parts_left);
         let left = before.0.checked_sub(xml.len()).zip(before.1.checked_sub(1));
         (self.budget, self.parts_left) = left.ok_or("it is too large")?;
-        if let Err(why) = self.keep_through(cx, d, &roots, seen, CHART_GRAPH) {
+        if let Err(why) = self.keep_through(cx, d, &roots, seen, GROUP_GRAPH) {
             (self.budget, self.parts_left) = before;
             return Err(why);
         }

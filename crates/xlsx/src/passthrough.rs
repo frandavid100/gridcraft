@@ -172,6 +172,10 @@ const CHART_SHEET_GRAPH: &[&str] = gridcraft_model::preserved::CHART_SHEET_RELAT
 /// colour and user-shape parts are kept with it. A drawing or worksheet is never reached.
 const CHART_GRAPH: &[&str] = &["chart", "chartstyle", "chartcolorstyle", "chartusershapes"];
 
+/// The kinds a kept group of shapes reaches: also the newer charts (histogram, treemap…), which a
+/// group keeps as they are.
+const GROUP_GRAPH: &[&str] = &["chart", "chartex", "chartstyle", "chartcolorstyle", "chartusershapes"];
+
 /// Elements in a group that name content outside it other than by a relationship of the group: a
 /// form control its VML shape, a diagram the drawing's relationship
 /// to its picture. That content is rewritten or renumbered, so such a group can't be kept.

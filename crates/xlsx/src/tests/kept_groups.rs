@@ -427,3 +427,18 @@ fn a_damaged_picture_in_a_group_does_not_keep_the_workbook_from_opening() {
     // The group without the picture is kept on each of them.
     assert_eq!([SKIPPED, KEPT].map(|what| report.warnings.iter().filter(|w| w.contains(what)).count()), [20, 20], "{:?}", report.warnings);
 }
+
+/// The newer charts (histogram, treemap…) have a part of another kind.
+#[test]
+fn a_group_keeps_a_newer_chart_with_its_parts() {
+    let micro = "http://schemas.microsoft.com/office";
+    let modern = format!(
+        r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="3" name="Tree"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><a:graphic><a:graphicData uri="{micro}/drawing/2014/chartex"><cx:chart xmlns:cx="{micro}/drawing/2014/chartex" xmlns:r="{NS_R}" r:id="rId4"/></a:graphicData></a:graphic></xdr:graphicFrame>"#
+    );
+    let kind = format!("{micro}/2014/relationships/chartEx");
+    let rels = [("rId4", kind.as_str(), "../charts/chart1.xml")];
+    let (saved, warnings) = resaved(&package("officeDocument", &drawing("", &anchor(2, &group(2, &modern))), &rels));
+    assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+    let (tree, _) = saved_drawing(&saved);
+    assert_eq!(behind(&saved, &attrs(&tree, "chart", "id")[0]), CHART.as_bytes());
+}
