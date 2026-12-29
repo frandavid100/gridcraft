@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use craft_drawingml::chart::{Chart as DmlChart, ChartType, Trendline as DmlTrendline, TrendlineType};
+use craft_drawingml::color::ColorTransform;
 use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
@@ -29,8 +30,12 @@ pub(crate) fn to_craft_el(e: &El) -> craft_xml::El {
 }
 
 pub(crate) fn map_dml_color(c: &DmlColor) -> Option<Color> {
+    let changed = |base: craft_drawingml::color::Rgba| {
+        let c = craft_drawingml::color::apply(base, &c.mods);
+        Some(Color::rgb(c.r, c.g, c.b))
+    };
     match &c.base {
-        ColorBase::Rgb { rgb } => Some(Color::Rgb((u32::from(rgb.r) << 16) | (u32::from(rgb.g) << 8) | u32::from(rgb.b))),
+        ColorBase::Rgb { rgb } => changed(*rgb),
         ColorBase::Scheme { slot } => {
             let i = match slot {
                 SchemeSlot::Bg1 | SchemeSlot::Lt1 => 0,
@@ -47,10 +52,46 @@ pub(crate) fn map_dml_color(c: &DmlColor) -> Option<Color> {
                 SchemeSlot::FolHlink => 11,
                 SchemeSlot::PhClr => return None,
             };
-            Some(Color::Theme(i, 0))
+            Some(Color::Theme(i, theme_tint(&c.mods)))
         }
-        ColorBase::System { last, .. } => Some(Color::Rgb((u32::from(last.r) << 16) | (u32::from(last.g) << 8) | u32::from(last.b))),
-        ColorBase::Preset { .. } => None,
+        ColorBase::System { last, .. } => changed(*last),
+        ColorBase::Preset { name } => craft_drawingml::color::preset(name).and_then(changed),
+    }
+}
+
+/// The tint, in thousandths, that makes a theme color as light or dark as `mods` do. It is exact
+/// for the shades of Excel's palette (`lumMod`, or `lumMod` and `lumOff` that add up to 1), and
+/// near for `shade` and `tint`, which work on the light itself. Saturation and transparency have
+/// no place in a [`Color`].
+fn theme_tint(mods: &[ColorTransform]) -> i16 {
+    let share = |v: i32| (f64::from(v) / 100_000.0).clamp(0.0, 10.0);
+    // The lightness becomes `l * scale + offset`.
+    let (mut scale, mut offset) = (1.0f64, 0.0f64);
+    for m in mods {
+        match *m {
+            ColorTransform::LumMod(v) => (scale, offset) = (scale * share(v), offset * share(v)),
+            ColorTransform::LumOff(v) => offset += f64::from(v) / 100_000.0,
+            ColorTransform::Shade(v) => {
+                let v = share(v).min(1.0).powf(1.0 / 2.2);
+                (scale, offset) = (scale * v, offset * v);
+            }
+            ColorTransform::Tint(v) => {
+                let v = share(v).min(1.0).powf(1.3);
+                (scale, offset) = (scale * v, offset * v + 1.0 - v);
+            }
+            _ => {}
+        }
+    }
+    let tint = if offset > 0.0 { offset } else { scale + offset - 1.0 };
+    (tint * 1000.0).round().clamp(-1000.0, 1000.0) as i16
+}
+
+/// The color a fill shows where only one can be: a gradient's first.
+fn fill_color(f: &DmlFill) -> Option<Color> {
+    match f {
+        DmlFill::Solid { color } => map_dml_color(color),
+        DmlFill::Gradient(g) => g.stops.first().and_then(|s| map_dml_color(&s.color)),
+        _ => None,
     }
 }
 
@@ -191,7 +232,7 @@ fn read_points<'a>(c: &El, pts: &'a El, budget: &mut ChartReadBudget) -> Option<
 
 /// Points as an array constant. Missing points become `#N/A` (numbers) or `""` (text) so
 /// positions line up.
-fn literal<S: AsRef<str>>(points: &[Option<S>], numeric: bool) -> String {
+pub(crate) fn literal<S: AsRef<str>>(points: &[Option<S>], numeric: bool) -> String {
     let items: Vec<String> = points
         .iter()
         .map(|v| match (v.as_ref().map(AsRef::as_ref), numeric) {
@@ -586,16 +627,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             let color = s
                 .fill
                 .as_ref()
-                .and_then(|f| match f {
-                    DmlFill::Solid { color } => map_dml_color(color),
-                    _ => None,
-                })
-                .or_else(|| {
-                    s.line.as_ref().and_then(|l| l.fill.as_ref()).and_then(|f| match f {
-                        DmlFill::Solid { color } => map_dml_color(color),
-                        _ => None,
-                    })
-                })
+                .and_then(fill_color)
+                .or_else(|| s.line.as_ref().and_then(|l| l.fill.as_ref()).and_then(fill_color))
                 .or_else(|| sel.and_then(|e| e.path(&["marker", "spPr", "solidFill"])).and_then(dml_color));
             let mut trendline_els = sel
                 .into_iter()
@@ -615,15 +648,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                     | ChartKind::BarStacked
                     | ChartKind::BarStacked100
             );
-            let point_colors = s
-                .point_fills
-                .iter()
-                .filter(|_| filled)
-                .filter_map(|(j, f)| match f {
-                    DmlFill::Solid { color } => Some((u32::try_from(*j).ok()?, map_dml_color(color)?)),
-                    _ => None,
-                })
-                .collect();
+            let point_colors = s.point_fills.iter().filter(|_| filled).filter_map(|(j, f)| Some((u32::try_from(*j).ok()?, fill_color(f)?))).collect();
             let series = Series {
                 point_colors,
                 name: s.refs.name.as_deref().map(chart_ref_from_file).or_else(|| (!s.name.is_empty()).then(|| literal_name_from_file(s.name))),
@@ -892,7 +917,7 @@ fn is_defined_name(wb: &Workbook, si: usize, f: &str) -> bool {
 }
 
 /// `fmt` is the format code saved with literal values (`numLit`); references save their cells'.
-fn num_data(tag: &str, f: Option<&str>, fmt: Option<&str>, wb: &Workbook, si: usize) -> String {
+pub(crate) fn num_data(tag: &str, f: Option<&str>, fmt: Option<&str>, wb: &Workbook, si: usize) -> String {
     let f = f.unwrap_or("").trim();
     if f.is_empty() {
         return format!("<c:{tag}><c:numLit><c:ptCount val=\"0\"/></c:numLit></c:{tag}>");
@@ -968,7 +993,7 @@ fn split_array_items(inner: &str) -> Vec<String> {
     items
 }
 
-fn str_data(tag: &str, f: &str, wb: &Workbook, si: usize) -> String {
+pub(crate) fn str_data(tag: &str, f: &str, wb: &Workbook, si: usize) -> String {
     let f = f.trim();
     if f.starts_with('{') {
         let vals = split_array_items(f.trim_matches(|c| c == '{' || c == '}'));
@@ -1015,7 +1040,7 @@ pub(crate) fn literal_text(n: &str) -> std::borrow::Cow<'_, str> {
 /// category range has more columns than a column of values (or more rows than a row of values:
 /// year beside month). Its cache lists the innermost level first, then each outer level with
 /// only the cells that start a group, as Excel writes it.
-fn cat_data(f: &str, values: &str, wb: &Workbook, si: usize) -> String {
+pub(crate) fn cat_data(f: &str, values: &str, wb: &Workbook, si: usize) -> String {
     multi_level_cat(f.trim(), values, wb, si).unwrap_or_else(|| str_data("cat", f, wb, si))
 }
 

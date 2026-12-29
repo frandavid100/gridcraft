@@ -100,6 +100,10 @@ fn from_craft_el(e: &craft_xml::El) -> El {
 
 /// Colour of a DrawingML colour choice inside `e` (e.g. a `solidFill`).
 pub fn dml_color(e: &El) -> Option<Color> {
+    // One that is lighter, darker or otherwise changed from what it names.
+    if e.children.first().is_some_and(|c| !c.children.is_empty()) {
+        return craft_drawingml::read::color(&crate::chart::to_craft_el(e)).as_ref().and_then(crate::chart::map_dml_color);
+    }
     if let Some(c) = e.child("srgbClr").and_then(|c| c.attr("val")) {
         return Color::from_hex(c);
     }
@@ -127,7 +131,7 @@ pub fn dml_color(e: &El) -> Option<Color> {
     None
 }
 
-fn mime_for(name: &str) -> &'static str {
+pub(crate) fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "png" => "image/png",
