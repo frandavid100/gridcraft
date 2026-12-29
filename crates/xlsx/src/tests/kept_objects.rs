@@ -153,3 +153,63 @@ fn a_shape_takes_from_its_style_what_it_does_not_say() {
     let (xml, _) = saved(&wb);
     assert_eq!(xml.matches("solidFill>").count(), 4, "{xml}");
 }
+
+#[test]
+fn a_figure_is_drawn_as_the_file_has_it() {
+    use crate::{FigureGradientShape, FigurePaint, Segment, figure};
+    let mut wb = open(&[ARROW, JOIN]);
+    let shape = &mut wb.sheet_mut(0).unwrap().shapes[0];
+    let (w, h) = (shape.anchor.width, shape.anchor.height);
+    let made = figure(shape).unwrap();
+    // Its tip is on the left, as it is flipped.
+    let path = &made.parts[0].path;
+    assert!(path.contains(&Segment::Line([0.0, h / 2.0])), "{path:?}");
+    assert_eq!((made.parts.len(), path.len(), made.parts[0].paint), (1, 8, FigurePaint::Fill(0.0)));
+    // Dashes are as long as the outline, of 1.5 points, is wide.
+    assert_eq!(made.dash, [8.0, 6.0]);
+    let gradient = made.gradient.clone().unwrap();
+    assert_eq!(gradient.stops, [(0.0, Color::Rgb(0xFF0000), 1.0), (1.0, Color::Rgb(0x00FF00), 1.0)]);
+    assert!(matches!(gradient.shape, FigureGradientShape::Linear { .. }));
+
+    // On its side, the anchor has the cells it covers once turned.
+    let turned =
+        ARROW.replace("<a:xfrm flipH=\"1\">", "<a:xfrm rot=\"5400000\">").replace("cx=\"1219200\" cy=\"381000\"", "cx=\"762000\" cy=\"1219200\"");
+    let wide = open(&[&turned]);
+    let shape_wide = &wide.sheet(0).unwrap().shapes[0];
+    let path = figure(shape_wide).unwrap().parts[0].path.clone();
+    let furthest = path.iter().filter_map(|s| if let Segment::Line(p) = s { Some(p[0]) } else { None }).fold(0.0, f32::max);
+    assert!((furthest - (w + h) / 2.0).abs() < 0.01, "{furthest} {w} {h}");
+
+    // Another size, fill or figure.
+    shape.anchor.width = 300.0;
+    shape.fill = Color::Rgb(1);
+    let made = figure(shape).unwrap();
+    assert!(made.gradient.is_none() && made.text[0] + made.text[2] <= 300.0);
+    shape.kind = ShapeKind::Ellipse;
+    assert!(figure(shape).is_none());
+
+    let line = JOIN.replace("<a:avLst/></a:prstGeom>", "<a:avLst/></a:prstGeom><a:ln w=\"12700\"><a:tailEnd type=\"triangle\"/></a:ln>");
+    let line = open(&[&line]);
+    let made = figure(&line.sheet(0).unwrap().shapes[0]).unwrap();
+    assert_eq!(made.parts.iter().map(|p| p.paint).collect::<Vec<_>>(), [FigurePaint::None, FigurePaint::Line]);
+    // From the bottom left to the top right.
+    assert_eq!(made.parts[0].path[0], Segment::Move([0.0, h]));
+    assert_eq!(made.parts[1].path[0], Segment::Move([w, 0.0]));
+}
+
+#[test]
+fn a_picture_is_shown_cropped_and_turned() {
+    use crate::picture_frame;
+    let turned =
+        PICTURE.replace("<a:xfrm>", "<a:xfrm rot=\"1800000\" flipH=\"1\">").replace("<a:lum bright=\"20000\"/>", "<a:alphaModFix amt=\"40000\"/>");
+    let whole = PICTURE.replace("<a:srcRect l=\"10000\" r=\"25000\"/>", "");
+    let mut wb = open(&[PICTURE, &turned, &whole]);
+    let images = &mut wb.sheet_mut(0).unwrap().images;
+    let frame = picture_frame(&images[0]).unwrap();
+    assert_eq!((frame.shown, frame.rotation, frame.alpha), ([0.1, 0.0, 0.75, 1.0], 0.0, 1.0));
+    let frame = picture_frame(&images[1]).unwrap();
+    assert_eq!((frame.rotation, frame.flip_h, frame.flip_v, frame.alpha), (30.0, true, false, 0.4));
+    assert!(picture_frame(&images[2]).is_none());
+    images[0].data = std::sync::Arc::new(vec![1, 2, 3]);
+    assert!(picture_frame(&images[0]).is_none());
+}

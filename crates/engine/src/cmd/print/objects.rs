@@ -1,6 +1,8 @@
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
 use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
+use gridcraft_pdf::{PathStep, PathStroke, Rgb};
+use gridcraft_xlsx::{FigureGradientShape, FigurePaint, PictureFrame, Segment};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 
@@ -186,6 +188,12 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             continue;
         }
         let (x, y, w, h) = place(r);
+        let frame = gridcraft_xlsx::picture_frame(im);
+        pg.save();
+        let (x, y, w, h) = match &frame {
+            Some(frame) => frame_picture(pg, frame, (x, y, w, h), b.k),
+            None => (x, y, w, h),
+        };
         // About 150 dpi is plenty for print.
         let (mw, mh) = (((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
         let room = pg.image_room();
@@ -193,10 +201,13 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             let (px, pw, ph) = &*decoded;
             pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
         }
+        pg.restore();
     }
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        if !visible(r) {
+        // A horizontal or vertical line has no height or no width.
+        let thick = |v: f64| v.max(f64::from(r.2 + r.3 > 0.0));
+        if !visible((r.0, r.1, thick(r.2), thick(r.3))) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -266,6 +277,166 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
     }
 }
 
+/// Prepares the page for a picture as its file crops and turns it. Returns where the whole of the
+/// picture goes.
+fn frame_picture(pg: &mut Page, frame: &PictureFrame, (x, y, w, h): (f32, f32, f32, f32), k: f32) -> (f32, f32, f32, f32) {
+    if frame.alpha < 1.0 {
+        pg.set_alpha(frame.alpha);
+    }
+    if frame.rotation != 0.0 || frame.flip_h || frame.flip_v {
+        pg.turn(Point::new(x + w / 2.0, y + h / 2.0), frame.rotation, frame.flip_h, frame.flip_v);
+    }
+    let [px, py, pw, ph] = frame.place.map(|v| v * k);
+    let [l, t, r, b] = frame.shown;
+    pg.clip_rect(x + px, y + py, pw, ph);
+    let (w, h) = (pw / (r - l), ph / (b - t));
+    (x + px - l * w, y + py - t * h, w, h)
+}
+
+/// `base` mixed with white (`shade` above 0) or black (below 0).
+fn shaded(base: Rgb, shade: f32) -> Rgb {
+    let to = if shade > 0.0 { 255.0 } else { 0.0 };
+    base.map(|v| (f32::from(v) + (to - f32::from(v)) * shade.abs()).round() as u8)
+}
+
+/// Steps a gradient is drawn in.
+const GRADIENT_STEPS: usize = 48;
+
+/// A shape as its file draws it, without its text.
+fn draw_figure(
+    pg: &mut Page,
+    wb: &Workbook,
+    shp: &gridcraft_model::Shape,
+    figure: &gridcraft_xlsx::Figure,
+    (x, y, w, h): (f32, f32, f32, f32),
+    k: f32,
+    line: Option<(Rgb, f32)>,
+) {
+    let put = |p: [f32; 2]| [x + p[0] * k, y + p[1] * k];
+    let line_like = figure.parts.iter().all(|p| p.paint == FigurePaint::None || p.paint == FigurePaint::Line);
+    // As the lines the model draws: black unless the file has another color.
+    let line = line.or_else(|| (line_like && !shp.format.no_line).then_some(([0, 0, 0], k))).filter(|(_, width)| *width > 0.0);
+    let dash: Vec<f32> = figure.dash.iter().map(|v| v * k).collect();
+    let stroke = line.map(|(color, width)| PathStroke { color, width: width.max(0.25), dash: &dash });
+    let fill = rgb_of(shp.fill, wb).filter(|_| !shp.format.no_fill);
+    pg.save();
+    if shp.rotation.is_finite() && shp.rotation != 0.0 {
+        pg.turn(Point::new(x + w / 2.0, y + h / 2.0), shp.rotation, false, false);
+    }
+    for part in &figure.parts {
+        let steps: Vec<PathStep> = part
+            .path
+            .iter()
+            .map(|s| match *s {
+                Segment::Move(p) => PathStep::Move(put(p)),
+                Segment::Line(p) => PathStep::Line(put(p)),
+                Segment::Cubic(a, b, p) => PathStep::Cubic(put(a), put(b), put(p)),
+                Segment::Close => PathStep::Close,
+            })
+            .collect();
+        let with_alpha = |pg: &mut Page, alpha: f32, draw: &mut dyn FnMut(&mut Page)| {
+            pg.save();
+            if alpha < 1.0 {
+                pg.set_alpha(alpha);
+            }
+            draw(pg);
+            pg.restore();
+        };
+        match part.paint {
+            FigurePaint::None => {}
+            FigurePaint::Line => {
+                if let Some((color, _)) = line {
+                    with_alpha(pg, figure.line_alpha, &mut |pg| pg.draw_path(&steps, part.even_odd, Some(color), None));
+                }
+            }
+            FigurePaint::Fill(shade) => match &figure.gradient {
+                Some(gradient) => {
+                    pg.save();
+                    pg.clip_path(&steps, part.even_odd);
+                    draw_gradient(pg, wb, gradient, shade, &put, (x, y, w, h));
+                    pg.restore();
+                }
+                None => {
+                    if let Some(fill) = fill {
+                        with_alpha(pg, figure.fill_alpha, &mut |pg| pg.draw_path(&steps, part.even_odd, Some(shaded(fill, shade)), None));
+                    }
+                }
+            },
+        }
+        if part.stroke && stroke.is_some() {
+            with_alpha(pg, figure.line_alpha, &mut |pg| pg.draw_path(&steps, false, None, stroke));
+        }
+    }
+    pg.restore();
+}
+
+/// Fills the clip with a gradient, in bands of one color.
+fn draw_gradient(
+    pg: &mut Page,
+    wb: &Workbook,
+    gradient: &gridcraft_xlsx::FigureGradient,
+    shade: f32,
+    put: &dyn Fn([f32; 2]) -> [f32; 2],
+    (x, y, w, h): (f32, f32, f32, f32),
+) {
+    let stops: Vec<(f32, Rgb, f32)> = gradient.stops.iter().filter_map(|(at, color, alpha)| Some((*at, rgb_of(*color, wb)?, *alpha))).collect();
+    let (Some(first), Some(last)) = (stops.first().copied(), stops.last().copied()) else { return };
+    let mixed = |at: f32| -> Rgb {
+        let next = stops.iter().position(|s| s.0 >= at);
+        let (a, b) = match next {
+            Some(0) => (first, first),
+            Some(i) => (stops.get(i - 1).copied().unwrap_or(first), stops.get(i).copied().unwrap_or(last)),
+            None => (last, last),
+        };
+        let part = if b.0 > a.0 { ((at - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
+        let mix = |a: f32, b: f32| a + (b - a) * part;
+        let [ar, ag, ab] = a.1.map(f32::from);
+        let [br, bg, bb] = b.1.map(f32::from);
+        shaded([mix(ar, br), mix(ag, bg), mix(ab, bb)].map(|v| v.round() as u8), shade)
+    };
+    // One opacity for all of it.
+    let alpha = stops.iter().map(|s| s.2).sum::<f32>() / stops.len() as f32;
+    let through = alpha < 1.0 && matches!(gradient.shape, FigureGradientShape::Linear { .. });
+    if through {
+        pg.set_alpha(alpha);
+    }
+    let color_at = |at: f32| {
+        let color = mixed(at);
+        if through { color } else { shaded(color, 1.0 - alpha) }
+    };
+    let step = |i: usize| (i as f32 + 0.5) / GRADIENT_STEPS as f32;
+    // Each band goes on under the next ones, so that no line shows between two, unless it would
+    // show through them.
+    match gradient.shape {
+        FigureGradientShape::Linear { from, to } => {
+            let (from, to) = (put(from), put(to));
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let far = dx.hypot(dy).max(0.01);
+            let reach = (w + h) * 2.0 / far;
+            for i in 0..GRADIENT_STEPS {
+                let start = if i == 0 { -reach } else { i as f32 / GRADIENT_STEPS as f32 };
+                let at = |along: f32, aside: f32| [from[0] + dx * along - dy * aside, from[1] + dy * along + dx * aside];
+                let end = if through && i + 1 < GRADIENT_STEPS { (i + 1) as f32 / GRADIENT_STEPS as f32 } else { 1.0 + reach };
+                pg.polygon(&[at(start, -reach), at(end, -reach), at(end, reach), at(start, reach)], Some(color_at(step(i))), None);
+            }
+        }
+        FigureGradientShape::Radial { center, radius } => {
+            pg.fill_rect(x - w - h, y - w - h, (w + h) * 3.0, (w + h) * 3.0, color_at(1.0));
+            let center = put(center);
+            let edge = put([0.0, 0.0]);
+            let radius = [put(radius)[0] - edge[0], put(radius)[1] - edge[1]];
+            for i in (0..GRADIENT_STEPS).rev() {
+                let part = (i + 1) as f32 / GRADIENT_STEPS as f32;
+                let round: Vec<[f32; 2]> = (0..48)
+                    .map(|n| (n as f32 / 48.0 * std::f32::consts::TAU).sin_cos())
+                    .map(|(s, c)| [center[0] + c * radius[0] * part, center[1] + s * radius[1] * part])
+                    .collect();
+                pg.polygon(&round, Some(color_at(step(i))), None);
+            }
+        }
+    }
+}
+
 fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32)) {
     let fill = rgb_of(shp.fill, wb);
     let line_width = shp.format.stroke_width_pt().map(|width| width as f32 * b.scale);
@@ -277,7 +448,13 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let (dx, dy) = (px - cx, py - cy);
         [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
     };
+    let figure = gridcraft_xlsx::figure(shp);
     match shp.kind {
+        _ if figure.is_some() => {
+            if let Some(figure) = &figure {
+                draw_figure(pg, wb, shp, figure, (x, y, w, h), b.k, line.map(|(c, width)| (c, line_width.unwrap_or(width))));
+            }
+        }
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
                 .map(|i| {
@@ -313,6 +490,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         return;
     }
     use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
+    let (x, y, w, h) = figure.map_or((x, y, w, h), |f| (x + f.text[0] * b.k, y + f.text[1] * b.k, f.text[2] * b.k, f.text[3] * b.k));
     let fm = &shp.format;
     let text_box = shp.kind == ShapeKind::TextBox;
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * b.scale;

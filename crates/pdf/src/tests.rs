@@ -1603,3 +1603,27 @@ fn indic_text_keeps_latin_in_the_standard_font_and_is_drawn_bold() {
     let bold = arabic::layout(Font::HelveticaBold, text, TextDirection::Auto).unwrap();
     assert!(bold.items.iter().any(|item| matches!(item, arabic::Item::Glyph { .. })), "bold Hindi is shaped too, emboldened if need be");
 }
+
+#[test]
+fn paths_are_transparent_and_turned_until_the_state_is_restored() {
+    let mut doc = PdfDoc::new();
+    let page = doc.add_page(200.0, 100.0);
+    let path = [PathStep::Move([10.0, 10.0]), PathStep::Cubic([20.0, 0.0], [30.0, 0.0], [40.0, 10.0]), PathStep::Line([40.0, 50.0]), PathStep::Close];
+    // Without a saved state they would never end.
+    page.set_alpha(0.5);
+    page.turn(Point::new(50.0, 50.0), 90.0, false, false);
+    assert!(page.content.is_empty());
+    page.save();
+    page.set_alpha(0.5);
+    page.turn(Point::new(50.0, 40.0), 90.0, false, false);
+    page.draw_path(&path, true, Some([255, 0, 0]), Some(PathStroke { color: [0, 0, 255], width: 2.0, dash: &[4.0, 2.0] }));
+    page.restore();
+    let content = page.content.clone();
+    // A quarter turn clockwise about a point 60 from the bottom.
+    assert!(content.contains("-0.000000 -1.000000 1.000000 -0.000000 -10.000 110.000 cm"), "{content}");
+    assert!(content.contains("10 90 m 20 100 30 100 40 90 c 40 50 l h B*"), "{content}");
+    assert!(content.contains("/Ga50 gs") && content.contains("[4 2] 0 d"), "{content}");
+    let pdf = doc.finish().unwrap();
+    check_xref(&pdf).unwrap();
+    assert!(find(&pdf, b"/ExtGState << /Ga50 << /ca 0.5 /CA 0.5 >> >>").is_some());
+}

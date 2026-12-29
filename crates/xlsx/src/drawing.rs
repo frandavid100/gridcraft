@@ -19,6 +19,7 @@ use crate::read::Ctx;
 use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
+pub mod figure;
 mod ink;
 mod outline;
 mod source;

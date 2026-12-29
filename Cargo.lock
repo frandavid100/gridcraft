@@ -3532,6 +3532,7 @@ dependencies = [
  "gridcraft-math",
  "gridcraft-model",
  "hmac 0.13.0",
+ "kurbo",
  "quick-xml 0.42.0",
  "serde_json",
  "sha1 0.11.0",

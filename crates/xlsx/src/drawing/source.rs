@@ -170,9 +170,11 @@ impl<'a> Kept<'a> {
         let Some(xfrm) = self.object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")) else { return };
         if (width - anchor.width).abs() > 0.5 || (height - anchor.height).abs() > 0.5 {
             let emu = |v: f32| (f64::from(v.max(0.0)) * EMU_PER_PX).round() as i64;
+            let on_its_side = super::figure::on_its_side(xfrm, self.from.size);
+            let (width, height) = if on_its_side { (anchor.height, anchor.width) } else { (anchor.width, anchor.height) };
             if let Some(ext) = xfrm.child_mut("a:ext") {
-                ext.set_attr("cx", emu(anchor.width));
-                ext.set_attr("cy", emu(anchor.height));
+                ext.set_attr("cx", emu(width));
+                ext.set_attr("cy", emu(height));
             }
         }
         if let Some(rotation) = rotation.filter(|r| *r != read_rotation) {

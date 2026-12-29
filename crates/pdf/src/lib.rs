@@ -21,8 +21,10 @@
 
 mod arabic;
 mod metrics;
+mod path;
 mod symbol;
 
+pub use path::{PathStep, PathStroke};
 pub use symbol::{symbol_code, symbol_width};
 
 /// Paragraph base direction. Context follows spreadsheet reading order: the first
@@ -632,6 +634,8 @@ pub struct Page {
     /// `save` calls refused at the nesting limit; the same number of `restore` calls are ignored.
     refused: u32,
     links: Vec<LinkAnnotation>,
+    /// The opacities used, in percent.
+    alphas: std::collections::BTreeSet<u8>,
     arabic: arabic::Subset,
     error: Option<Error>,
     /// The scripts (an `arabic::Script` mask) some text on the page needed but had no face for.
@@ -1193,6 +1197,7 @@ impl PdfDoc {
             image_room,
             image_kept: 0,
             image_index: HashMap::new(),
+            alphas: Default::default(),
             #[cfg(test)]
             image_comparisons: 0,
             links: Vec::new(),
@@ -1390,7 +1395,7 @@ impl PdfDoc {
             next += 2;
             out.stream(content_id, "", content.as_bytes())?;
             drop(content);
-            let xo = if xobjects.is_empty() { String::new() } else { format!(" /XObject << {xobjects}>>") };
+            let xo = if xobjects.is_empty() { String::new() } else { format!(" /XObject << {xobjects}>>") } + &page.alpha_states();
             let mut link_refs = String::new();
             for link in links {
                 if matches!(&link.target, LinkTarget::Page { index, .. } if *index >= page_count) {

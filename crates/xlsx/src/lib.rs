@@ -56,6 +56,7 @@ pub use csv::{
     MAX_CSV_BYTES, csv_region, decode_text, has_point_decimals, read_csv, read_csv_with_report, write_csv, write_csv_limited,
     write_csv_with_min_columns, write_tsv,
 };
+pub use drawing::figure::{Figure, FigureGradient, FigureGradientShape, FigurePaint, FigurePart, PictureFrame, Segment, figure, picture_frame};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::{read_ods, read_ods_with};
 pub use package::MAX_PART;
