@@ -34,7 +34,7 @@ fn relationships(items: &[(&str, &str, &str)]) -> String {
 }
 
 /// A workbook whose sheet "Data" has the drawing part `drawing` with the relationships `rels`.
-fn package(root_rel: &str, drawing: &str, rels: &[(&str, &str, &str)]) -> Vec<u8> {
+pub(super) fn package(root_rel: &str, drawing: &str, rels: &[(&str, &str, &str)]) -> Vec<u8> {
     package_with(root_rel, drawing, rels, 1, PNG)
 }
 
@@ -75,7 +75,7 @@ fn package_with(root_rel: &str, drawing: &str, rels: &[(&str, &str, &str)], shee
 }
 
 /// The package `bytes` with the parts `more`, each instead of one with its name.
-fn with_parts(bytes: &[u8], more: &[(&str, String)]) -> Vec<u8> {
+pub(super) fn with_parts(bytes: &[u8], more: &[(&str, String)]) -> Vec<u8> {
     let mut p = Package::open(bytes).unwrap();
     let names = p.names().into_iter().filter(|n| more.iter().all(|(name, _)| name != n));
     let mut parts: Vec<_> = names.map(|n| (p.read(&n).unwrap().unwrap(), n)).collect();
@@ -247,7 +247,7 @@ fn no_object_gets_an_id_that_a_connector_of_a_group_names() {
     let objects = [group(2, connector), picture(7, "rId7"), shape(5, "Note"), shape(6, "Plan")];
     let anchors: String = objects.iter().zip([2, 10, 20, 30]).map(|(object, row)| anchor(row, object)).collect();
     let (saved, _) = resaved(&package("officeDocument", &drawing("", &anchors), &[LOGO]));
-    assert_eq!(attrs(&saved_drawing(&saved).0, "cNvPr", "id"), ["2", "3", "4", "7", "8"]);
+    assert_eq!(attrs(&saved_drawing(&saved).0, "cNvPr", "id"), ["2", "3", "7", "4", "8"]);
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn a_group_that_cannot_be_kept_whole_is_skipped() {
         assert_eq!(wb.sheet(0).unwrap().images.len(), pictures, "{case}");
         let (tree, _) = saved_drawing(&write_xlsx(&wb).unwrap());
         assert_eq!(tree.children.len(), pictures, "{case}");
-        assert!(attrs(&tree, "cNvPr", "name").iter().all(|n| n.starts_with("Picture")), "{case}");
+        assert!(attrs(&tree, "cNvPr", "name").iter().all(|n| n.starts_with("Picture") || n.starts_with("Logo")), "{case}");
     }
 }
 

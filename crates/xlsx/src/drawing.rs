@@ -11,17 +11,20 @@ use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
-use gridcraft_model::{Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
+use gridcraft_model::{Anchor, AnchorMode, Color, Image, ReadObject, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
 
 use crate::IoError;
+use crate::passthrough::KeptKind;
 use crate::read::Ctx;
 use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
 mod ink;
 mod outline;
+mod source;
 
 pub(crate) use outline::OutlineTheme;
+pub use source::Kept;
 
 // ---------------------------------------------------------------- reading
 
@@ -131,6 +134,8 @@ pub fn dml_color(e: &El) -> Option<Color> {
     None
 }
 
+const UNKNOWN_MIME: &str = "application/octet-stream";
+
 pub(crate) fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -143,7 +148,7 @@ pub(crate) fn mime_for(name: &str) -> &'static str {
         "emf" => "image/x-emf",
         "wmf" => "image/x-wmf",
         "webp" => "image/webp",
-        _ => "application/octet-stream",
+        _ => UNKNOWN_MIME,
     }
 }
 
@@ -182,11 +187,23 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     }
     let mut groups: Vec<(usize, usize)> = Vec::new();
     let mut slicers: Vec<(usize, usize)> = Vec::new();
+    let mut hidden: Vec<(usize, usize)> = Vec::new();
     let mut shown: HashSet<usize> = HashSet::new();
+    let mut keeper = source::Keeper::new(crate::passthrough::link_rels(cx, part));
+    let direct = anchors.len();
     for (n, (child, craft_a)) in anchors.into_iter().chain(alt_anchors.iter().map(|(i, a)| (*i, a))).enumerate() {
+        let whole = n < direct && craft_a.object.name != "mc:AlternateContent";
         let before = object_count(sheet);
         let anchor = placement_to_anchor(&craft_a.placement, sheet);
         let n = n + 1;
+        match source::hidden(&craft_a.object) {
+            Some(source::Hidden::Control) => continue,
+            Some(source::Hidden::Object) if whole => {
+                hidden.push((child, n));
+                continue;
+            }
+            _ => {}
+        }
         let obj_el = from_craft_el(&craft_a.object);
         let objs: Vec<&El> = match obj_el.name.as_str() {
             "AlternateContent" => obj_el
@@ -219,7 +236,15 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     };
                     let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
                     let id = cx.next_object_id();
-                    sheet.images.push(Image { id, anchor, data: data.into(), mime: mime_for(&target).to_string(), alt });
+                    let data = std::sync::Arc::new(data);
+                    let read = ReadObject::Picture { data: data.clone(), alt: alt.clone() };
+                    let source = if whole { keeper.keep(craft_a, &anchor, read) } else { Default::default() };
+                    let mime = match mime_for(&target) {
+                        // A part with another extension (`image1.tmp`): by what it holds.
+                        UNKNOWN_MIME => mime_for(&format!("x.{}", image_ext(UNKNOWN_MIME, &data))),
+                        known => known,
+                    };
+                    sheet.images.push(Image { id, anchor, data, mime: mime.to_string(), alt, source });
                 }
                 "graphicFrame" => {
                     let Some(gd) = obj.path(&["graphic", "graphicData"]) else { continue };
@@ -269,7 +294,12 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 "sp" | "cxnSp" => {
                     if let Some(s) = read_shape(obj, anchor, cx.shape_outline_theme.as_ref()) {
                         let id = cx.next_object_id();
-                        sheet.shapes.push(Shape { id, ..s });
+                        let source = if whole && !matches!(s.kind, ShapeKind::Ink | ShapeKind::Equation) {
+                            keeper.keep(craft_a, &anchor, ReadObject::Shape(Box::new(s.clone())))
+                        } else {
+                            Default::default()
+                        };
+                        sheet.shapes.push(Shape { id, source, ..s });
                     }
                 }
                 "grpSp" => groups.push((child, n)),
@@ -278,7 +308,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
         shown.extend((object_count(sheet) > before).then_some(child));
     }
-    note_groups(cx, part, &bytes, groups, slicers, &shown);
+    note_groups(cx, part, &bytes, groups, [slicers, hidden], &shown);
     Ok(())
 }
 
@@ -286,17 +316,19 @@ fn object_count(sheet: &Sheet) -> usize {
     sheet.images.len() + sheet.charts.len() + sheet.shapes.len()
 }
 
-/// Hands the groups, slicers and timelines to the reader of kept content, which keeps the child of the drawing's root
+/// Hands the groups, the slicers and timelines and the hidden objects to the reader of kept content, which keeps the child of the drawing's root
 /// that holds them. Not one in `shown`: an object read from the same child would come back twice.
-fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: &[u8], mut groups: Vec<(usize, usize)>, slicers: Vec<(usize, usize)>, shown: &HashSet<usize>) {
+fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: &[u8], mut groups: Vec<(usize, usize)>, others: [Vec<(usize, usize)>; 2], shown: &HashSet<usize>) {
     groups.dedup();
     let (shared, found): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(child, _)| shown.contains(child));
     for (_, n) in shared {
         cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
     }
-    let mut found: Vec<_> = found.into_iter().map(|(child, n)| (child, n, false)).collect();
-    found.extend(slicers.into_iter().filter(|(child, _)| !shown.contains(child)).map(|(child, n)| (child, n, true)));
-    found.sort_unstable();
+    let mut found: Vec<_> = found.into_iter().map(|(child, n)| (child, n, KeptKind::Group)).collect();
+    for (kind, list) in [KeptKind::Slicer, KeptKind::Hidden].into_iter().zip(others) {
+        found.extend(list.into_iter().filter(|(child, _)| !shown.contains(child)).map(|(child, n)| (child, n, kind)));
+    }
+    found.sort_unstable_by_key(|(child, n, _)| (*child, *n));
     found.dedup_by_key(|(child, ..)| *child);
     if !found.is_empty() {
         cx.groups = Some(crate::passthrough::DrawingGroups::cut(part, xml, &found));
@@ -363,6 +395,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
             format: Default::default(),
             rotation: 0.0,
             math: Default::default(),
+            source: Default::default(),
         });
     }
     let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
@@ -378,7 +411,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
         .and_then(|r| r.parse::<f64>().ok())
         .filter(|r| r.is_finite())
         .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
-    Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, math: Default::default() })
+    Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, math: Default::default(), source: Default::default() })
 }
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
@@ -689,12 +722,33 @@ pub enum Obj<'a> {
 }
 
 /// The drawing part for a sheet's objects and the anchors of its kept groups (relationship ids
-/// already assigned). The groups go behind the objects: they are not shown here, so nothing tells
+/// already assigned), `kept` those of `objs` to write as their file had them. The groups go behind the objects: they are not shown here, so nothing tells
 /// the user that one covers an object. They keep their object ids and the objects take the others.
-pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], groups: &[String]) -> String {
-    let taken: HashSet<usize> = groups.iter().flat_map(|x| crate::passthrough::object_ids(x)).collect();
+pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], kept: Vec<Option<Kept<'_>>>, groups: &[String]) -> String {
+    let mut used: HashSet<usize> = groups.iter().flat_map(|x| crate::passthrough::object_ids(x)).collect();
+    // A connector names the shapes it joins by their ids, so the kept objects have theirs.
+    let mut kept: Vec<_> = objs
+        .iter()
+        .zip(kept)
+        .map(|(_, mut k)| {
+            let id = k.as_mut().and_then(|k| k.take_id(&mut used));
+            (k, id)
+        })
+        .collect();
+    used.extend(kept.iter().filter_map(|(k, _)| k.as_ref()).flat_map(Kept::ids));
+    let mut free = (2usize..).filter(|id| !used.contains(id));
     let mut items = Vec::with_capacity(objs.len());
-    for (o, id) in objs.iter().zip((2usize..).filter(|id| !taken.contains(id))) {
+    for (o, (kept, id)) in objs.iter().zip(&mut kept) {
+        let Some(id) = id.or_else(|| free.next()) else { continue };
+        if let Some(k) = kept.take() {
+            let (anchor, (object, client_data)) = match o {
+                Obj::Shape(sh) => (&sh.anchor, k.shape_anchor(sh, id, theme)),
+                Obj::Image(img, rid) => (&img.anchor, k.picture_anchor(img, rid, id)),
+                Obj::Chart(..) => continue,
+            };
+            items.push(CraftItem::Anchor(CraftAnchor { placement: to_placement(sheet, anchor), object, client_data }));
+            continue;
+        }
         match o {
             Obj::Image(img, rid) => {
                 let placement = to_placement(sheet, &img.anchor);

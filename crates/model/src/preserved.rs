@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod chart_sheets;
 
-use crate::features::{Chart, PivotTable};
+use crate::features::{Chart, PivotTable, Shape};
 use crate::sheet::Visibility;
 use crate::style::Style;
 
@@ -155,6 +155,40 @@ pub struct PreservedChart {
     pub part: String,
     /// The chart part and every part its relationships reach (style, colours, user shapes…).
     pub parts: Vec<PreservedPart>,
+}
+
+/// A shape or picture as its file had it, so that what the model doesn't hold (its figure when it
+/// is not a [`crate::ShapeKind`], gradients, shadows, text in several formats, links, the crop of a
+/// picture…) survives a save: what the user changes is changed in it.
+#[derive(Clone, Debug)]
+pub struct PreservedObject {
+    /// The object's element, with the prefixes the file-format crate reads with.
+    pub xml: String,
+    /// The anchor's `xdr:clientData`, the same.
+    pub client_data: Option<String>,
+    /// Its relationships: links, as anything else the model holds or can't be kept.
+    pub links: Vec<PreservedRel>,
+    /// Its size as read, in pixels.
+    pub size: (f32, f32),
+    pub read: ReadObject,
+}
+
+/// What the model got from a [`PreservedObject`].
+#[derive(Clone, Debug)]
+pub enum ReadObject {
+    Shape(Box<Shape>),
+    Picture { data: Arc<Vec<u8>>, alt: String },
+}
+
+/// The [`PreservedObject`] a shape or picture was read from, which goes with its copies. Not a
+/// part of what it is: two that differ only in this are equal. Not in JSON.
+#[derive(Clone, Debug, Default)]
+pub struct ObjectSource(pub Option<Arc<PreservedObject>>);
+
+impl PartialEq for ObjectSource {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A PivotTable the model holds, with its definition part as it was in the source file. What the

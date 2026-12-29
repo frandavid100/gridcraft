@@ -325,6 +325,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         && let Some(x) = cx.optional_xml(&r.target)?
     {
         wb.theme = crate::theme::read_theme(&x);
+        wb.theme.formats = cx.pkg.read(&r.target)?.and_then(|part| crate::theme::read_formats(&part));
         cx.shape_outline_theme = crate::theme::read_outline_theme(&x, &wb.theme);
     }
     // Cell checkboxes live in the feature property bags, which styles refer to.

@@ -1075,7 +1075,9 @@ mod tests {
                 by_rows: false,
                 pivot: None,
             }),
-            ObjKind::Image => s.images.push(Image { id, anchor, data: Arc::new(vec![]), mime: String::new(), alt: String::new() }),
+            ObjKind::Image => {
+                s.images.push(Image { id, anchor, data: Arc::new(vec![]), mime: String::new(), alt: String::new(), source: Default::default() })
+            }
             ObjKind::Shape | ObjKind::Equation => s.shapes.push(Shape {
                 id,
                 kind: if kind == ObjKind::Equation { ShapeKind::Equation } else { ShapeKind::default() },
@@ -1086,6 +1088,7 @@ mod tests {
                 rotation: 0.0,
                 format: ShapeFormat::default(),
                 math: EquationCache::default(),
+                source: Default::default(),
             }),
             ObjKind::Slicer => {
                 s.slicers.push(Slicer { id, table: String::new(), column: String::new(), caption: String::new(), anchor, selected: None, columns: 1 })

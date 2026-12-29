@@ -33,6 +33,11 @@ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
     raw_rels_with_intent(cx, part, false).map(|source| source.rels)
 }
 
+/// The relationships of a drawing part, for the links of its shapes.
+pub fn link_rels(cx: &mut Ctx<'_>, part: &str) -> Vec<PreservedRel> {
+    raw_rels(cx, part).unwrap_or_default()
+}
+
 /// Counts original records before filtering. Package roots always require complete metadata;
 /// a custom property's outgoing metadata is certified only when requested. Other retained
 /// graphs keep the same lenient relationship reader.
@@ -112,25 +117,34 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
     out
 }
 
+/// What a kept child of a drawing's root is: grouped shapes, the frame of a slicer or timeline, or
+/// an object the file hides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptKind {
+    Group,
+    Slicer,
+    Hidden,
+}
+
 /// The groups of a sheet's drawing part, on their way from the drawing reader to
 /// [`KeptReader::groups`].
 pub struct DrawingGroups {
     part: String,
     /// See [`drawing_children`].
     decls: Vec<(String, String)>,
-    /// The object number in messages, whether it is the frame of a slicer or timeline, and the XML
-    /// of each child of the drawing's root to keep; `None` for one that can't be cut out.
-    found: Vec<(usize, bool, Option<String>)>,
+    /// The object number in messages, what it is, and the XML of each child of the drawing's root
+    /// to keep; `None` for one that can't be cut out.
+    found: Vec<(usize, KeptKind, Option<String>)>,
 }
 
 impl DrawingGroups {
     /// Cuts `found`, the place of each child among the root's children, its object number and
-    /// whether it is the frame of a slicer or timeline, out of the drawing part `part`.
-    pub fn cut(part: &str, xml: &[u8], found: &[(usize, usize, bool)]) -> DrawingGroups {
+    /// what it is, out of the drawing part `part`.
+    pub fn cut(part: &str, xml: &[u8], found: &[(usize, usize, KeptKind)]) -> DrawingGroups {
         let text = xml::to_utf8(xml);
         let (decls, children) = std::str::from_utf8(&text).ok().and_then(drawing_children).unwrap_or_default();
         let cut = |child: usize| children.get(child).filter(|x| x.len() <= MAX_FRAGMENT).map(|x| x.to_string());
-        DrawingGroups { part: part.to_string(), decls, found: found.iter().map(|(child, n, slicer)| (*n, *slicer, cut(*child))).collect() }
+        DrawingGroups { part: part.to_string(), decls, found: found.iter().map(|(child, n, kind)| (*n, *kind, cut(*child))).collect() }
     }
 }
 
@@ -546,7 +560,8 @@ impl KeptReader {
             }
             let (mut d, mut seen) = (Preserved::default(), HashSet::new());
             let slicers = wb.sheet(sheet).map(super::slicers::kept_names).unwrap_or_default();
-            for (n, slicer, xml) in found {
+            for (n, kind, xml) in found {
+                let slicer = kind == KeptKind::Slicer;
                 // A slicer without its parts is only a frame.
                 let whole = |x: &String| super::slicers::frames(x).iter().all(|name| slicers.contains(name));
                 let slot = if slicer { "slicer" } else { "group" };
@@ -554,6 +569,10 @@ impl KeptReader {
                 if slicer {
                     if !kept {
                         cx.warn(format!("a slicer or timeline can't be kept and was skipped ({part}, object {n})"));
+                    }
+                } else if kind == KeptKind::Hidden {
+                    if !kept {
+                        cx.warn(format!("a hidden object can't be kept and was skipped ({part}, object {n})"));
                     }
                 } else if kept {
                     cx.warn(format!("grouped shapes are not shown; they are kept for saving as XLSX ({part}, object {n})"));

@@ -73,15 +73,15 @@ mod slicers;
 mod write;
 
 pub(crate) use edit::{edit, set};
-pub use read::{DrawingGroups, KeptReader};
+pub use read::{DrawingGroups, KeptKind, KeptReader, link_rels};
 pub use rebase::{SheetKept, rebase_links};
 pub(crate) use slicers::is_slicer_extension;
 pub use slicers::{TableIds, finish_slicers, slicers_left_out, write_slicers};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
-    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, object_ids, workbook_elements,
-    write_groups, write_kept_chart, write_kept_pivot, write_package_rels, write_workbook,
+    KeptOut, SheetIds, WorkbookKept, attach_links, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, object_ids,
+    workbook_elements, write_groups, write_kept_chart, write_kept_pivot, write_package_rels, write_workbook,
 };
 
 /// Most bytes kept for one workbook.
@@ -179,7 +179,7 @@ const GROUP_GRAPH: &[&str] = &["chart", "chartex", "chartstyle", "chartcolorstyl
 /// Elements in a group that name content outside it other than by a relationship of the group: a
 /// form control its VML shape, a diagram the drawing's relationship
 /// to its picture. That content is rewritten or renumbered, so such a group can't be kept.
-const GROUP_TIES: &[&str] = &["compatExt", "relIds"];
+pub(crate) const GROUP_TIES: &[&str] = &["compatExt", "relIds"];
 
 /// Part-name prefixes (lower case) GridCraft's writer never produces: kept parts there keep their
 /// original names. Anything else is renamed so it can't collide with written parts.

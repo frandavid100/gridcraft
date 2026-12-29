@@ -571,7 +571,15 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
         objs.push(Obj::Shape(sh));
     }
     let groups = groups.map(|d| crate::passthrough::write_groups(sheet, d, &mut drels, out)).unwrap_or_default();
-    let xml = crate::drawing::write_drawing(sheet, &wb.theme, &objs, &groups);
+    let kept = objs
+        .iter()
+        .map(|o| match o {
+            Obj::Shape(sh) => crate::drawing::Kept::shape(sh, &mut drels),
+            Obj::Image(img, _) => crate::drawing::Kept::picture(img, &mut drels),
+            Obj::Chart(..) => None,
+        })
+        .collect();
+    let xml = crate::drawing::write_drawing(sheet, &wb.theme, &objs, kept, &groups);
     out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), xml.into_bytes());
     if !drels.is_empty() {
         out.part(&format!("xl/drawings/_rels/drawing{dn}.xml.rels"), None, drels.xml().into_bytes());

@@ -991,6 +991,8 @@ pub struct Image {
     pub data: std::sync::Arc<Vec<u8>>,
     pub mime: String,
     pub alt: String,
+    #[serde(skip)]
+    pub source: crate::ObjectSource,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1033,6 +1035,8 @@ pub struct Shape {
     /// An equation's layout, rebuilt from `text` and never saved.
     #[serde(skip)]
     pub math: EquationCache,
+    #[serde(skip)]
+    pub source: crate::ObjectSource,
 }
 
 /// The laid-out form of an equation's LaTeX source. It is derived data: rebuilt by

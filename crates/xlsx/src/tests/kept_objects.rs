@@ -1,0 +1,137 @@
+//! Shapes and pictures keep in a save what the model doesn't hold, whatever else changes in them.
+
+use gridcraft_model::{Color, ShapeKind, Workbook};
+
+use super::kept_groups::{package, with_parts};
+use crate::package::Package;
+use crate::{read_xlsx, write_xlsx};
+
+const HEAD: &str = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#;
+const ARROW: &str = r#"<xdr:sp macro="" textlink="Data!$A$1"><xdr:nvSpPr><xdr:cNvPr id="7" name="Next" descr="Go on"><a:hlinkClick r:id="rId1"/></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm flipH="1"><a:off x="0" y="0"/><a:ext cx="1219200" cy="381000"/></a:xfrm><a:prstGeom prst="rightArrow"><a:avLst><a:gd name="adj1" fmla="val 30000"/></a:avLst></a:prstGeom><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs></a:gsLst></a:gradFill><a:ln w="19050"><a:solidFill><a:srgbClr val="112233"/></a:solidFill><a:prstDash val="dash"/></a:ln></xdr:spPr><xdr:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"/></xdr:style><xdr:txBody><a:bodyPr lIns="0" anchor="ctr"/><a:lstStyle/><a:p><a:r><a:rPr sz="1200" b="1"/><a:t>To </a:t></a:r><a:r><a:rPr sz="900"/><a:t>notes</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#;
+const JOIN: &str = r#"<xdr:cxnSp macro=""><xdr:nvCxnSpPr><xdr:cNvPr id="9" name="Join"/><xdr:cNvCxnSpPr><a:stCxn id="7" idx="1"/><a:endCxn id="8" idx="0"/></xdr:cNvCxnSpPr></xdr:nvCxnSpPr><xdr:spPr><a:xfrm flipV="1"><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="curvedConnector3"><a:avLst/></a:prstGeom></xdr:spPr></xdr:cxnSp>"#;
+const PICTURE: &str = r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="8" name="Logo" descr="A logo"><a:hlinkClick r:id="rId2"/></xdr:cNvPr><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId3"><a:lum bright="20000"/></a:blip><a:srcRect l="10000" r="25000"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>"#;
+
+fn anchored(object: &str) -> String {
+    format!(
+        r#"<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>{object}<xdr:clientData fPrintsWithSheet="0"/></xdr:twoCellAnchor>"#
+    )
+}
+
+fn open(objects: &[&str]) -> Workbook {
+    let drawing = format!("{HEAD}{}</xdr:wsDr>", objects.iter().map(|o| anchored(o)).collect::<String>());
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = [("rId1", "hyperlink", "#Notes!A1"), ("rId2", "hyperlink", "https://example.org/"), ("rId3", "image", "../media/image1.png")];
+    read_xlsx(&package(&format!("{kind}/officeDocument"), &drawing, &rels)).unwrap().0
+}
+
+/// The drawing part and its relationships after a save.
+fn saved(wb: &Workbook) -> (String, String) {
+    let bytes = write_xlsx(wb).unwrap();
+    let mut p = Package::open(&bytes).unwrap();
+    let mut part = |name: &str| String::from_utf8(p.read(name).unwrap().unwrap()).unwrap();
+    (part("xl/drawings/drawing1.xml"), part("xl/drawings/_rels/drawing1.xml.rels"))
+}
+
+fn has(xml: &str, pieces: &[&str]) {
+    for piece in pieces {
+        assert!(xml.contains(piece), "{piece} not in {xml}");
+    }
+}
+
+#[test]
+fn untouched_objects_are_saved_as_they_were() {
+    let wb = open(&[ARROW, PICTURE, JOIN]);
+    let (xml, rels) = saved(&wb);
+    has(
+        &xml,
+        &["rightArrow", "val 30000", "flipH=\"1\"", "gradFill", "prstDash", "xdr:style", "sz=\"900\"", "descr=\"Go on\"", "fPrintsWithSheet=\"0\""],
+    );
+    has(&xml, &["srcRect l=\"10000\"", "a:lum bright", "prst=\"ellipse\"", "curvedConnector3", "flipV=\"1\""]);
+    // The connector still joins the same shapes.
+    has(&xml, &["id=\"7\" name=\"Next\"", "id=\"8\" name=\"Logo\"", "stCxn id=\"7\"", "endCxn id=\"8\""]);
+    has(&rels, &["Target=\"#Notes!A1\"", "Target=\"https://example.org/\"", "TargetMode=\"External\""]);
+    // The cell a shape shows can move: its text stays as text.
+    assert!(!xml.contains("Data!$A$1"));
+    assert_eq!(write_xlsx(&read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0).unwrap(), write_xlsx(&wb).unwrap(), "stable");
+}
+
+#[test]
+fn a_change_leaves_the_rest_of_the_object() {
+    let mut wb = open(&[ARROW, PICTURE]);
+    let sheet = wb.sheet_mut(0).unwrap();
+    let shape = &mut sheet.shapes[0];
+    assert_eq!(shape.text, "To notes");
+    shape.fill = Color::Rgb(0x0000FF);
+    shape.format.line_width_pt = Some(3.0);
+    shape.anchor.width = 200.0;
+    shape.rotation = 90.0;
+    sheet.images[0].alt = "Our logo".into();
+    let (xml, _) = saved(&wb);
+    has(
+        &xml,
+        &["rightArrow", "<a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill><a:ln w=\"38100\">", "val=\"112233\"", "prstDash", "sz=\"900\""],
+    );
+    has(&xml, &["cx=\"1905000\"", "rot=\"5400000\"", "flipH=\"1\"", "descr=\"Our logo\"", "srcRect"]);
+    assert!(!xml.contains("gradFill"));
+
+    let shape = &mut wb.sheet_mut(0).unwrap().shapes[0];
+    shape.text = "Back".into();
+    shape.line = Color::Rgb(0x445566);
+    let (xml, _) = saved(&wb);
+    has(&xml, &["rightArrow", "<a:t>Back</a:t>", "lIns=\"0\"", "val=\"445566\"", "prstDash", "b=\"1\""]);
+    assert!(!xml.contains("notes</a:t>") && !xml.contains("112233"));
+
+    let shape = &mut wb.sheet_mut(0).unwrap().shapes[0];
+    (shape.format.no_line, shape.format.no_fill, shape.fill) = (true, true, Color::Auto);
+    let (xml, _) = saved(&wb);
+    has(&xml, &["</a:prstGeom><a:noFill/><a:ln", "<a:noFill/><a:prstDash"]);
+
+    // Another figure or another picture is not the one of the file.
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.shapes[0].kind = ShapeKind::Ellipse;
+    sheet.images[0].data = std::sync::Arc::new(b"\x89PNG\r\n\x1a\n other".to_vec());
+    let (xml, _) = saved(&wb);
+    assert!(!xml.contains("rightArrow") && !xml.contains("srcRect"));
+}
+
+#[test]
+fn a_copy_has_the_figure_and_an_id_of_its_own() {
+    let mut wb = open(&[ARROW, JOIN]);
+    let shapes = &mut wb.sheet_mut(0).unwrap().shapes;
+    let mut copy = shapes[0].clone();
+    copy.id = 90;
+    shapes.push(copy);
+    let (xml, _) = saved(&wb);
+    assert_eq!(xml.matches("rightArrow").count(), 2);
+    let ids: Vec<&str> = xml.split("<xdr:cNvPr id=\"").skip(1).filter_map(|x| x.split('"').next()).collect();
+    assert_eq!(ids, ["7", "9", "2"]);
+}
+
+#[test]
+fn hidden_objects_stay_hidden_and_controls_are_not_shapes() {
+    let secret = ARROW.replace("name=\"Next\"", "name=\"Secret\" hidden=\"1\"");
+    let control = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">ANCHOR</mc:Choice><mc:Fallback/></mc:AlternateContent>"#;
+    let shape = r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="1026" name="Drop Down 1" hidden="1"><a:extLst><a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}"><a14:compatExt spid="_x0000_s1026"/></a:ext></a:extLst></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:sp>"#;
+    let drawing = format!("{HEAD}{}{}</xdr:wsDr>", anchored(&secret), control.replace("ANCHOR", &anchored(shape)));
+    let bytes = with_parts(
+        &package("http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument", HEAD, &[("rId1", "hyperlink", "#Notes!A1")]),
+        &[("xl/drawings/drawing1.xml", drawing)],
+    );
+    let (wb, warnings) = read_xlsx(&bytes).unwrap();
+    assert!(wb.sheet(0).unwrap().shapes.is_empty());
+    assert_eq!(warnings.warnings, ["no styles part"]);
+    let (xml, _) = saved(&wb);
+    has(&xml, &["name=\"Secret\" hidden=\"1\"", "gradFill"]);
+    assert!(!xml.contains("Drop Down"));
+}
+
+/// Some programs name the pictures without a known extension.
+#[test]
+fn a_picture_with_an_unknown_extension_is_known_by_what_it_holds() {
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+    let drawing = format!("{HEAD}{}</xdr:wsDr>", anchored(PICTURE));
+    let rels = [("rId2", "hyperlink", "https://example.org/"), ("rId3", "image", "../media/image1.tmp")];
+    let bytes = with_parts(&package(kind, &drawing, &rels), &[("xl/media/image1.tmp", "GIF89a picture".to_string())]);
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().images[0].mime, "image/gif");
+}

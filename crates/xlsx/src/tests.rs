@@ -19,6 +19,7 @@ mod fixtures;
 mod google_sheets_dummy;
 mod ink_roundtrip;
 mod kept_groups;
+mod kept_objects;
 mod kept_pivots;
 mod kept_slicers;
 mod limits;

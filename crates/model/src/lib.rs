@@ -25,8 +25,8 @@ pub use features::*;
 pub use macros::*;
 pub use password::PasswordHash;
 pub use preserved::{
-    DroppedPart, Preserved, PreservedChart, PreservedPart, PreservedPivot, PreservedRel, PreservedSheet, PreservedSlicerCache, PreservedXml,
-    SlicerTarget,
+    DroppedPart, ObjectSource, Preserved, PreservedChart, PreservedObject, PreservedPart, PreservedPivot, PreservedRel, PreservedSheet,
+    PreservedSlicerCache, PreservedXml, ReadObject, SlicerTarget,
 };
 pub use python::{PyCode, PyOutput};
 pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Visibility, points_to_chars};

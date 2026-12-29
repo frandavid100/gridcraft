@@ -166,7 +166,7 @@ impl<'a, 'p> Reader<'a, 'p> {
             let text = |n: &str| e.child(n).map(|t| t.text().into_owned()).filter(|t| !t.is_empty());
             let alt = text("svg:desc").or_else(|| text("svg:title")).unwrap_or_default();
             let anchor = grid.anchor(place(e, at), at.mode);
-            let image = Image { id: self.id(), anchor, data, mime, alt };
+            let image = Image { id: self.id(), anchor, data, mime, alt, source: Default::default() };
             if let Some(sheet) = wb.sheet_mut(grid.si) {
                 sheet.images.push(image);
             }
@@ -318,6 +318,7 @@ impl<'a, 'p> Reader<'a, 'p> {
             rotation: place.turn.rem_euclid(360.0) as f32,
             format,
             math: Default::default(),
+            source: Default::default(),
         })
     }
 }

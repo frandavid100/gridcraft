@@ -241,6 +241,11 @@ pub(super) fn attach(rels: &mut Rels, list: &[PreservedRel], names: &NameMap) ->
     ids
 }
 
+/// Adds links (relationships without a part); returns old id → new id.
+pub fn attach_links(rels: &mut Rels, links: &[PreservedRel]) -> HashMap<String, String> {
+    attach(rels, links, &NameMap::default())
+}
+
 pub(super) fn remap(x: &str, ids: &HashMap<String, String>) -> Option<String> {
     map_rel_ids(x, &mut |id| ids.get(id).cloned())
 }

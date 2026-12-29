@@ -83,6 +83,13 @@ fn assert_shapes(wb: &Workbook) {
     }
 }
 
+/// The workbook as if its shapes were made here, so that they are written from the model.
+fn own_shapes(wb: &Workbook) -> Workbook {
+    let mut wb = wb.clone();
+    wb.sheet_mut(0).unwrap().shapes.iter_mut().for_each(|s| s.source = Default::default());
+    wb
+}
+
 fn saved_drawing(bytes: &[u8]) -> crate::xml::El {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut drawing = Vec::new();
@@ -102,7 +109,7 @@ fn theme_outline_shade_and_width_survive_xlsx_save() {
     let (wb, _) = read_xlsx(&bytes).unwrap();
     // #4472C4 at a 15% linear-light shade rounds to #172C51.
     assert_shapes(&wb);
-    let bytes = write_xlsx(&wb).unwrap();
+    let bytes = write_xlsx(&own_shapes(&wb)).unwrap();
     let root = saved_drawing(&bytes);
     let properties: Vec<_> = root.children.iter().filter_map(|anchor| anchor.path(&["sp", "spPr"])).collect();
     assert_eq!(properties.len(), 5);
@@ -135,7 +142,7 @@ fn zero_line_reference_suppresses_only_the_inherited_outline() {
         (Some(4), ""),
     ]);
     let (wb, _) = read_xlsx(&bytes).unwrap();
-    let saved = write_xlsx(&wb).unwrap();
+    let saved = write_xlsx(&own_shapes(&wb)).unwrap();
     let (reopened, _) = read_xlsx(&saved).unwrap();
     let expected = [
         (Color::Auto, true, None),
@@ -172,7 +179,7 @@ fn width_only_outline_survives_xlsx_save_with_automatic_color() {
         ),
     ]);
     let (wb, _) = read_xlsx(&bytes).unwrap();
-    let saved = write_xlsx(&wb).unwrap();
+    let saved = write_xlsx(&own_shapes(&wb)).unwrap();
     let root = saved_drawing(&saved);
     let properties: Vec<_> = root.children.iter().filter_map(|anchor| anchor.path(&["sp", "spPr"])).collect();
     assert_eq!(properties.len(), 3);
