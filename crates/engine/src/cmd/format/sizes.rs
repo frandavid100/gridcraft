@@ -188,7 +188,7 @@ fn arabic_em(c: char) -> Option<f32> {
 
 /// Distinct texts AutoFit measures exactly; past this many, `Session::text_width` is asked for a
 /// quick measure so a huge column doesn't lay out every value.
-pub(super) const EXACT_TEXT_WIDTHS: usize = 2_000;
+pub(crate) const EXACT_TEXT_WIDTHS: usize = 2_000;
 
 pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, lines) = line_targets(s, p, false)?;

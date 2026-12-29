@@ -723,7 +723,8 @@ pub struct Session {
     /// when it began. Steps before that length are not touched while the command runs (see
     /// [`Session::bound_tail`]).
     marks: Vec<(u64, usize)>,
-    /// Measures cell text for AutoFit Column Width. Without it (CLI, MCP) AutoFit uses
+    /// Measures cell text for AutoFit Column Width and for the rows wrapped text needs. Without it
+    /// (CLI, MCP) they use
     /// [`cmd::format::approx_text_width`].
     pub text_width: Option<TextWidth>,
 }

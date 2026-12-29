@@ -11420,3 +11420,23 @@ fn saving_and_opening_a_csv_changes_no_value_in_any_region() {
         }
     }
 }
+
+#[test]
+fn rows_fit_wrapped_text_as_the_front_end_measures_it() {
+    let height = |width_of_a_letter: Option<f32>| {
+        let mut s = Session::new();
+        s.text_width = width_of_a_letter
+            .map(|w| std::sync::Arc::new(move |t: &str, _: &crate::model::Font, _: bool| t.chars().count() as f32 * w) as crate::TextWidth);
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "uno dos tres cuatro"})).unwrap();
+        let typed = s.doc().unwrap().wb.active().unwrap().row_height(0);
+        s.execute("home.autofitRowHeight", json!({"rows": "1:1"})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(0), typed);
+        typed
+    };
+    let one = height(Some(1.0));
+    assert!(height(Some(8.0)) > one, "wider letters take more lines");
+    assert!(height(Some(16.0)) > height(Some(8.0)));
+    assert!(height(None) > one, "without a measure the estimate still wraps it");
+}
