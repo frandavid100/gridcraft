@@ -200,7 +200,7 @@ fn shown_with(s: &Session, style: &str, edit: impl Fn(&mut Table)) -> Vec<Vec<St
     t.style = format!("TableStyle{style}");
     edit(&mut t);
     let e = shown_edges(wb.sheet(0).unwrap(), &t);
-    (0..ROWS).map(|r| (0..COLS).map(|c| table_cell_shown_style(wb, 0, &t, e, CellRef::new(r, c))).collect()).collect()
+    (0..ROWS).map(|r| (0..COLS).map(|c| table_cell_shown_style(wb, 0, &t, e.clone(), CellRef::new(r, c))).collect()).collect()
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn frame_follows_the_last_visible_row_and_column() {
     s.execute("home.hideRows", json!({"rows": "5:6"})).unwrap();
     s.execute("home.hideColumns", json!({"cols": "E:E"})).unwrap();
     let t = &s.doc().unwrap().wb.sheet(0).unwrap().tables[0];
-    assert_eq!(shown_edges(s.doc().unwrap().wb.sheet(0).unwrap(), t), ShownEdges { top: 0, bottom: 3, left: 0, right: 3 });
+    assert_eq!(shown_edges(s.doc().unwrap().wb.sheet(0).unwrap(), t), ShownEdges { top: 0, bottom: 3, left: 0, right: 3, hidden: [4, 5].into() });
     let g = shown_with(&s, "Medium2", |_| {});
     for (c, cell) in g[3].iter().take(4).enumerate() {
         assert_eq!(cell.borders.bottom, frame, "bottom frame on row 4, col {c}");
@@ -308,4 +308,21 @@ fn frame_follows_the_last_visible_row_and_column() {
     let g = shown_with(&s, "Medium2", |_| {});
     assert_eq!(g[4][1].borders.bottom, frame);
     assert_eq!(g[4][2].borders.bottom.color, Color::Auto);
+}
+
+#[test]
+fn bands_alternate_over_the_visible_rows() {
+    let mut s = session();
+    let fills = |s: &Session| -> Vec<Fill> { shown_with(s, "Medium2", |_| {}).iter().map(|row| row[1].fill.clone()).collect() };
+    let all = fills(&s);
+    assert_eq!(all[1], all[3]);
+    assert_ne!(all[1], all[2]);
+    // Row 3 out: row 4 takes its band, and the ones below swap too.
+    s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
+    let shown = fills(&s);
+    assert_eq!((&shown[1], &shown[3], &shown[4]), (&all[1], &all[2], &all[3]));
+    // Converting to a range keeps the table as it is with every row.
+    let wb = &s.doc().unwrap().wb;
+    let t = &wb.sheet(0).unwrap().tables[0];
+    assert_eq!(table_cell_style(wb, 0, t, CellRef::new(3, 1)).fill, table_cell_style(wb, 0, t, CellRef::new(1, 1)).fill);
 }
