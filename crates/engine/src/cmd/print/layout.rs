@@ -173,6 +173,9 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     for s in &sh.shapes {
         grow(&s.anchor);
     }
+    for part in sh.kept_objects.iter().flat_map(|o| o.placed()) {
+        grow(part.anchor());
+    }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
     r

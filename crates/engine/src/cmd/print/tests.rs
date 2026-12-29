@@ -1210,6 +1210,20 @@ fn charts_and_images_are_drawn() {
     }
 }
 
+/// A sheet with nothing but a group or a diagram has its cells to print.
+#[test]
+fn groups_and_diagrams_count_for_the_printed_range() {
+    use gridcraft_model::{Anchor, GroupPart, Image, KeptObject};
+    let mut sh = gridcraft_model::Sheet::new("Chart");
+    assert_eq!(print_range(&sh), None);
+    let anchor = Anchor { cell: CellRef::new(2, 1), dx: 0.0, dy: 0.0, width: 100.0, height: 100.0, ..Default::default() };
+    let image = Image { id: 0, anchor, data: Default::default(), mime: "image/png".into(), alt: String::new(), source: Default::default() };
+    sh.kept_objects.push(KeptObject { element: 0, anchor, read: anchor, parts: vec![GroupPart::Image(Box::new(image))] });
+    let range = print_range(&sh).unwrap();
+    assert_eq!(range.start, CellRef::new(2, 1));
+    assert!(range.end.row > 2, "{range:?}");
+}
+
 /// Bytes of pixel data the pages of a PDF hold: 3 per RGB pixel plus 1 per soft-mask pixel, for
 /// every image each page references. The writer shares identical images across pages, but each
 /// page kept its own copy while the document was built, so a shared image counts once per page.
