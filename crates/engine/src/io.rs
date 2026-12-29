@@ -66,6 +66,8 @@ pub const DECRYPTED_NOTICE: &str =
 
 /// How the open warning about Google Sheets formulas that kept their saved values begins.
 pub use gridcraft_xlsx::GOOGLE_SHEETS_ADVISORY_PREFIX;
+/// What a file holds that was not read: [`LeftOut::counts`] takes it from the open warnings.
+pub use gridcraft_xlsx::LeftOut;
 
 /// Parses a file's bytes into a workbook. `name` picks the format by extension when the bytes
 /// don't say. An encrypted workbook needs [`open_bytes_with_password`].

@@ -126,9 +126,43 @@ pub enum LeftOut {
 }
 
 impl LeftOut {
+    const ALL: [LeftOut; 18] = [
+        LeftOut::Formulas,
+        LeftOut::PivotFormulas,
+        LeftOut::Names,
+        LeftOut::Values,
+        LeftOut::Formats,
+        LeftOut::Links,
+        LeftOut::PrintRanges,
+        LeftOut::ConditionalFormats,
+        LeftOut::Validations,
+        LeftOut::Filters,
+        LeftOut::Passwords,
+        LeftOut::PivotTables,
+        LeftOut::Charts,
+        LeftOut::Images,
+        LeftOut::Shapes,
+        LeftOut::Controls,
+        LeftOut::Objects,
+        LeftOut::Sparklines,
+    ];
+
+    /// The counts among `warnings`: [`ReadReport::left_out`] for a caller that has only the words.
+    pub fn counts(warnings: &[String]) -> std::collections::BTreeMap<LeftOut, u32> {
+        let count = |w: &String| {
+            let (n, words) = w.split_once(' ')?;
+            Some((LeftOut::ALL.into_iter().find(|l| l.words() == words)?, n.parse().ok()?))
+        };
+        warnings.iter().filter_map(count).collect()
+    }
+
     /// The warning for `n` of them: the number first.
     fn sentence(self, n: u32) -> String {
-        let what = match self {
+        format!("{n} {}", self.words())
+    }
+
+    fn words(self) -> &'static str {
+        match self {
             LeftOut::Formulas => "formulas use syntax GridCraft can't read; their saved results were kept as values.",
             LeftOut::PivotFormulas => "GETPIVOTDATA formulas ask PivotTables, which are not imported; their saved results were kept as values.",
             LeftOut::Names => "defined names use syntax GridCraft can't read and were left out.",
@@ -147,8 +181,7 @@ impl LeftOut {
             LeftOut::Controls => "form controls were not imported.",
             LeftOut::Objects => "embedded objects were not imported.",
             LeftOut::Sparklines => "sparklines were not imported.",
-        };
-        format!("{n} {what}")
+        }
     }
 }
 

@@ -582,6 +582,7 @@ fn links_and_notes_of_cells() {
     assert_eq!((note.author.as_str(), note.text.as_str(), note.visible), ("Ana", "uno\ndos tres", true));
     assert!(sh.cell(CellRef::new(0, 6)).is_none());
     assert_eq!(report.left_out, [(crate::LeftOut::Links, 1)].into());
+    assert_eq!(crate::LeftOut::counts(&report.warnings), report.left_out);
     assert!(report.warnings.iter().any(|w| w.starts_with("1 links")));
 }
 
