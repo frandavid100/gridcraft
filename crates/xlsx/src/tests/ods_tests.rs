@@ -472,6 +472,15 @@ fn cell_styles_with_their_parents() {
 }
 
 #[test]
+fn the_short_date_of_a_language_has_two_digits_in_each_place() {
+    let automatic = r#"<number:date-style style:name="N30" number:automatic-order="true" number:format-source="language"><number:day/><number:text>/</number:text><number:month/><number:text>/</number:text><number:year/></number:date-style>
+      <style:style style:name="ce1" style:family="table-cell" style:data-style-name="N30"/>"#;
+    let cell = r#"<table:table table:name="A"><table:table-row><table:table-cell table:style-name="ce1" office:value-type="date" office:date-value="2017-12-01"/></table:table-row></table:table>"#;
+    let (wb, _) = read_ods(&styled_package(STYLES, automatic, cell)).unwrap();
+    assert_eq!(wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, 0))).num_fmt.as_str(), "dd/mm/yy");
+}
+
+#[test]
 fn columns_rows_and_the_styles_of_blank_cells() {
     use gridcraft_model::Visibility;
     let automatic = r##"

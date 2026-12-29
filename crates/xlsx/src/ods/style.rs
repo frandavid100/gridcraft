@@ -46,8 +46,9 @@ pub(super) struct Styles {
     fonts: HashMap<(StyleId, String), Option<Font>>,
     /// The automatic styles of `styles.xml`, which its headers and footers use.
     pages: craft_odf::style::Styles,
-    /// The data styles that show a date in the order of the reader's own region, with their code.
-    short_dates: HashMap<String, &'static str>,
+    /// The data styles that show a date in the order of the reader's own region, with their code,
+    /// and the ones a language writes with two digits in each place.
+    short_dates: HashMap<String, String>,
     /// The font LibreOffice measures indents with: the Normal style's.
     normal: Font,
     /// The first color of each gradient.
@@ -110,6 +111,23 @@ impl Styles {
             let numbers = e.children("number:month").all(|m| m.attr("number:textual") != Some("true"));
             let year = e.children("number:year").all(|y| y.attr("number:style") == Some("long"));
             let plain = e.children("number:text").all(|t| t.text().chars().all(|c| !c.is_alphanumeric()));
+            // The language's own short date: no place says that it is long, and all are padded.
+            if let Some(name) = e.attr("style:name")
+                && e.attr("number:format-source") == Some("language")
+                && fields.len() == 3
+                && numbers
+                && e.children("number:text").all(|t| t.text().chars().all(|c| "/-. ".contains(c)))
+                && !e.elements().any(|f| f.attr("number:style").is_some())
+            {
+                let place = |f: &El| match f.name.as_str() {
+                    "number:day" => "dd".to_string(),
+                    "number:month" => "mm".to_string(),
+                    "number:year" => "yy".to_string(),
+                    _ => f.text().to_string(),
+                };
+                self.short_dates.insert(name.to_string(), e.elements().map(place).collect());
+                continue;
+            }
             if let Some(name) = e.attr("style:name")
                 && let Some((date, time)) = fields.split_at_checked(3)
                 && ["number:day", "number:month", "number:year"].iter().all(|f| date.contains(f))
@@ -122,7 +140,7 @@ impl Styles {
                     ["number:hours", "number:minutes"] => SHORT_DATE_TIME,
                     _ => continue,
                 };
-                self.short_dates.insert(name.to_string(), code);
+                self.short_dates.insert(name.to_string(), code.to_string());
             }
         }
     }
@@ -450,7 +468,7 @@ impl Styles {
         let chain = self.odf.chain("table-cell", name);
         let data = chain.iter().find_map(|s| s.data_style.as_deref()).or_else(|| self.odf.default_style("table-cell")?.data_style.as_deref())?;
         if let Some(code) = self.short_dates.get(data) {
-            return Some((*code).into());
+            return Some(code.as_str().into());
         }
         let all = self.odf.data_styles();
         // TRUE and FALSE are what a truth value shows without a format.
