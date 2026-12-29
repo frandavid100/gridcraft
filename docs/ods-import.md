@@ -25,7 +25,14 @@ too. A database range with filter buttons and a name becomes a table when its he
 table's. An Excel password that LibreOffice kept still opens the sheet; one it hashed in another way
 is left out, and the sheet stays protected without it.
 
-Charts, images, shapes, form controls, PivotTables, sparklines and embedded objects are not read
+Charts are read with their series, titles, legend, axes, gridlines, labels, trendlines and error
+bars, and the look the document gives them. Series drawn as lines over columns come after the
+columns, the order LibreOffice writes. Images, lines, rectangles, ellipses, arrows and text boxes
+are read too; the parts of a group become separate ones, a connector becomes a line, a block arrow
+an arrow, and any other figure with text a rectangle. A figure without text that GridCraft can't
+draw, and a shape drawn over a chart, are left out and counted.
+
+Form controls, PivotTables, sparklines and other embedded objects are not read
 yet. What a file has and is left out is counted, one warning for each kind with the number first,
 and by kind in `ReadReport::left_out`. GridCraft does not write ODS files.
 

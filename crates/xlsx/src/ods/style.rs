@@ -50,6 +50,8 @@ pub(super) struct Styles {
     short_dates: HashMap<String, &'static str>,
     /// The font LibreOffice measures indents with: the Normal style's.
     normal: Font,
+    /// The first color of each gradient.
+    gradients: HashMap<String, u32>,
 }
 
 impl Styles {
@@ -58,6 +60,11 @@ impl Styles {
         let mut s = Styles { odf: craft_odf::style::Styles::read(xml, None), pages: craft_odf::style::Styles::read(None, xml), ..Styles::default() };
         let common = xml.and_then(|x| x.child("office:styles"));
         s.dates(common);
+        for g in common.iter().flat_map(|c| c.children("draw:gradient")) {
+            if let (Some(name), Some(start)) = (g.attr("draw:name"), g.attr("draw:start-color").and_then(rgb)) {
+                s.gradients.insert(name.to_string(), start);
+            }
+        }
         let normal = s.read("Default");
         s.normal = normal.font.clone();
         wb.styles = StyleTable::with_default(normal);
@@ -329,6 +336,49 @@ impl Styles {
         let master = self.odf.chain("table", name).into_iter().find_map(|s| s.master_page.as_deref())?;
         let master = self.odf.master_page(master)?;
         Some((master, self.odf.page_layout(master.attr("style:page-layout-name")?)?))
+    }
+
+    /// The properties of a drawing.
+    pub fn graphic(&self, name: Option<&str>) -> Properties {
+        self.odf.resolve("graphic", name)
+    }
+
+    /// The color a drawing is filled with: the first of a gradient's. `None` for no fill.
+    pub fn fill_color(&self, p: &Properties) -> Option<u32> {
+        let get = |attr: &str| p.get("style:graphic-properties", attr);
+        match get("draw:fill") {
+            Some("none") => None,
+            Some("gradient") => {
+                let start = get("draw:fill-gradient-name").and_then(|n| self.gradients.get(n)).copied();
+                start.or_else(|| get("draw:fill-color").and_then(rgb))
+            }
+            _ => get("draw:fill-color").and_then(rgb),
+        }
+    }
+
+    /// The font, alignment and direction of a drawing's text: what its own style says, then its
+    /// paragraph styles and that of the text.
+    pub fn drawn_text(&self, graphic: Option<&str>, paragraphs: [Option<&str>; 2], span: Option<&str>) -> (Font, Option<String>, bool) {
+        let mut chains = vec![("graphic", graphic)];
+        chains.extend(paragraphs.map(|p| ("paragraph", p)));
+        chains.push(("text", span));
+        let mut font = Font { name: FONT.into(), size: FONT_SIZE, minor: false, ..Font::default() };
+        let (mut align, mut rtl) = (None, false);
+        for (family, name) in chains {
+            let own = name.map(|n| self.odf.chain(family, n)).unwrap_or_default();
+            // The defaults of paragraphs are those of cells and headers.
+            let default = self.odf.default_style(family).filter(|_| family == "graphic");
+            for s in default.into_iter().chain(own.into_iter().rev()) {
+                font = self.font(&s.properties, font);
+                if let Some(a) = s.properties.get(PARAGRAPH, "fo:text-align") {
+                    align = Some(a.to_string());
+                }
+                if let Some(m) = s.properties.get(PARAGRAPH, "style:writing-mode") {
+                    rtl = m.starts_with("rl");
+                }
+            }
+        }
+        (font, align, rtl)
     }
 
     /// The font a header or footer has where no style changes it: the Normal style's.

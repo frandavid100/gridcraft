@@ -5,7 +5,9 @@
 //! read is named in the [`ReadReport`]'s warnings, so that saving the workbook in another format
 //! loses nothing without saying so.
 
+mod chart;
 mod content;
+mod drawing;
 mod formula;
 mod lines;
 mod links;
@@ -82,6 +84,7 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     let mut names = SheetNames::default();
     let mut sheet_names: HashMap<String, String> = HashMap::new();
     let mut pending: Vec<Rest> = vec![];
+    let mut drawings = vec![];
     for (i, mut t) in tables.into_iter().enumerate() {
         let mut name = names.unique(t.name.trim_matches('\''), i);
         if wb.check_sheet_name(&name, None).is_err() {
@@ -98,6 +101,7 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
         t.sheet.protection = view::protection(&t.attrs, &t.parts, &mut report);
         content::finish(&mut wb, t.sheet, name);
         pending.push(Rest { formulas: t.formulas, parts: t.parts, links: t.links, validated: t.validated, conditional: t.conditional });
+        drawings.push(t.drawings);
     }
 
     let mut tr = Translator { sheets: &sheet_names, is_function: functions.is_builtin, documents: vec![], document_sheets: vec![] };
@@ -133,8 +137,10 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     report.leave(LeftOut::Formats, body.formats_left);
     let pivots = body.parts.iter().filter(|e| e.name == "table:data-pilot-tables").flat_map(|e| e.children("table:data-pilot-table"));
     report.leave(LeftOut::PivotTables, pivots.count() as u32);
-    for (what, n) in body.objects {
-        report.leave(what, n);
+    report.leave(LeftOut::Sparklines, body.sparklines);
+    let mut drawn = drawing::Reader::new(&mut package, &styles, &sheet_names, &mut report);
+    for (si, drawings) in drawings.into_iter().enumerate() {
+        drawn.sheet(&mut wb, si, drawings)?;
     }
     report.count_warnings();
     Ok((wb, report))

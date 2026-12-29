@@ -395,19 +395,27 @@ fn styled_package(styles: &str, automatic: &str, tables: &str) -> Vec<u8> {
 }
 
 fn full_package(styles: &str, automatic: &str, tables: &str, settings: &str) -> Vec<u8> {
-    let xmlns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#;
+    package_with(styles, automatic, tables, settings, &[])
+}
+
+/// A package with more parts, whose `XMLNS` stands for the namespaces.
+fn package_with(styles: &str, automatic: &str, tables: &str, settings: &str, more: &[(&str, &str)]) -> Vec<u8> {
+    let xmlns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0""#;
     let content = format!(
         "<office:document-content {xmlns}><office:automatic-styles>{automatic}</office:automatic-styles><office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body></office:document-content>"
     );
     let styles = format!("<office:document-styles {xmlns}>{styles}</office:document-styles>");
     let settings = format!("<office:document-settings {xmlns}><office:settings>{settings}</office:settings></office:document-settings>");
-    make_zip(&[
+    let more: Vec<(&str, String)> = more.iter().map(|(n, x)| (*n, x.replace("XMLNS", xmlns))).collect();
+    let mut parts = vec![
         ("mimetype", MIME),
         ("META-INF/manifest.xml", MANIFEST),
         ("content.xml", content.as_bytes()),
         ("styles.xml", styles.as_bytes()),
         ("settings.xml", settings.as_bytes()),
-    ])
+    ];
+    parts.extend(more.iter().map(|(n, x)| (*n, x.as_bytes())));
+    make_zip(&parts)
 }
 
 const STYLES: &str = r##"<office:font-face-decls><style:font-face style:name="Arial1" svg:font-family="Arial" style:font-family-generic="swiss"/></office:font-face-decls>
@@ -834,4 +842,147 @@ fn how_the_document_was_shown() {
     );
     assert_eq!((b.freeze, b.view_top_left, b.zoom, b.show_gridlines, b.show_zeros), (None, CellRef::new(30, 3), 120, true, false));
     assert_eq!(wb.active_sheet(), 1);
+}
+
+const CHART_STYLES: &str = r##"<office:document-styles XMLNS><office:styles><draw:gradient draw:name="G1" draw:style="linear" draw:start-color="#3e7fcc" draw:end-color="#a4c1ff" draw:angle="180deg"/><draw:stroke-dash draw:name="D1" draw:dots1="1" draw:dots1-length="300%" draw:distance="100%"/></office:styles></office:document-styles>"##;
+
+/// Columns of a gradient beside a dashed line on an axis of its own, with a trend line.
+const CHART: &str = r##"<office:document-content XMLNS><office:automatic-styles>
+  <number:percentage-style style:name="N10"><number:number number:decimal-places="0" number:min-integer-digits="1"/><number:text>%</number:text></number:percentage-style>
+  <style:style style:name="ch1" style:family="chart"><style:graphic-properties draw:stroke="none"/></style:style>
+  <style:style style:name="ch2" style:family="chart"><style:chart-properties style:rotation-angle="0"/><style:text-properties fo:color="#ff0000" fo:font-size="18pt" fo:font-weight="bold"/></style:style>
+  <style:style style:name="ch3" style:family="chart"><style:chart-properties chart:stacked="true" chart:treat-empty-cells="use-zero"/></style:style>
+  <style:style style:name="ch4" style:family="chart" style:data-style-name="N10"><style:chart-properties chart:minimum="-1" chart:maximum="4" chart:interval-major="0.5" chart:gap-width="30" chart:tick-marks-major-outer="false" chart:link-data-style-to-source="false"/></style:style>
+  <style:style style:name="ch5" style:family="chart"><style:chart-properties chart:data-label-number="value" chart:label-position="center"/><style:graphic-properties draw:stroke="none" draw:fill="gradient" draw:fill-gradient-name="G1"/></style:style>
+  <style:style style:name="ch6" style:family="chart"><style:graphic-properties draw:fill-color="#601a5e"/></style:style>
+  <style:style style:name="ch7" style:family="chart"><style:chart-properties chart:symbol-type="named-symbol" chart:symbol-name="arrow-up" chart:symbol-width="7pt" chart:interpolation="cubic-spline"/><style:graphic-properties draw:stroke="dash" draw:stroke-dash="D1" svg:stroke-width="2pt" svg:stroke-color="#00ff00"/></style:style>
+  <style:style style:name="ch8" style:family="chart"><style:chart-properties chart:regression-type="polynomial" loext:regression-max-degree="3"/></style:style>
+</office:automatic-styles><office:body><office:chart>
+<chart:chart svg:width="10cm" svg:height="5cm" chart:class="chart:bar" chart:style-name="ch1">
+  <chart:title svg:x="1cm" svg:y="1cm" chart:style-name="ch2"><text:p>Ventas &amp; más</text:p></chart:title><chart:legend chart:legend-position="top"/>
+  <chart:plot-area chart:style-name="ch3"><chart:coordinate-region svg:x="1cm" svg:y="0.5cm" svg:width="8cm" svg:height="4cm"/>
+    <chart:axis chart:dimension="x" chart:name="primary-x"><chart:categories table:cell-range-address="Uno.A1:Uno.A2"/></chart:axis>
+    <chart:axis chart:dimension="y" chart:name="primary-y" chart:style-name="ch4"><chart:title><text:p>Euros</text:p></chart:title><chart:grid chart:class="major"/></chart:axis>
+    <chart:axis chart:dimension="y" chart:name="secondary-y"/>
+    <chart:series chart:style-name="ch5" chart:class="chart:bar" chart:attached-axis="primary-y" chart:values-cell-range-address="Uno.B1:Uno.B2" chart:label-cell-address="'O''tra'.C1:'O''tra'.C1"><chart:data-point/><chart:data-point chart:style-name="ch6"/></chart:series>
+    <chart:series chart:style-name="ch7" chart:class="chart:line" chart:attached-axis="secondary-y" chart:values-cell-range-address="'file:///C:/x.xls'#Uno.C1:'file:///C:/x.xls'#Uno.C2" loext:label-string="&quot;Meta&quot;"><chart:regression-curve chart:style-name="ch8"><chart:equation chart:display-r-square="true"/></chart:regression-curve><chart:data-point chart:repeated="2"/></chart:series>
+  </chart:plot-area>
+  <table:table table:name="local-table"><table:table-rows>
+    <table:table-row><table:table-cell/><table:table-cell office:value-type="float" office:value="7.5"><text:p>7.5</text:p><draw:g><svg:desc>'file:///C:/x.xls'#Uno.C1:'file:///C:/x.xls'#Uno.C2</svg:desc></draw:g></table:table-cell></table:table-row>
+    <table:table-row><table:table-cell/><table:table-cell office:value-type="float" office:value="NaN"/></table:table-row></table:table-rows></table:table>
+</chart:chart></office:chart></office:body></office:document-content>"##;
+
+#[test]
+fn charts_with_the_look_the_document_gives_them() {
+    use gridcraft_model::{AnchorMode, ChartKind, LegendPos, TrendlineKind};
+    let n = |v: u32| format!(r#"<table:table-cell office:value-type="float" office:value="{v}"><text:p>{v}</text:p></table:table-cell>"#);
+    let frame = r#"<draw:frame table:end-cell-address="Uno.F20" svg:x="5cm" svg:y="1cm" svg:width="10cm" svg:height="5cm"><draw:object xlink:href="./Object 1" draw:notify-on-update-of-ranges="Uno.A1:Uno.B2"/><draw:image xlink:href="./ObjectReplacements/Object 1"/></draw:frame>"#;
+    let tables = format!(
+        r#"<table:table table:name="Uno"><table:table-row>{}{}</table:table-row><table:table-row>{}{}<table:table-cell>{frame}</table:table-cell></table:table-row></table:table><table:table table:name="O'tra"/>"#,
+        n(2020),
+        n(5),
+        n(2021),
+        n(6)
+    );
+    let package = package_with(STYLES, "", &tables, "", &[("Object 1/content.xml", CHART), ("Object 1/styles.xml", CHART_STYLES)]);
+    let (wb, report) = read_ods(&package).unwrap();
+    assert_eq!(report.left_out, [].into());
+    let s = &wb.sheets[0];
+    let c = &s.charts[0];
+    assert_eq!((c.kind, c.title.as_deref(), c.y_title.as_deref(), c.legend), (ChartKind::Combo, Some("Ventas & más"), Some("Euros"), LegendPos::Top));
+    assert!(c.gridlines && c.data_labels);
+    // Five centimeters from the corner of C2.
+    let px = 96.0 / 2.54;
+    let left = s.col_left(c.anchor.cell.col) + f64::from(c.anchor.dx);
+    assert!((left - s.col_left(2) - 5.0 * px).abs() < 0.1 && c.anchor.dx < s.col_width(c.anchor.cell.col));
+    assert!((f64::from(c.anchor.width) - 10.0 * px).abs() < 0.1);
+    assert_eq!(c.anchor.mode, AnchorMode::MoveAndSize);
+    let [bars, line] = c.series.as_slice() else { panic!("{:?}", c.series) };
+    assert_eq!(
+        (bars.name.as_deref(), bars.categories.as_deref(), bars.values.as_str(), bars.color, bars.secondary),
+        (Some("'O''tra'!$C$1"), Some("Uno!$A$1:$A$2"), "Uno!$B$1:$B$2", Some(Color::Rgb(0x3E7FCC)), false)
+    );
+    assert_eq!((bars.kind, bars.point_colors.as_slice()), (Some(ChartKind::ColumnStacked), [(1, Color::Rgb(0x601A5E))].as_slice()));
+    // The other document's cells are the values the chart had.
+    assert_eq!((line.name.as_deref(), line.values.as_str(), line.color), (Some("Meta"), "{7.5,#N/A}", Some(Color::Rgb(0xFF00))));
+    assert_eq!(
+        (line.kind, line.secondary, line.smooth, line.trendlines[0].kind),
+        (Some(ChartKind::LineMarkers), true, true, TrendlineKind::Polynomial(3))
+    );
+
+    // What the model has no place for is in the saved file.
+    let saved = write_xlsx(&wb).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
+    let part = std::io::read_to_string(zip.by_name("xl/charts/chart1.xml").unwrap()).unwrap();
+    for x in [
+        r#"<c:max val="4"/><c:min val="-1"/>"#,
+        r#"<c:majorUnit val="0.5"/>"#,
+        r#"<c:gapWidth val="30"/>"#,
+        r#"<c:numFmt formatCode="0%" sourceLinked="0"/><c:majorTickMark val="none"/>"#,
+        r#"<a:lin ang="16200000" scaled="0"/>"#,
+        r#"<a:ln w="25400"><a:solidFill><a:srgbClr val="00FF00"></a:srgbClr></a:solidFill><a:prstDash val="sysDash"/></a:ln>"#,
+        r#"<c:symbol val="triangle"/><c:size val="7"/>"#,
+        r#"<c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.1"/><c:w val="0.8"/><c:h val="0.8"/>"#,
+        r#"<c:dispBlanksAs val="zero"/>"#,
+        r#"<a:defRPr sz="1800" b="1">"#,
+        r#"<c:dLblPos val="ctr"/>"#,
+    ] {
+        assert!(part.contains(x), "{x}\n{part}");
+    }
+    let (again, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(again.sheets[0].charts[0].series, c.series);
+}
+
+#[test]
+fn pictures_shapes_and_groups() {
+    use gridcraft_model::{AnchorMode, ShapeKind, ShapeTextAlign, ShapeTextAnchor};
+    let automatic = r##"
+      <style:style style:name="gr1" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#ffeedd" draw:textarea-vertical-align="middle"/><style:text-properties fo:font-size="14pt"/></style:style>
+      <style:style style:name="gr2" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-width="2pt" svg:stroke-color="#ff0000" draw:fill="none" draw:marker-end="Flecha" draw:marker-end-width="0.2cm"/></style:style>
+      <style:style style:name="P1" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>
+      <style:style style:name="T1" style:family="text"><style:text-properties fo:color="#0000ff" fo:font-weight="bold"/></style:style>"##;
+    let custom = |kind: &str, at: &str, text: &str| {
+        format!(
+            r#"<draw:custom-shape draw:style-name="gr1" svg:width="4cm" svg:height="2cm" {at}>{text}<draw:enhanced-geometry draw:type="{kind}"/></draw:custom-shape>"#
+        )
+    };
+    let text = r#"<text:p/><text:p text:style-name="P1"><text:span text:style-name="T1">Hola</text:span></text:p>"#;
+    let tables = format!(
+        r##"<table:table table:name="Uno"><table:shapes>{}<draw:line draw:style-name="gr2" svg:x1="1cm" svg:y1="3cm" svg:x2="4cm" svg:y2="1cm"/></table:shapes>
+        <table:table-row><table:table-cell/><table:table-cell table:number-columns-repeated="2">
+          <draw:frame draw:z-index="1" svg:x="1cm" svg:y="0cm" svg:width="2cm" svg:height="1cm"><draw:image xlink:href="Pictures/a.svm"/><draw:image xlink:href="Pictures/a.png" draw:mime-type="image/png"/><svg:desc>Logo</svg:desc></draw:frame>
+          <draw:g draw:z-index="0">{}{}{}</draw:g><draw:frame><draw:image xlink:href="http://example.com/a.png"/></draw:frame></table:table-cell></table:table-row></table:table>"##,
+        custom("ooxml-rect", r#"draw:name="TextBox 1" svg:x="0cm" svg:y="0cm""#, text),
+        custom("ooxml-ellipse", r#"draw:transform="rotate (-1.5707963267949) translate (3cm 1cm)""#, ""),
+        custom("ooxml-leftBrace", "", ""),
+        custom("ooxml-diamond", "", text),
+    );
+    let (wb, report) = read_ods(&package_with(STYLES, automatic, &tables, "", &[("Pictures/a.svm", "svm"), ("Pictures/a.png", "png")])).unwrap();
+    use crate::LeftOut::*;
+    assert_eq!(report.left_out, [(Images, 1), (Shapes, 1)].into());
+    let s = &wb.sheets[0];
+    let [image] = s.images.as_slice() else { panic!("{:?}", s.images) };
+    assert_eq!((image.mime.as_str(), image.data.as_slice(), image.alt.as_str()), ("image/png", b"png".as_slice(), "Logo"));
+    assert_eq!((image.anchor.cell, image.anchor.mode), (CellRef::new(0, 1), AnchorMode::MoveOnly));
+    // Drawings without a place among the others are at the bottom, in the order of the file.
+    let [text, line, ellipse, diamond] = s.shapes.as_slice() else { panic!("{:?}", s.shapes) };
+    assert_eq!(
+        (text.kind, text.text.as_str(), text.fill, text.anchor.mode),
+        (ShapeKind::TextBox, "\nHola", Color::Rgb(0xFFEEDD), AnchorMode::Absolute)
+    );
+    let f = &text.format;
+    assert_eq!((f.font_size, f.bold, f.text_color, f.no_line), (Some(14.0), true, Some(Color::Rgb(0xFF)), true));
+    assert_eq!((f.align, f.anchor), (Some(ShapeTextAlign::Center), Some(ShapeTextAnchor::Middle)));
+    // A line that climbs is one that falls, turned.
+    let px = 96.0 / 2.54;
+    assert_eq!((line.kind, line.line, line.format.line_width_pt), (ShapeKind::Arrow, Color::Rgb(0xFF0000), Some(2.0)));
+    assert!((line.anchor.width - 3.0 * px).abs() < 0.1 && (line.anchor.height - 2.0 * px).abs() < 0.1);
+    assert!((line.rotation - (360.0 - 2.0 * 2f32.atan2(3.0).to_degrees())).abs() < 0.1);
+    // A quarter with the clock about its corner: it hangs from there to the left.
+    let left = s.col_left(1) + 3.0 * f64::from(px) - 2.0 * f64::from(px) - f64::from(px);
+    let at = s.col_left(ellipse.anchor.cell.col) + f64::from(ellipse.anchor.dx);
+    assert!((ellipse.kind, ellipse.rotation) == (ShapeKind::Ellipse, 90.0) && (at - left).abs() < 0.1, "{at} {left} {}", ellipse.rotation);
+    assert_eq!((diamond.kind, diamond.text.as_str()), (ShapeKind::Rectangle, "\nHola"));
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!((again.sheets[0].images.len(), again.sheets[0].shapes.len()), (1, 4));
 }

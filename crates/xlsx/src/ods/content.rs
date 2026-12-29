@@ -8,7 +8,7 @@
 //! only for an element of the file or within a budget for repeats, and every count is checked
 //! against the grid before anything is expanded.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft_odf::NAMESPACES;
@@ -19,7 +19,7 @@ use gridcraft_model::{Cell, Comment, RichText, Sheet, StyleId, TextRun, Workbook
 use super::lines::{Lines, Run};
 use super::rules::Areas;
 use super::style::Styles;
-use crate::{IoError, LeftOut};
+use crate::IoError;
 
 const MAX_SHEETS: usize = 1024;
 /// Bytes of a part read as a tree.
@@ -71,6 +71,13 @@ pub(super) struct Table {
     pub validated: Areas,
     /// The cells of each style that has conditions.
     pub conditional: Areas,
+    pub drawings: Vec<Drawing>,
+}
+
+/// A drawing, and the cell it stands in. One without a cell is placed on the sheet.
+pub(super) struct Drawing {
+    pub el: El,
+    pub cell: Option<CellRef>,
 }
 
 /// A link as the file has it, and its cells.
@@ -89,8 +96,7 @@ pub(super) struct Body {
     pub attrs: Attrs,
     /// The sheets where some formatting of blank cells, rows or columns was over the limits.
     pub formats_left: u32,
-    /// The drawings, by what they are.
-    pub objects: BTreeMap<LeftOut, u32>,
+    pub sparklines: u32,
 }
 
 fn xml_error(e: impl std::fmt::Display) -> IoError {
@@ -120,11 +126,11 @@ pub(super) fn read(xml: &[u8], wb: &mut Workbook, styles: &mut Styles) -> Result
         blanks: 0,
         formats_left: false,
         conditional: HashMap::new(),
-        objects: BTreeMap::new(),
+        sparklines: 0,
         linked: 0,
     };
     let mut body = r.document()?;
-    body.objects = r.objects;
+    body.sparklines = r.sparklines;
     Ok(body)
 }
 
@@ -167,6 +173,11 @@ fn tree_of(events: &mut Events<'_, '_>) -> Result<El, IoError> {
     root.ok_or_else(|| xml_error("the part is empty"))
 }
 
+/// The child elements of `e`, which is not needed any more.
+pub(super) fn children_of(e: El) -> impl Iterator<Item = El> {
+    e.children.into_iter().filter_map(|n| if let Node::El(e) = n { Some(e) } else { None })
+}
+
 struct Reader<'w, 'o, 'i> {
     events: Events<'o, 'i>,
     wb: &'w mut Workbook,
@@ -180,7 +191,7 @@ struct Reader<'w, 'o, 'i> {
     formats_left: bool,
     /// Whether each cell style met so far has conditions.
     conditional: HashMap<String, bool>,
-    objects: BTreeMap<LeftOut, u32>,
+    sparklines: u32,
     /// Cells given a link or note so far.
     linked: u64,
 }
@@ -209,6 +220,7 @@ struct Entry {
     validation: Option<String>,
     /// The style it names, when that has conditions.
     conditional: Option<String>,
+    drawings: Vec<El>,
 }
 
 impl Reader<'_, '_, '_> {
@@ -292,7 +304,7 @@ impl Reader<'_, '_, '_> {
     }
 
     fn spreadsheet(&mut self, attrs: Attrs) -> Result<Body, IoError> {
-        let mut body = Body { tables: vec![], parts: vec![], attrs, formats_left: 0, objects: BTreeMap::new() };
+        let mut body = Body { tables: vec![], parts: vec![], attrs, formats_left: 0, sparklines: 0 };
         while let Some((name, attrs)) = self.child()? {
             if name == "table:table" {
                 if body.tables.len() >= MAX_SHEETS {
@@ -327,6 +339,7 @@ impl Reader<'_, '_, '_> {
             links_left: 0,
             validated: Areas::default(),
             conditional: Areas::default(),
+            drawings: vec![],
         };
         // The columns whose default style has conditions.
         let mut conditional: Vec<(u32, u32, String)> = vec![];
@@ -375,10 +388,10 @@ impl Reader<'_, '_, '_> {
                 _ => {
                     let el = self.tree(name, attrs)?;
                     match el.name.as_str() {
-                        "table:shapes" => el.elements().for_each(|d| self.drawing(d)),
+                        "table:shapes" => t.drawings.extend(children_of(el).map(|el| Drawing { el, cell: None })),
                         "calcext:sparkline-groups" => {
                             let n = el.elements().flat_map(El::elements).filter(|e| e.name == "calcext:sparklines").flat_map(El::elements).count();
-                            *self.objects.entry(LeftOut::Sparklines).or_default() += n as u32;
+                            self.sparklines = self.sparklines.saturating_add(n as u32);
                         }
                         "office:forms" => {}
                         _ => t.parts.push(el),
@@ -505,6 +518,9 @@ impl Reader<'_, '_, '_> {
                     join(&mut conditional, &mut t.conditional, e.col.max(*a), last.min(*b), name);
                 }
             }
+            // One in a cell that repeats is only in the first.
+            let cell = Some(CellRef::new(first, e.col));
+            t.drawings.extend(e.drawings.drain(..).map(|el| Drawing { el, cell }));
             if e.links.is_empty() && e.note.is_none() {
                 continue;
             }
@@ -542,23 +558,6 @@ impl Reader<'_, '_, '_> {
             }
         };
         has.then(|| name.to_string())
-    }
-
-    /// Counts a drawing by what it is.
-    fn drawing(&mut self, e: &El) {
-        let what = match e.name.as_str() {
-            "draw:control" => LeftOut::Controls,
-            "draw:frame" => match e.elements().map(|c| c.name.as_str()).find(|n| n.starts_with("draw:")) {
-                Some("draw:object") if e.child("draw:object").is_some_and(|o| o.attr("draw:notify-on-update-of-ranges").is_some()) => LeftOut::Charts,
-                Some("draw:object" | "draw:object-ole" | "draw:plugin" | "draw:applet" | "draw:floating-frame") => LeftOut::Objects,
-                Some("draw:image") => LeftOut::Images,
-                _ => LeftOut::Shapes,
-            },
-            // A group counts as one, as it is shown.
-            n if n.starts_with("draw:") || n.starts_with("dr3d:") => LeftOut::Shapes,
-            _ => return,
-        };
-        *self.objects.entry(what).or_default() += 1;
     }
 
     /// Gives the blank cells of `e` their style where their row or column would show another.
@@ -721,12 +720,12 @@ impl Reader<'_, '_, '_> {
         for p in el.elements().filter(|e| matches!(e.name.as_str(), "text:p" | "text:h")) {
             text.paragraph(p)?;
         }
-        let mut note = None;
+        let (mut note, mut drawings) = (None, vec![]);
         for e in el.elements() {
             if e.name == "office:annotation" {
                 note = Some(note_of(e)?);
-            } else if !e.name.starts_with("text:") {
-                self.drawing(e);
+            } else if e.name.starts_with("draw:") || e.name.starts_with("dr3d:") {
+                drawings.push(e.clone());
             }
         }
         let formula = el.attr("table:formula").map(str::to_string);
@@ -768,6 +767,7 @@ impl Reader<'_, '_, '_> {
             note,
             validation: el.attr("table:content-validation-name").map(str::to_string),
             conditional: self.conditional(el, "table:style-name"),
+            drawings,
         })
     }
 }

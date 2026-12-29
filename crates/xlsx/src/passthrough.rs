@@ -230,7 +230,7 @@ fn is_picture(p: &PreservedPart) -> bool {
 }
 
 /// A chart without its id and position: what a kept chart is compared on.
-fn unplaced(ch: &Chart) -> Chart {
+pub(crate) fn unplaced(ch: &Chart) -> Chart {
     Chart { id: 0, anchor: Anchor::default(), ..ch.clone() }
 }
 
