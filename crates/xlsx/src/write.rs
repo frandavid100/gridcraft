@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::quote_sheet;
@@ -88,8 +89,12 @@ impl Rels {
 /// Shared string table being built.
 #[derive(Default)]
 pub struct Sst {
-    list: Vec<String>,
+    /// Each string with its formatted runs, if any.
+    list: Vec<(String, Option<Arc<gridcraft_model::RichText>>)>,
     map: HashMap<String, u32>,
+    /// The strings with runs, by the `<si>` body they are written as: the same text formatted
+    /// differently is a different string.
+    rich: HashMap<String, u32>,
     pub count: u64,
 }
 
@@ -100,9 +105,22 @@ impl Sst {
             return i;
         }
         let i = self.list.len() as u32;
-        self.list.push(s.to_string());
+        self.list.push((s.to_string(), None));
         self.map.insert(s.to_string(), i);
         i
+    }
+
+    pub fn index_rich(&mut self, rich: &Arc<gridcraft_model::RichText>) -> u32 {
+        self.count += 1;
+        let i = self.list.len() as u32;
+        match self.rich.entry(crate::rich_text::body(rich)) {
+            std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(i);
+                self.list.push((rich.text.to_string(), Some(rich.clone())));
+                i
+            }
+        }
     }
 }
 
@@ -393,8 +411,9 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     // the runs of the entry with that text are written next to it (`Workbook::phonetics`).
     let phonetics: HashMap<&str, &PhoneticString> = wb.phonetics.iter().map(|p| (p.text.as_str(), p)).collect();
     let mut sst = format!("{XML_DECL}<sst xmlns=\"{NS_MAIN}\" count=\"{}\" uniqueCount=\"{}\">", out.sst.count, out.sst.list.len());
-    for t in &out.sst.list {
-        let _ = write!(sst, "<si>{}</si>", crate::xml::si_body(t, phonetics.get(t.as_str()).copied()));
+    for (t, rich) in &out.sst.list {
+        let body = rich.as_deref().map_or_else(|| crate::xml::t_el(t), crate::rich_text::body);
+        let _ = write!(sst, "<si>{body}{}</si>", crate::xml::phonetic_xml(t, phonetics.get(t.as_str()).copied()));
     }
     sst.push_str("</sst>");
     out.part("xl/sharedStrings.xml", Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"), sst.into_bytes());

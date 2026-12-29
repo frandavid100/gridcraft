@@ -273,6 +273,22 @@ fn with(p: &Json, key: &str, v: Json) -> Json {
     Json::Object(m)
 }
 
+/// Gives a cell a style. What changes in its font changes in the parts of its text too.
+fn set_cell_style(cx: &mut super::Ctx, sheet: usize, c: CellRef, new: StyleId) -> Result<()> {
+    let rich = cx.wb.sheet(sheet).and_then(|sh| sh.cell(c)).and_then(|cell| {
+        let (old, new) = (&cx.wb.styles.get(cell.style).font, &cx.wb.styles.get(new).font);
+        (old != new).then(|| cell.rich_text().map(|r| std::sync::Arc::new(r.restyled(old, new))))?
+    });
+    let sh = cx.sheet_mut(sheet)?;
+    sh.set_style(c, new);
+    if rich.is_some()
+        && let Some(cell) = sh.cells.get_mut(c)
+    {
+        cell.rich = rich;
+    }
+    Ok(())
+}
+
 /// Applies `f` to the style of every targeted cell (whole rows/columns set the line format too).
 pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
@@ -319,7 +335,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 for (c, st) in &cells {
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
                     guard_flags!(*st, new);
-                    cx.sheet_mut(sheet)?.set_style(*c, new);
+                    set_cell_style(cx, sheet, *c, new)?;
                 }
                 // Formatting touched these cells: re-fit their rows (Excel auto-fits).
                 cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
@@ -336,7 +352,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
                 if new != st {
                     guard_flags!(st, new);
-                    cx.sheet_mut(sheet)?.set_style(c, new);
+                    set_cell_style(cx, sheet, c, new)?;
                 }
             }
         }

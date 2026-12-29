@@ -957,6 +957,14 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
             Value::Empty
         }
     };
+    let rich = match &c.value {
+        CraftValue::Shared(i) => cx.sst_rich.get(&(*i as usize)).cloned(),
+        CraftValue::Inline(s) => match &value {
+            Value::Text(t) => crate::rich_text::read_inline(s, t, &cx.palette).map(Arc::new),
+            _ => None,
+        },
+        _ => None,
+    };
     let picture = c.value_metadata.and_then(|vm| {
         if vm == 0 {
             return None;
@@ -1028,7 +1036,7 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     if long && formula.as_ref().is_none_or(|f| f.expr.is_none()) && matches!(value, Value::Text(_)) {
         st.long = st.long.saturating_add(1);
     }
-    sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style, py });
+    sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style, py, rich });
 }
 
 fn read_craft_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &CraftFormula, pos: CellRef, dynamic: bool) -> Option<Formula> {
@@ -1420,6 +1428,7 @@ mod tests {
             pkg,
             report: Default::default(),
             sst: vec![],
+            sst_rich: Default::default(),
             long_strings: Default::default(),
             phonetics: vec![],
             xf_map: vec![],

@@ -22,12 +22,12 @@ pub(crate) fn is_formula_input(input: &str) -> bool {
 pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
     let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     if input.is_empty() {
-        let c = Cell { value: Value::Empty, formula: None, style, py: None };
+        let c = Cell { value: Value::Empty, formula: None, style, py: None, rich: None };
         return Ok(if c.is_blank() { None } else { Some(c) });
     }
     let fmt_is_text = wb.styles.get(style).num_fmt.as_str() == "@";
     if fmt_is_text {
-        return Ok(Some(Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None }));
+        return Ok(Some(Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None, rich: None }));
     }
     let is_formula = is_formula_input(input);
     if is_formula && gridcraft_model::python::is_py_formula(input) {
@@ -93,7 +93,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     if input.contains('\n') && !wb.styles.get(style).align.wrap {
         style = wb.styles.derive(style, |s| s.align.wrap = true);
     }
-    Ok(Some(Cell { value: parsed.value, formula: None, style, py: None }))
+    Ok(Some(Cell { value: parsed.value, formula: None, style, py: None, rich: None }))
 }
 
 /// Parses a formula as it is typed (without the `=`). Excel closes missing parentheses for you,
@@ -135,6 +135,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Both spellings take a string, number or boolean, as typed (#697).
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
+    let in_place = bool_param(p, "inPlace").unwrap_or(false);
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -213,8 +214,16 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        let mut cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
         let sh = cx.sheet_mut(sheet)?;
+        // Text entered as it was, or edited in place, keeps the fonts of its parts.
+        if let Some(c) = &mut cell
+            && let Value::Text(text) = &c.value
+            && let Some(rich) = sh.cell(at).and_then(Cell::rich_text)
+            && (in_place || *text == rich.text)
+        {
+            c.rich = rich.edited(text).map(std::sync::Arc::new);
+        }
         match cell {
             Some(c) => sh.set_cell(at, c),
             None => {
@@ -298,12 +307,14 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                         formula: None,
                         style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
                         py: None,
+                        rich: None,
                     }),
                     Json::Bool(b) => Some(Cell {
                         value: Value::Bool(*b),
                         formula: None,
                         style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
                         py: None,
+                        rich: None,
                     }),
                     // Text as given: no date or number reading, and a leading `'` is part of the
                     // text rather than the marker that makes it text. A formula is still a
@@ -320,7 +331,13 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                             if text.contains('\n') && !cx.wb.styles.get(style).align.wrap {
                                 style = cx.wb.styles.derive(style, |s| s.align.wrap = true);
                             }
-                            Some(Cell { value: gridcraft_core::cap_value(Value::Text(text.as_str().into())), formula: None, style, py: None })
+                            Some(Cell {
+                                value: gridcraft_core::cap_value(Value::Text(text.as_str().into())),
+                                formula: None,
+                                style,
+                                py: None,
+                                rich: None,
+                            })
                         }
                     }
                     _ => input_to_cell(&input, sheet, at, &mut cx.wb)?,

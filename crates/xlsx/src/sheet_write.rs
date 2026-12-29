@@ -922,7 +922,10 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
         Value::Empty | Value::Array(_) => CraftValue::Empty,
         Value::Number(n) => CraftValue::Number(*n),
         Value::Text(t) if extra.is_some() => CraftValue::Text(t.as_ref().into()),
-        Value::Text(t) => CraftValue::Shared(out.sst.index(t)),
+        Value::Text(t) => CraftValue::Shared(match cell.and_then(|x| x.rich_text()).filter(|r| *r.text == **t) {
+            Some(rich) => out.sst.index_rich(rich),
+            None => out.sst.index(t),
+        }),
         Value::Bool(b) => CraftValue::Bool(*b),
         Value::Error(e) => CraftValue::Error(to_craft_error(*e)),
     };

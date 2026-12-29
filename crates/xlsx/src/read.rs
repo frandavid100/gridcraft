@@ -21,6 +21,8 @@ pub struct Ctx<'a> {
     /// The shared strings by index, `None` for a string that lost all its text at the element cap:
     /// a cell using it reads as one naming a string the table doesn't hold.
     pub sst: Vec<Option<Arc<str>>>,
+    /// The formatted runs of the shared strings that have any, by index.
+    pub sst_rich: HashMap<usize, Arc<gridcraft_model::RichText>>,
     /// The shared strings longer than Excel allows in a cell, by index: a sheet counts each cell
     /// it reads that uses one, without scanning the text again.
     pub long_strings: std::collections::HashSet<usize>,
@@ -203,6 +205,7 @@ fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError>
         match cx.pkg.read(&r.target)? {
             Some(b) => {
                 let mut sst = Vec::new();
+                let mut sst_rich = HashMap::new();
                 let mut phonetics = Vec::new();
                 let mut dropped = 0usize;
                 let mut long_strings = std::collections::HashSet::new();
@@ -251,7 +254,11 @@ fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError>
                             phonetics.push(PhoneticString { text: text.clone(), runs, props });
                         }
                     }
-                    sst.push(Some(Arc::from(text)));
+                    let text: Arc<str> = Arc::from(text);
+                    if !text_lost && let Some(rich) = crate::rich_text::read(&si, &text, &cx.palette) {
+                        sst_rich.insert(sst.len(), Arc::new(rich));
+                    }
+                    sst.push(Some(text));
                     Ok(())
                 });
                 let (dropped_elements, ignored) = match res {
@@ -296,6 +303,7 @@ fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError>
                     ));
                 }
                 cx.sst = sst;
+                cx.sst_rich = sst_rich;
                 cx.long_strings = long_strings;
                 cx.keep_phonetics(phonetics);
             }
@@ -437,6 +445,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         pkg,
         report: ReadReport::default(),
         sst: vec![],
+        sst_rich: Default::default(),
         long_strings: Default::default(),
         phonetics: vec![],
         xf_map: vec![],

@@ -10,7 +10,7 @@ fn rr(a: &str) -> RangeRef {
     RangeRef::parse(a).unwrap()
 }
 
-fn table(range: &str, cols: &[&str]) -> Table {
+pub(super) fn table(range: &str, cols: &[&str]) -> Table {
     Table {
         id: 1,
         name: "T".into(),

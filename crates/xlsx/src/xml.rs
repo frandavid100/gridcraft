@@ -713,8 +713,14 @@ pub fn t_el(s: &str) -> String {
 /// The runs and the properties are independent: `<phoneticPr>` is a valid child of `<si>` on its
 /// own (§18.4.8's `CT_SharedStringItem` allows it without any `rPh`), so a string whose runs were
 /// all dropped still keeps its settings.
+#[cfg(test)]
 pub fn si_body(text: &str, phonetic: Option<&PhoneticString>) -> String {
-    let mut s = t_el(text);
+    t_el(text) + &phonetic_xml(text, phonetic)
+}
+
+/// The phonetic part of [`si_body`]: what follows the base text.
+pub fn phonetic_xml(text: &str, phonetic: Option<&PhoneticString>) -> String {
+    let mut s = String::new();
     let Some(p) = phonetic else { return s };
     // The model is public and restored from GridCraft JSON too, so the reader's checks are not the
     // only way data gets here: validate again and write only what the schema allows (§18.4.6: an

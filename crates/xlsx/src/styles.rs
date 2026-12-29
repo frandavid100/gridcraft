@@ -65,7 +65,7 @@ pub fn read_font(e: &El, palette: &[u32]) -> Font {
 
 /// The format reader owns SpreadsheetML spelling and presence; the app owns its font limits,
 /// palette and theme defaults, and conversion to the model's enums.
-fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
+pub(crate) fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
     let def = Font::default();
     let color = match f.color.map(|c| (c.source, c.tint)) {
         Some((craft_xlsx::ColorSource::Theme(t), tint)) if t <= 11 => Color::Theme(t as u8, (tint * 1000.0).round().clamp(-1000.0, 1000.0) as i16),
@@ -475,7 +475,7 @@ pub fn color_attrs(c: &Color) -> String {
 
 /// `minor`: the font follows the theme's body font (`<scheme val="minor"/>`). `dxf`: a
 /// differential format's font, which writes only what it states.
-fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
+pub(crate) fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
     let stated = dxf.cloned().unwrap_or_default();
     let flag = |on: bool, off: bool| if on { Some(true) } else { off.then_some(false) };
     let def = Font::default();

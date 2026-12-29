@@ -40,7 +40,15 @@ use selection::{select_all, select_col, select_region, select_row, selection_mov
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("cell.set", "Enter Cell", [], None, "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool}", has_doc, cell_set),
+        cmd!(
+            "cell.set",
+            "Enter Cell",
+            [],
+            None,
+            "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool, inPlace?: bool (the text was edited, not replaced: its parts keep their fonts)}",
+            has_doc,
+            cell_set
+        ),
         cmd!(
             "range.setValues",
             "Set Values",
@@ -327,6 +335,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     let checkbox = cx.wb.styles.get(cell.style).num_fmt.as_str() == "checkbox";
                     cell.formula = None;
                     cell.py = None;
+                    cell.rich = None;
                     if checkbox && uncheck_only {
                         cell.value = Value::Bool(false);
                     } else {
@@ -360,6 +369,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     }
                     "formats" => {
                         cell.style = StyleId::DEFAULT;
+                        cell.rich = None;
                         sh.cells.set(c, cell);
                     }
                     _ => {}
