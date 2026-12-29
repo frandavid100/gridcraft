@@ -604,7 +604,12 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let mut category_levels = Vec::new();
     for (i, s) in chart.series.iter().take(MAX_SERIES).enumerate() {
         let values = nums(wb, sheet, &s.values, limit);
-        let name = s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1));
+        let name = s
+            .name
+            .as_deref()
+            .map(|n| series_name(wb, sheet, n))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("{}{}", wb.unnamed_series, i + 1));
         let color = s
             .color
             .as_ref()

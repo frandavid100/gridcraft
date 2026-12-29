@@ -11440,3 +11440,23 @@ fn rows_fit_wrapped_text_as_the_front_end_measures_it() {
     assert!(height(Some(16.0)) > height(Some(8.0)));
     assert!(height(None) > one, "without a measure the estimate still wraps it");
 }
+
+#[test]
+fn a_series_without_a_name_is_shown_in_the_applications_language_and_not_saved() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:A2", "kind": "line"})).unwrap();
+    let mut wb = (*s.doc().unwrap().wb).clone();
+    let names = |wb: &crate::model::Workbook| {
+        gridcraft_chart::resolve(wb, 0, &wb.sheet(0).unwrap().charts[0]).series.into_iter().map(|x| x.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&wb), ["Series1"]);
+    let before = crate::io::save_bytes(&wb, "a.xlsx").unwrap();
+    wb.unnamed_series = "Serie".into();
+    assert_eq!(names(&wb), ["Serie1"]);
+    let after = crate::io::save_bytes(&wb, "a.xlsx").unwrap();
+    assert_eq!(names(&crate::io::open_bytes("a.xlsx", &after).unwrap().0), ["Series1"]);
+    assert_eq!(before.len(), after.len());
+}

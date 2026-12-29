@@ -432,6 +432,10 @@ pub struct PhoneticString {
     pub props: Option<PhoneticProps>,
 }
 
+fn unnamed_series() -> std::borrow::Cow<'static, str> {
+    "Series".into()
+}
+
 /// How a CSV or text file encodes its text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CsvEncoding {
@@ -560,6 +564,10 @@ pub struct Workbook {
     /// it on every document it holds. en-US until then.
     #[serde(skip, default = "gridcraft_core::region::default_region")]
     pub region: &'static gridcraft_core::Region,
+    /// What charts call a series without a name, before its number (`Series1`), in the language of
+    /// the application. A runtime setting like [`Workbook::region`]: charts are only drawn with it.
+    #[serde(skip, default = "unnamed_series")]
+    pub unnamed_series: std::borrow::Cow<'static, str>,
     /// The file this workbook reports as its own, which is what `CELL("filename")` returns.
     /// `None` = no file yet, which Excel reports as an empty string until the workbook has been
     /// saved once. Deliberately separate from `source_dir`: that one names the folder relative
@@ -919,6 +927,7 @@ impl Workbook {
             dropped_model: None,
             source_dir: None,
             region: gridcraft_core::region::default_region(),
+            unnamed_series: unnamed_series(),
             source_path: None,
         }
     }
