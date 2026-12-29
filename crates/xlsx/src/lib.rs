@@ -57,7 +57,7 @@ pub use csv::{
     write_csv_with_min_columns, write_tsv,
 };
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
-pub use ods::read_ods;
+pub use ods::{read_ods, read_ods_with};
 pub use package::MAX_PART;
 pub use passthrough::{native_chart_sheet_omissions, native_workbook, rebase_links, slicers_left_out};
 pub use pivot_model::{

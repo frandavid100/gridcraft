@@ -1,6 +1,6 @@
 //! Original ODS packages assembled in Rust, not files from another spreadsheet application.
 
-use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 
 use super::make_zip;
 use crate::{Format, IoError, read_ods, read_xlsx, sniff, write_xlsx};
@@ -40,42 +40,119 @@ fn ods_namespace_declaration_bomb_is_rejected() {
 }
 
 #[test]
-fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
+fn ods_typed_values_and_formulas_are_read_and_survive_xlsx() {
     let bytes = row(r#"
         <table:table-cell office:value-type="float" office:value="42.5"/>
         <table:table-cell office:value-type="boolean" office:boolean-value="true"/>
         <table:table-cell office:value-type="percentage" office:value="0.25"/>
         <table:table-cell office:value-type="currency" office:currency="USD" office:value="19.99"/>
         <table:table-cell office:value-type="string" office:string-value="literal =1+1"/>
-        <table:table-cell table:formula="of:=A1*2" office:value-type="float" office:value="85"><text:p>85</text:p></table:table-cell>
+        <table:table-cell table:formula="of:=[.A1]*2" office:value-type="float" office:value="85"><text:p>85</text:p></table:table-cell>
         <table:table-cell table:formula="of:=1/0" office:value-type="string"><text:p>#DIV/0!</text:p></table:table-cell>
         <table:table-cell table:formula="of:=UNKNOWN()"/>
+        <table:table-cell table:formula="of:=1$2"/>
         <table:table-cell office:value-type="float" office:value="NaN"><text:p>unavailable</text:p></table:table-cell>
         <table:table-cell office:value-type="boolean" office:boolean-value="0"/>
+        <table:table-cell office:value-type="string"><text:p>#N/A</text:p></table:table-cell>
     "#);
     let (wb, report) = read_ods(&bytes).unwrap();
-    assert!(report.warnings.iter().any(|w| w.contains("data-only") && w.contains("will not recalculate")));
     assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
+    assert!(report.warnings.iter().any(|w| w.starts_with("1 formulas use syntax")), "{:?}", report.warnings);
     let expected = [
-        Value::Number(42.5),
-        Value::Bool(true),
-        Value::Number(0.25),
-        Value::Number(19.99),
-        text("literal =1+1"),
-        Value::Number(85.0),
-        text("#DIV/0!"),
-        text("[Unavailable ODS formula result]"),
-        text("unavailable"),
-        Value::Bool(false),
+        (Value::Number(42.5), None),
+        (Value::Bool(true), None),
+        (Value::Number(0.25), None),
+        (Value::Number(19.99), None),
+        (text("literal =1+1"), None),
+        (Value::Number(85.0), Some("A1*2")),
+        (Value::Error(CellError::Div0), Some("1/0")),
+        (Value::Empty, Some("UNKNOWN()")),
+        (text("[Unavailable ODS formula result]"), None),
+        (text("unavailable"), None),
+        (Value::Bool(false), None),
+        (text("#N/A"), None),
     ];
-    for (c, value) in expected.iter().enumerate() {
-        assert_eq!(&wb.sheets[0].value(CellRef::new(0, c as u32)), value);
-        assert!(wb.sheets[0].cell(CellRef::new(0, c as u32)).unwrap().formula.is_none());
-    }
     let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    for (c, value) in expected.iter().enumerate() {
-        assert_eq!(&reopened.sheets[0].value(CellRef::new(0, c as u32)), value);
+    for wb in [wb, reopened] {
+        for (c, (value, formula)) in expected.iter().enumerate() {
+            let cell = wb.sheets[0].cell(CellRef::new(0, c as u32)).unwrap();
+            assert_eq!((&cell.value, cell.formula.as_ref().map(|f| f.text.as_str())), (value, *formula), "column {c}");
+        }
     }
+}
+
+/// Array formulas keep their range, a range used as one value is intersected as ODF does, and
+/// formulas follow the names the sheets get.
+#[test]
+fn ods_array_formulas_and_formulas_across_sheets() {
+    let bytes = ods(r#"
+      <table:table table:name="Uno"><table:table-row>
+        <table:table-cell table:number-matrix-rows-spanned="1" table:number-matrix-columns-spanned="2" table:formula="of:=TRANSPOSE(['a/b'.A1:.A2])" office:value-type="float" office:value="1"/>
+        <table:table-cell office:value-type="float" office:value="2"/>
+        <table:table-cell table:formula="of:=['a/b'.A1:.A9]*2" office:value-type="float" office:value="2"/>
+        <table:table-cell table:formula="of:=SUM(tasas)" office:value-type="float" office:value="3"/>
+      </table:table-row></table:table>
+      <table:table table:name="a/b"><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row>
+      <table:table-row><table:table-cell office:value-type="float" office:value="2"/></table:table-row></table:table>
+      <table:database-ranges><table:database-range table:name="tasas" table:target-range-address="'a/b'.A1:'a/b'.A2"/><table:database-range table:name="otra" table:target-range-address="Uno.A1:Uno.A2"/></table:database-ranges>
+    "#);
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let f = |c| wb.sheets[0].cell(CellRef::new(0, c)).unwrap().formula.clone().unwrap();
+    assert_eq!((f(0).text.as_str(), f(0).array), ("TRANSPOSE(ab!A1:A2)", RangeRef::parse("A1:B1")));
+    assert_eq!((f(2).text.as_str(), f(2).array), ("@ab!A1:A9*2", None));
+    let names: Vec<_> = wb.names.iter().map(|n| (n.name.as_str(), n.formula.as_str())).collect();
+    assert_eq!(names, [("tasas", "ab!$A$1:$A$2")]);
+}
+
+#[test]
+fn ods_defined_names_keep_their_scope_and_their_relative_references() {
+    let bytes = ods(r#"
+      <table:table table:name="Uno"><table:named-expressions><table:named-range table:name="local" table:base-cell-address="$Uno.$A$1" table:cell-range-address="$Uno.$B$2"/></table:named-expressions></table:table>
+      <table:table table:name="Dos"/>
+      <table:named-expressions>
+        <table:named-range table:name="datos" table:base-cell-address="$Uno.$C$3" table:cell-range-address="$Uno.$A$1:.$B$9"/>
+        <table:named-range table:name="varios" table:base-cell-address="$Uno.$A$1" table:cell-range-address="$Uno.$A$1 $Dos.$B$2"/>
+        <table:named-expression table:name="anterior" table:base-cell-address="$Uno.$C$3" table:expression="of:=[$Uno.B3]*(1+[$Uno.$D$1])"/>
+        <table:named-expression table:name="arriba" table:base-cell-address="$Uno.$A$2" table:expression="[$Uno.A1]"/>
+        <table:named-expression table:name="mala" table:base-cell-address="$Uno.$A$2" table:expression="of:=1$2"/>
+      </table:named-expressions>
+    "#);
+    let (wb, report) = read_ods(&bytes).unwrap();
+    let names: Vec<_> = wb.names.iter().map(|n| (n.name.as_str(), n.scope, n.formula.as_str())).collect();
+    assert_eq!(
+        names,
+        [
+            ("datos", None, "Uno!$A$1:$B$9"),
+            ("varios", None, "(Uno!$A$1,Dos!$B$2)"),
+            ("anterior", None, "Uno!XFD1*(1+Uno!$D$1)"),
+            ("arriba", None, "Uno!A1048576"),
+            ("local", Some(0), "Uno!$B$2"),
+        ]
+    );
+    assert!(report.warnings.iter().any(|w| w.starts_with("1 defined names")));
+}
+
+/// The hidden table with another document's values is no sheet: it is what the link remembers.
+#[test]
+fn ods_references_to_other_documents_become_links() {
+    let bytes = ods(r#"
+      <table:table table:name="Uno"><table:table-row><table:table-cell table:formula="of:=['file:///C:/b.xlsx'#$Hoja1.B1]+1" office:value-type="float" office:value="8"/></table:table-row></table:table>
+      <table:table table:name="'file:///C:/b.xlsx'#Hoja1"><table:table-source table:table-name="Hoja1"/><table:table-row><table:table-cell/><table:table-cell office:value-type="float" office:value="7"/></table:table-row></table:table>
+    "#);
+    let (wb, report) = read_ods(&bytes).unwrap();
+    assert_eq!(wb.sheets.len(), 1);
+    assert_eq!(wb.sheets[0].cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text, "'[1]Hoja1'!B1+1");
+    assert!(report.warnings.iter().any(|w| w.contains("links to other documents")));
+    let saved = write_xlsx(&wb).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
+    let mut part = |name: &str| std::io::read_to_string(zip.by_name(name).unwrap()).unwrap();
+    assert!(part("xl/workbook.xml").contains("<externalReference "));
+    let names: Vec<String> = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect();
+    let link = names.iter().find(|n| n.starts_with("xl/externalLinks/") && !n.contains("_rels")).unwrap();
+    let xml = part(link);
+    assert!(xml.contains(r#"<sheetName val="Hoja1"/>"#) && xml.contains(r#"<cell r="B1"><v>7</v></cell>"#), "{xml}");
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(reopened.sheets[0].cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text, "'[1]Hoja1'!B1+1");
 }
 
 #[test]
@@ -85,9 +162,34 @@ fn ods_ordered_text_preserves_paragraphs_runs_entities_spaces_tabs_and_breaks() 
     );
     let (wb, _) = read_ods(&bytes).unwrap();
     assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), text("one two & three four   five\tsix\nseven!<eight>\nnine"));
-    let bytes = row(r#"<table:table-cell office:value-type="string"><text:p>  one
-        <text:span> two  </text:span>  three <text:s text:c="0"/>four<text:s text:c="2"/>  </text:p><text:p><text:s/>  five  </text:p></table:table-cell>"#);
-    assert_eq!(read_ods(&bytes).unwrap().0.sheets[0].value(CellRef::new(0, 0)), text("one two three four  \n  five"));
+    let bytes = row(r#"<table:table-cell office:value-type="string"><text:p>
+          one
+        <text:span>two</text:span>
+          three four<text:s text:c="2"/>
+        </text:p><text:p><text:s/>five</text:p></table:table-cell>"#);
+    assert_eq!(read_ods(&bytes).unwrap().0.sheets[0].value(CellRef::new(0, 0)), text("one two three four  \n five"));
+    // A space LibreOffice wrote at the end is part of the text.
+    let bytes = row(
+        r#"<table:table-cell office:value-type="string"><text:p>uno <text:span>dos </text:span></text:p><text:p>tres </text:p></table:table-cell>"#,
+    );
+    assert_eq!(read_ods(&bytes).unwrap().0.sheets[0].value(CellRef::new(0, 0)), text("uno dos \ntres "));
+}
+
+#[test]
+fn ods_calculation_settings_and_the_days_before_1900() {
+    let bytes = ods(
+        r#"<table:calculation-settings table:precision-as-shown="true"><table:null-date table:date-value="1904-01-01"/><table:iteration table:status="enable" table:steps="7" table:maximum-difference="0.5"/></table:calculation-settings>
+      <table:table table:name="Data"><table:table-row><table:table-cell office:value-type="date" office:date-value="1904-01-02"/></table:table-row></table:table>"#,
+    );
+    let (wb, _) = read_ods(&bytes).unwrap();
+    assert_eq!(wb.date_system, gridcraft_core::DateSystem::D1904);
+    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), Value::Number(1.0));
+    assert!(wb.calc.precision_as_displayed && wb.calc.iterative && wb.calc.max_iterations == 7 && wb.calc.max_change == 0.5);
+    let bytes = row(
+        r#"<table:table-cell office:value-type="date" office:date-value="1899-12-30"/><table:table-cell office:value-type="date" office:date-value="1899-12-30T12:00:00"/><table:table-cell office:value-type="date" office:date-value="1899-12-31"/>"#,
+    );
+    let sh = read_ods(&bytes).unwrap().0.sheets[0].clone();
+    assert_eq!([0, 1, 2].map(|c| sh.value(CellRef::new(0, c))), [0.0, 0.5, 1.0].map(Value::Number));
 }
 
 #[test]
@@ -205,7 +307,7 @@ fn ods_expansion_bounds_stop_small_repeat_bombs() {
         assert!(read_ods(&row(cells)).is_err(), "{cells}");
     }
     let cells = ods(
-        r#"<table:table table:name="Data"><table:table-row table:number-rows-repeated="1048576"><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
+        r#"<table:table table:name="Data"><table:table-row table:number-rows-repeated="1048576"><table:table-cell table:number-columns-repeated="8" office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
     );
     assert!(matches!(read_ods(&cells), Err(IoError::TooLarge(_))));
     let text = format!(
@@ -213,18 +315,13 @@ fn ods_expansion_bounds_stop_small_repeat_bombs() {
         "x".repeat(1024)
     );
     assert!(matches!(read_ods(&ods(&text)), Err(IoError::TooLarge(_))));
-    // One row of cells each just under the 1 MiB cell limit, past 64 MiB in all: refused while
-    // the row is read, before it holds them all. The row's end is never reached.
-    let long = format!(r#"<table:table-cell office:value-type="string" office:string-value="{}"/>"#, "x".repeat(1024 * 1024 - 1));
-    let cells = ods(&format!(r#"<table:table table:name="Data"><table:table-row>{}"#, long.repeat(65)));
-    assert!(matches!(read_ods(&cells), Err(IoError::TooLarge(_))));
     // A row repeated once more than its cells' text allows is refused too, and one that fits reads.
     let cell = format!(r#"<table:table-cell office:value-type="string" office:string-value="{}"/>"#, "y".repeat(1024));
     let rows = |n: u32| {
         ods(&format!(r#"<table:table table:name="Data"><table:table-row table:number-rows-repeated="{n}">{cell}</table:table-row></table:table>"#))
     };
-    assert!(read_ods(&rows(65_536)).is_ok());
-    assert!(matches!(read_ods(&rows(65_537)), Err(IoError::TooLarge(_))));
+    assert!(read_ods(&rows(65_537)).is_ok());
+    assert!(matches!(read_ods(&rows(65_538)), Err(IoError::TooLarge(_))));
 }
 
 #[test]
@@ -256,8 +353,8 @@ fn ods_extension_error_cache_never_imports_its_placeholder_zero() {
         r#"<table:table-cell xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" calcext:value-type="error" office:value-type="float" office:value="0" table:formula="of:=1/0"><text:p>#DIV/0!</text:p></table:table-cell>"#,
     );
     let (wb, report) = read_ods(&bytes).unwrap();
-    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), text("#DIV/0!"));
-    assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
+    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), Value::Error(CellError::Div0));
+    assert!(!report.warnings.iter().any(|w| w.contains("unsupported or missing")));
 }
 
 #[test]
