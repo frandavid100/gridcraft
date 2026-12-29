@@ -103,8 +103,7 @@ impl Styles {
     /// Notes the short dates among the data styles of `list`.
     fn dates(&mut self, list: Option<&El>) {
         for e in list.iter().flat_map(|l| l.children("number:date-style")) {
-            // One of a language of its own keeps that language's order.
-            if e.attr("number:automatic-order") != Some("true") || e.attr("number:language").is_some() {
+            if e.attr("number:automatic-order") != Some("true") {
                 continue;
             }
             let fields: Vec<&str> = e.elements().map(|f| f.name.as_str()).filter(|n| *n != "number:text").collect();
@@ -126,6 +125,10 @@ impl Styles {
                     _ => f.text().to_string(),
                 };
                 self.short_dates.insert(name.to_string(), e.elements().map(place).collect());
+                continue;
+            }
+            // One of a language of its own keeps that language's order.
+            if e.attr("number:language").is_some() {
                 continue;
             }
             if let Some(name) = e.attr("style:name")
