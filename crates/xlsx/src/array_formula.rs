@@ -139,9 +139,12 @@ fn remove_at(e: Expr) -> Expr {
 
 /// Rewrites the legacy cell formulas at `cells` (model sheet index, positions) to their
 /// dynamic-array reading, with `@` where Excel intersects. Runs once names and tables are loaded.
-pub(crate) fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>, functions: FunctionInfo) {
+///
+/// `odf` reads them as OpenDocument does: more functions take arrays ([`odf_array`]), and nothing
+/// inside such an argument is one value.
+pub(crate) fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>, functions: FunctionInfo, odf: bool) {
     // Defined names do not change during the pass: each is analysed once for all the cells.
-    let mut names = NameCache::default();
+    let mut names = NameCache { odf, ..NameCache::default() };
     for (si, positions) in cells {
         let Some(sheet) = wb.sheet(si) else { continue };
         let mut changed = Vec::new();
@@ -259,6 +262,8 @@ type NameKey = (String, Option<usize>, usize, bool);
 /// same with the cache as without it.
 #[derive(Default)]
 pub(crate) struct NameCache {
+    /// The formulas are an OpenDocument file's ([`apply_legacy`]).
+    odf: bool,
     map: HashMap<NameKey, NameInfo>,
     /// How many names were analysed (not found in the cache).
     pub(crate) analyses: usize,
@@ -687,7 +692,8 @@ impl<'a> Legacy<'a> {
         let mut kinds = Vec::with_capacity(args.len());
         let mut out = Vec::with_capacity(args.len());
         for (i, arg) in args.into_iter().enumerate() {
-            let param = param(&name, i, self.functions);
+            let odf = self.shared.odf;
+            let param = if odf && odf_array(&name, i) { Param::Array } else { param(&name, i, self.functions) };
             let arg_ctx = match param {
                 Param::Value | Param::Single => Ctx::Value,
                 Param::Ref | Param::First => Ctx::Ref,
@@ -698,7 +704,7 @@ impl<'a> Legacy<'a> {
                     Ctx::Array
                 }
             };
-            let arg_ctx = if ctx == Ctx::Array && (param != Param::Single || self.discarded) { Ctx::Array } else { arg_ctx };
+            let arg_ctx = if ctx == Ctx::Array && (param != Param::Single || self.discarded || odf) { Ctx::Array } else { arg_ctx };
             // A union argument, under the file's parentheses and any `@` the reader put on it.
             let mut operand = &arg;
             while let Expr::Paren(x) | Expr::Unary(UnOp::At, x) = operand {
@@ -971,6 +977,20 @@ fn param(name: &str, i: usize, functions: FunctionInfo) -> Param {
         n if user_function(n, functions) => Param::Ref,
         n if scalar_arg(n, i) && (host_function(n) || (functions.is_scalar_arg)(n, i)) => Param::Value,
         _ => Param::Ref,
+    }
+}
+
+/// The parameters LibreOffice evaluates as arrays in a formula that is not an array formula,
+/// besides the ones Excel does.
+fn odf_array(name: &str, i: usize) -> bool {
+    match name {
+        "MATCH" | "XMATCH" | "VLOOKUP" | "HLOOKUP" => i == 1,
+        "XLOOKUP" => i == 1 || i == 2,
+        "FORECAST" | "FORECAST.LINEAR" => i > 0,
+        "CORREL" | "COVAR" | "COVARIANCE.P" | "COVARIANCE.S" | "INTERCEPT" | "PEARSON" | "PROB" | "RSQ" | "SLOPE" | "STEYX" | "SUMX2MY2"
+        | "SUMX2PY2" | "SUMXMY2" | "FTEST" | "F.TEST" | "TTEST" | "T.TEST" => i < 2,
+        "MODE" | "MODE.SNGL" | "MODE.MULT" => true,
+        _ => false,
     }
 }
 

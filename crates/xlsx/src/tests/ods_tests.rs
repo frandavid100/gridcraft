@@ -473,7 +473,7 @@ fn cell_styles_with_their_parents() {
 
 #[test]
 fn the_short_date_of_a_language_has_two_digits_in_each_place() {
-    let automatic = r#"<number:date-style style:name="N30" number:automatic-order="true" number:format-source="language"><number:day/><number:text>/</number:text><number:month/><number:text>/</number:text><number:year/></number:date-style>
+    let automatic = r#"<number:date-style style:name="N30" number:language="es" number:automatic-order="true" number:format-source="language"><number:day/><number:text>/</number:text><number:month/><number:text>/</number:text><number:year/></number:date-style>
       <style:style style:name="ce1" style:family="table-cell" style:data-style-name="N30"/>"#;
     let cell = r#"<table:table table:name="A"><table:table-row><table:table-cell table:style-name="ce1" office:value-type="date" office:date-value="2017-12-01"/></table:table-row></table:table>"#;
     let (wb, _) = read_ods(&styled_package(STYLES, automatic, cell)).unwrap();
@@ -994,4 +994,65 @@ fn pictures_shapes_and_groups() {
     assert_eq!((diamond.kind, diamond.text.as_str()), (ShapeKind::Rectangle, "\nHola"));
     let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     assert_eq!((again.sheets[0].images.len(), again.sheets[0].shapes.len()), (1, 4));
+}
+
+/// LibreOffice saves the results of an array formula in the cells it fills: they are the formula's.
+#[test]
+fn the_results_of_an_array_formula_do_not_block_it() {
+    let bytes = ods(r#"<table:table table:name="A">
+      <table:table-row><table:table-cell table:number-matrix-rows-spanned="2" table:number-matrix-columns-spanned="2" table:formula="of:={1;2|3;4}" office:value-type="float" office:value="1"/><table:table-cell office:value-type="float" office:value="2"/><table:table-cell office:value-type="float" office:value="7"/></table:table-row>
+      <table:table-row><table:table-cell office:value-type="float" office:value="3"/><table:table-cell office:value-type="float" office:value="4"/><table:table-cell office:value-type="float" office:value="8"/></table:table-row>
+    </table:table>"#);
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let value = |r, c| wb.sheets[0].cells.get(CellRef::new(r, c)).map_or(Value::Empty, |c| c.value.clone());
+    assert_eq!([value(0, 1), value(1, 0), value(1, 1)], [Value::Empty, Value::Empty, Value::Empty]);
+    assert_eq!([value(0, 0), value(0, 2), value(1, 2)], [Value::Number(1.0), Value::Number(7.0), Value::Number(8.0)]);
+}
+
+#[test]
+fn names_that_are_addresses_in_a_wider_grid() {
+    let bytes = ods(r#"<table:table table:name="A"><table:table-row>
+        <table:table-cell table:formula="of:=FY2015+Rate2+num1!A1" office:value-type="float" office:value="1"/>
+        <table:table-cell table:formula="of:=FY2015*[.C1]" office:value-type="float" office:value="1"/>
+        <table:table-cell table:formula="of:=SUM(cat1)" office:value-type="float" office:value="1"/>
+      </table:table-row></table:table>
+      <table:named-expressions><table:named-expression table:name="FY2015" table:expression="of:=5"/><table:named-expression table:name="Rate2" table:expression="of:=7"/></table:named-expressions>
+      <table:database-ranges><table:database-range table:name="cat1" table:target-range-address="A.D1:A.D4"/></table:database-ranges>"#);
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let names: Vec<_> = wb.names.iter().map(|n| (n.name.as_str(), n.formula.as_str())).collect();
+    assert_eq!(names, [("_FY2015", "5"), ("Rate2", "7"), ("_cat1", "A!$D$1:$D$4")]);
+    assert_eq!(wb.sheets[0].cell(CellRef::new(0, 1)).unwrap().formula.as_ref().unwrap().text, "_FY2015*C1");
+}
+
+#[test]
+fn arguments_that_mean_something_else_in_excel() {
+    let formulas = [
+        ("CHISQDIST(1;2)", "CHISQ.DIST(1,2,TRUE)"),
+        ("FDIST(1;2;3)", "F.DIST(1,2,3,TRUE)"),
+        ("LOGNORMDIST(1)", "LOGNORMDIST(1,0,1)"),
+        ("LOGNORMDIST(1;2;3;FALSE())", "LOGNORM.DIST(1,2,3,FALSE())"),
+        ("BETADIST(1;2;3;0;4;TRUE())", "BETA.DIST(1,2,3,TRUE(),0,4)"),
+        ("DCOUNT([.A1];0;[.D1])", "DCOUNT(A1,,D1)"),
+        ("CEILING([.A1];[.B1])", "CEILING.MATH(A1,B1)"),
+        ("SUMPRODUCT([.A1:.A3]=2;(ISNUMBER([.B1:.B3]));[.C1:.C3])", "SUMPRODUCT(--(A1:A3=2),--(ISNUMBER(B1:B3)),C1:C3)"),
+        // What Excel evaluates as an array only in an array formula, LibreOffice always does.
+        ("SUMPRODUCT(IFERROR([.A1:.A3]*2;0))", "SUMPRODUCT(IFERROR(A1:A3*2,0))"),
+        ("MATCH(1;([.A1:.A3]=2)*([.B1:.B3]=3);0)", "MATCH(1,(A1:A3=2)*(B1:B3=3),0)"),
+        ("SUM([.A1:.A3]*2)", "SUM(@A1:A3*2)"),
+    ];
+    let cells: String =
+        formulas.iter().map(|(f, _)| format!(r#"<table:table-cell table:formula="of:={f}" office:value-type="float" office:value="1"/>"#)).collect();
+    let (wb, _) = read_ods(&row(&cells)).unwrap();
+    for (c, (f, expected)) in formulas.iter().enumerate() {
+        assert_eq!(wb.sheets[0].cell(CellRef::new(0, c as u32)).unwrap().formula.as_ref().unwrap().text, *expected, "{f}");
+    }
+}
+
+#[test]
+fn a_template_is_read_as_a_spreadsheet() {
+    let content = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><office:body><office:spreadsheet><table:table table:name="A"/></office:spreadsheet></office:body></office:document-content>"#;
+    let mime: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet-template";
+    let bytes = make_zip(&[("mimetype", mime), ("META-INF/manifest.xml", MANIFEST), ("content.xml", content.as_bytes())]);
+    assert_eq!(crate::sniff(&bytes), crate::Format::Ods);
+    assert_eq!(read_ods(&bytes).unwrap().0.sheets[0].name, "A");
 }

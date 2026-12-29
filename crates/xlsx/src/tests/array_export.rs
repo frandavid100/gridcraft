@@ -636,10 +636,10 @@ fn shared_name_analysis_of_names_defined_by_names_matches_fresh_in_both_orders()
             }
             let all: Vec<CellRef> = cells.iter().map(|(c, _)| *c).collect();
             if one_pass {
-                crate::array_formula::apply_legacy(&mut wb, vec![(0, all.clone())], crate::FunctionInfo::default());
+                crate::array_formula::apply_legacy(&mut wb, vec![(0, all.clone())], crate::FunctionInfo::default(), false);
             } else {
                 for c in &all {
-                    crate::array_formula::apply_legacy(&mut wb, vec![(0, vec![*c])], crate::FunctionInfo::default());
+                    crate::array_formula::apply_legacy(&mut wb, vec![(0, vec![*c])], crate::FunctionInfo::default(), false);
                 }
             }
             all.iter().map(|c| gridcraft_formula::print(&wb.sheets[0].cells.get(*c).unwrap().formula.as_ref().unwrap().expr_arc().unwrap())).collect()

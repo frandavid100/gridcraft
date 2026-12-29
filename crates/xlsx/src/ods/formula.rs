@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use gridcraft_core::{CellError, MAX_COLS, MAX_ROWS};
-use gridcraft_formula::{Anchor, Expr, RefKind, Reference, SheetSel};
+use gridcraft_formula::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, UnOp};
 use gridcraft_model::Formula;
 
 /// Why a formula is not translated. The cell keeps its saved result.
@@ -125,9 +125,9 @@ impl Translator<'_> {
             out.push_str(&p.text());
         }
         let f = checked(Formula::new(&out))?;
-        let rounding = pieces.iter().any(|p| matches!(p, Piece::Call(n) if n == "CEILING" || n == "FLOOR"));
+        let differs = pieces.iter().any(|p| matches!(p, Piece::Call(n) if DIFFERENT.contains(&n.as_str())));
         Ok(match f.expr() {
-            Some(e) if rounding => Formula::from_expr(e.map(&mut rounding_call)),
+            Some(e) if differs => Formula::from_expr(e.map(&mut call)),
             _ => f,
         })
     }
@@ -196,7 +196,7 @@ impl Translator<'_> {
                     } else if let Some((sheet, _)) = sheet {
                         self.sheet_name(sheet, after(sheet.len())).ok_or(Untranslated::Syntax)?
                     } else {
-                        (Piece::Operand(word.to_string()), tail)
+                        (Piece::Operand(name(word)), tail)
                     }
                 }
                 '(' => {
@@ -251,9 +251,9 @@ impl Translator<'_> {
         let end = rest.find(|c: char| !is_name_char(c) && c != '$').unwrap_or(rest.len());
         let word = rest.get(..end).filter(|w| !w.is_empty())?;
         let address = Address::parse(word).is_some_and(|a| a.row.is_some() && a.col.is_some_and(|(c, _)| c < MAX_COLS));
-        let word = if address { word.to_ascii_uppercase() } else { word.to_string() };
-        let name = self.sheets.get(sheet).map_or(sheet, String::as_str);
-        Some((Piece::Operand(format!("'{}'!{word}", name.replace('\'', "''"))), rest.get(end..)?))
+        let word = if address && tail.starts_with('!') { word.to_ascii_uppercase() } else { name(word) };
+        let sheet = self.sheets.get(sheet).map_or(sheet, String::as_str);
+        Some((Piece::Operand(format!("'{}'!{word}", sheet.replace('\'', "''"))), rest.get(end..)?))
     }
 
     /// A function's name in the model. One the engine does not have keeps its prefix, which says
@@ -347,17 +347,78 @@ fn checked(f: Formula) -> Result<Formula, Untranslated> {
     if f.expr.is_some() { Ok(f) } else { Err(Untranslated::Syntax) }
 }
 
-/// ODF rounds a negative number up in `CEILING` and down in `FLOOR` whatever the sign of the
-/// multiple, and takes a third argument, as Excel does in `CEILING.MATH` and `FLOOR.MATH`. With
-/// two arguments, the second a positive number, Excel's own `CEILING` and `FLOOR` agree.
-fn rounding_call(e: Expr) -> Expr {
-    match e {
-        Expr::Call(n, args) if n == "CEILING" || n == "FLOOR" => {
-            let same = matches!(args.as_slice(), [_, Expr::Number(_)]);
-            Expr::Call(if same { n } else { format!("{n}.MATH") }, args)
+/// Functions whose arguments mean something else than in the model ([`call`]).
+const DIFFERENT: &[&str] = &["CEILING", "FLOOR", "CHISQ.DIST", "F.DIST", "LOGNORMDIST", "BETADIST", "DCOUNT", "DCOUNTA", "SUMPRODUCT"];
+
+/// A call with the arguments the model's function takes for the same result.
+fn call(e: Expr) -> Expr {
+    let Expr::Call(n, mut args) = e else { return e };
+    let name = match (n.as_str(), args.as_slice()) {
+        // ODF rounds negative numbers as Excel's `.MATH` functions do.
+        ("CEILING" | "FLOOR", a) if !matches!(a, [_, Expr::Number(_)]) => format!("{n}.MATH"),
+        // The distribution is the cumulative one unless the formula says otherwise.
+        ("CHISQ.DIST", [_, _]) | ("F.DIST", [_, _, _]) => {
+            args.push(Expr::Bool(true));
+            n
         }
-        e => e,
+        ("LOGNORMDIST", [_]) => {
+            args.extend([Expr::Number(0.0), Expr::Number(1.0)]);
+            n
+        }
+        ("LOGNORMDIST", [_, _]) => {
+            args.push(Expr::Number(1.0));
+            n
+        }
+        ("LOGNORMDIST", [_, _, _, _]) => "LOGNORM.DIST".into(),
+        ("BETADIST", [_, _, _, _, _, _]) => {
+            args[3..].rotate_right(1);
+            "BETA.DIST".into()
+        }
+        // The field 0 counts the records that match, as none does in Excel.
+        ("DCOUNT" | "DCOUNTA", [_, Expr::Number(field), _]) if *field == 0.0 => {
+            args[1] = Expr::Missing;
+            n
+        }
+        // It counts what is true as 1, and Excel's as nothing.
+        ("SUMPRODUCT", _) => {
+            args = args.into_iter().map(|a| if logical(&a) { number_of(a) } else { a }).collect();
+            n
+        }
+        _ => n,
+    };
+    Expr::Call(name, args)
+}
+
+/// Whether `e` gives only TRUE, FALSE and errors.
+fn logical(e: &Expr) -> bool {
+    match e {
+        Expr::Paren(e) => logical(e),
+        Expr::Binary(op, ..) => matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+        Expr::Call(n, _) => {
+            matches!(n.as_str(), "ISNUMBER" | "ISTEXT" | "ISBLANK" | "ISERROR" | "ISERR" | "ISNA" | "ISLOGICAL" | "ISNONTEXT" | "NOT" | "EXACT")
+        }
+        _ => false,
     }
+}
+
+/// `--e`.
+fn number_of(e: Expr) -> Expr {
+    let e = if matches!(e, Expr::Binary(..)) { Expr::Paren(Box::new(e)) } else { e };
+    let minus = |e| Expr::Unary(UnOp::Neg, Box::new(e));
+    minus(minus(e))
+}
+
+/// A defined name as the workbook has it. Excel's grid has more columns than LibreOffice's used
+/// to, so a name such as `FY2015` is a cell's address there: Excel puts a `_` before it.
+pub(super) fn name(word: &str) -> String {
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let upper = word.to_ascii_uppercase();
+    let cell = !word.contains('$') && Address::parse(word).is_some_and(|a| a.row.is_some() && a.col.is_some_and(|(c, _)| c < MAX_COLS));
+    let numbered = match upper.strip_prefix('R') {
+        Some(r) => r.split_once('C').map_or(digits(r), |(r, c)| digits(r) && digits(c)),
+        None => upper.strip_prefix('C').is_some_and(digits),
+    };
+    if cell || numbered { format!("_{word}") } else { word.to_string() }
 }
 
 /// Puts each union chain (`a~b~c`) in parentheses, where the model reads `,` as the union, unless

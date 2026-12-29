@@ -23,7 +23,7 @@ use std::sync::Arc;
 use craft_xml::El;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_formula::{Expr, RefKind, Reference};
-use gridcraft_model::{DefinedName, Formula, Workbook};
+use gridcraft_model::{Cell, DefinedName, Formula, Workbook};
 
 use self::content::{Pending, Table};
 use self::formula::{Translator, Untranslated};
@@ -32,6 +32,8 @@ use crate::read::SheetNames;
 use crate::{FunctionInfo, IoError, LeftOut, ReadReport};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
+/// A template (`.ots`), the same inside.
+const TEMPLATE_MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet-template";
 
 /// Reads only the small, exact mimetype entry, including when the ZIP uses compression.
 /// Looking at a filename or at arbitrary bytes inside the archive is not sufficient.
@@ -41,11 +43,11 @@ pub(crate) fn has_mimetype(bytes: &[u8]) -> bool {
         return false;
     }
     let Ok(mut file) = zip.by_name("mimetype") else { return false };
-    if file.size() != MIME.len() as u64 {
+    if file.size() > TEMPLATE_MIME.len() as u64 {
         return false;
     }
     let mut value = Vec::new();
-    (&mut file).take(MIME.len() as u64 + 1).read_to_end(&mut value).is_ok() && value == MIME
+    (&mut file).take(TEMPLATE_MIME.len() as u64 + 1).read_to_end(&mut value).is_ok() && (value == MIME || value == TEMPLATE_MIME)
 }
 
 /// Imports an OpenDocument spreadsheet, with the default [`FunctionInfo`].
@@ -132,7 +134,7 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     }
     // ODF calculates a cell formula as Excel did before dynamic arrays: a range where one value is
     // expected stands for the cell on the formula's own row or column.
-    crate::array_formula::apply_legacy(&mut wb, legacy, functions);
+    crate::array_formula::apply_legacy(&mut wb, legacy, functions, true);
 
     report.leave(LeftOut::Formats, body.formats_left);
     let pivots = body.parts.iter().filter(|e| e.name == "table:data-pilot-tables").flat_map(|e| e.children("table:data-pilot-table"));
@@ -167,8 +169,16 @@ fn formulas_of(wb: &mut Workbook, si: usize, formulas: Vec<Pending>, tr: &mut Tr
             Ok(f) if f.text.contains("GETPIVOTDATA(") => report.leave(LeftOut::PivotFormulas, 1),
             Ok(mut f) => {
                 f.array = p.array.map(|size| content::array_range(p.at, size));
-                if f.array.is_none() {
-                    plain.push(p.at);
+                match f.array {
+                    // The other cells show what the formula gives them, and hold nothing.
+                    Some(range) => {
+                        let shown: Vec<_> =
+                            sheet.cells.iter_range(range).filter(|(at, c)| *at != p.at && c.formula.is_none()).map(|(at, c)| (at, c.style)).collect();
+                        for (at, style) in shown {
+                            sheet.cells.set(at, Cell { style, ..Cell::default() });
+                        }
+                    }
+                    None => plain.push(p.at),
                 }
                 cell.formula = Some(Arc::new(f));
             }
@@ -202,7 +212,7 @@ fn names_of(parts: &[El], scope: Option<usize>, tr: &mut Translator<'_>, report:
             Ok(f) => {
                 let base = e.attr("table:base-cell-address").and_then(base_cell).unwrap_or_default();
                 out.push(DefinedName {
-                    name: name.to_string(),
+                    name: formula::name(name),
                     scope,
                     formula: rebase(f, base, CellRef::default()),
                     comment: String::new(),
@@ -325,7 +335,8 @@ fn database_names(parts: &[El], used: &HashSet<String>, defined: &[DefinedName],
     let mut out = vec![];
     for r in ranges {
         let (Some(name), Some(address)) = (r.attr("table:name"), r.attr("table:target-range-address")) else { continue };
-        let known = defined.iter().any(|d| d.scope.is_none() && d.name.eq_ignore_ascii_case(name));
+        let name = formula::name(name);
+        let known = defined.iter().any(|d| d.scope.is_none() && d.name.eq_ignore_ascii_case(&name));
         if known || !used.contains(&name.to_lowercase()) {
             continue;
         }
@@ -339,7 +350,7 @@ fn database_names(parts: &[El], used: &HashSet<String>, defined: &[DefinedName],
                 }
             }
             let formula = gridcraft_formula::print(&Expr::Ref(r));
-            out.push(DefinedName { name: name.to_string(), scope: None, formula, comment: String::new(), hidden: false });
+            out.push(DefinedName { name, scope: None, formula, comment: String::new(), hidden: false });
         }
     }
     out

@@ -150,7 +150,7 @@ pub(super) fn filters(parts: &[El], wb: &mut Workbook, sheets: &HashMap<String, 
     for r in ranges.filter(|r| r.attr("table:display-filter-buttons") == Some("true")) {
         let Some((Some(sheet), range)) = r.attr("table:target-range-address").and_then(area) else { continue };
         let Some(si) = sheets.get(&sheet).and_then(|n| wb.sheet_index(n)) else { continue };
-        let name = r.attr("table:name").unwrap_or_default();
+        let name = &super::formula::name(r.attr("table:name").unwrap_or_default());
         let criteria = r.child("table:filter").map(|f| criteria(f, report)).unwrap_or_default();
         let table = (!name.starts_with("__Anonymous_Sheet_DB__") && !named(name)).then(|| table(wb, si, name, range, &criteria)).flatten();
         let Some(sheet) = wb.sheet_mut(si) else { continue };

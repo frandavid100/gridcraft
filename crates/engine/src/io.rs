@@ -40,7 +40,7 @@ impl FileKind {
             "xlsx" | "xlsm" | "xltx" | "xltm" => FileKind::Xlsx,
             "xls" | "xlt" => FileKind::Xls,
             "xlsb" => FileKind::Xlsb,
-            "ods" => FileKind::Ods,
+            "ods" | "ots" => FileKind::Ods,
             "csv" => FileKind::Csv,
             "tsv" | "tab" | "txt" => FileKind::Tsv,
             ext if craft_gridcraft_format::is_extension(ext) => FileKind::Json,

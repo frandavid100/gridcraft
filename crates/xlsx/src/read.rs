@@ -727,7 +727,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     // Calls of LAMBDA names are spelled like the names (the parser upper-cases them).
     wb.apply_name_call_case();
     // Legacy formulas read as dynamic-array formulas with Excel's implicit `@`.
-    crate::array_formula::apply_legacy(&mut wb, legacy_formulas, functions);
+    crate::array_formula::apply_legacy(&mut wb, legacy_formulas, functions, false);
     wb.styles = cx.styles;
     wb.phonetics = cx.phonetics;
     crate::pivot::recover_cache_texts(&mut wb, functions.cell_text);
