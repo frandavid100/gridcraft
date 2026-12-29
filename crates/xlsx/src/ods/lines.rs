@@ -15,7 +15,7 @@ const DEFAULT_RUN: [u32; 2] = [1000, 256];
 const MAX_OUTLINE: u8 = 7;
 
 /// `table:table-column` or `table:table-row`, and how many it stands for.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Run {
     pub first: u32,
     pub count: u32,
@@ -84,7 +84,15 @@ impl Lines {
             let last = run.first + run.count - 1;
             self.header = Some((self.header.map_or(run.first, |h| h.0), last));
         }
-        self.runs.push(run);
+        // A group that has just started has its own runs, which closing it hides.
+        let starts = self.open.last() == Some(&self.runs.len());
+        // LibreOffice writes the last row of the sheet apart from the equal ones before it.
+        match self.runs.last_mut() {
+            Some(last) if Run { first: last.first, count: last.count, collapsed: last.collapsed, ..run } == *last && !run.collapsed && !starts => {
+                last.count += run.count;
+            }
+            _ => self.runs.push(run),
+        }
     }
 
     /// The default cell style of column `c`.
@@ -103,9 +111,11 @@ impl Lines {
         } else {
             sheet.default_col_width = default;
         }
+        // Every row from some point on hidden is what the sheet hides, not that of so many rows.
+        let rest = self.runs.last().filter(|r| self.row && r.hidden && r.count >= DEFAULT_RUN[0] && r.outline == 0);
         let mut left = false;
         let mut room = MAX_LINES;
-        for r in &self.runs {
+        for r in self.runs.iter().filter(|r| rest.is_none_or(|rest| rest.first != r.first)) {
             let px = r.line.size.map(|s| self.px(s));
             // A size the file calls fixed is kept as one, unless it is the whole sheet's.
             let custom = px.is_some() && !r.line.optimal && !(Some(r.first) == longest && px == Some(default));
@@ -134,6 +144,13 @@ impl Lines {
                 let info = LineInfo { collapsed: r.collapsed && i == r.first, ..info };
                 sheet_lines(sheet, self.row).insert(i, info);
             }
+        }
+        if let Some(rest) = rest {
+            // Only a row that is there can be shown.
+            for r in 0..rest.first {
+                sheet.rows.entry(r).or_default();
+            }
+            sheet.hide_other_rows();
         }
         left
     }

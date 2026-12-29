@@ -527,3 +527,14 @@ fn text_with_several_formats() {
         cell.rich_text().unwrap().spans().into_iter().map(|(t, r)| (t.to_string(), r.font.as_ref().is_some_and(|f| f.bold))).collect();
     assert_eq!(spans, [("uno ".to_string(), false), ("dos\ntres".into(), true), (" 4".into(), false)]);
 }
+
+#[test]
+fn hidden_rows_to_the_end_are_the_sheets() {
+    let bytes = ods(
+        r#"<table:table table:name="A"><table:table-row table:number-rows-repeated="3"><table:table-cell office:value-type="float" office:value="1"/></table:table-row><table:table-row table:number-rows-repeated="1048572" table:visibility="collapse"><table:table-cell/></table:table-row><table:table-row table:visibility="collapse"><table:table-cell/></table:table-row></table:table>"#,
+    );
+    let (wb, report) = read_ods(&bytes).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!([0, 2, 3, 1_048_575].map(|r| s.is_row_hidden(r)), [false, false, true, true]);
+    assert_eq!((s.rows.len(), report.warnings.len()), (3, 1), "{:?}", report.warnings);
+}

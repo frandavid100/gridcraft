@@ -2921,3 +2921,28 @@ fn issue_778_full_workbook_import_save_reopen_roundtrip() {
     let out_chart = read_part("xl/charts/chart1.xml");
     assert!(out_chart.contains("<c:numCache>") && out_chart.contains("<c:v>42.5</c:v>"), "{out_chart}");
 }
+
+/// Excel hides "all the rows below" by stating that rows are hidden unless the file writes them.
+#[test]
+fn rows_the_file_does_not_write_are_hidden_when_it_says_so() {
+    let mut wb = Workbook::new();
+    let s = wb.sheet_mut(0).unwrap();
+    s.cells.set(CellRef::new(0, 0), Cell::value(Value::Number(1.0)));
+    s.cells.set(CellRef::new(2, 0), Cell::value(Value::Number(3.0)));
+    s.rows.insert(1, LineInfo::default());
+    s.rows.insert(0, LineInfo::default());
+    s.rows.insert(2, LineInfo { size: Some(40.0), custom: true, ..Default::default() });
+    s.hide_other_rows();
+    for _ in 0..2 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let s = &wb.sheets[0];
+        assert_eq!([0, 1, 2, 3, 1_048_575].map(|r| s.row_height(r)), [20.0, 20.0, 40.0, 0.0, 0.0]);
+        assert_eq!([0, 2, 3, 1_048_575].map(|r| s.is_row_hidden(r)), [false, false, true, true]);
+        assert_eq!((s.rows.len(), s.shown_row_height()), (3, 20.0));
+    }
+    let s = wb.sheet_mut(0).unwrap();
+    s.show_rows(4, 5);
+    assert_eq!([3, 4, 5, 6].map(|r| s.row_height(r)), [0.0, 20.0, 20.0, 0.0]);
+    s.show_rows(7, 1_048_575);
+    assert_eq!([3, 4, 6, 7, 1_048_575].map(|r| s.row_height(r)), [0.0, 20.0, 0.0, 20.0, 20.0]);
+}

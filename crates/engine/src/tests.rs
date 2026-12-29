@@ -9579,6 +9579,7 @@ fn a_script_cannot_switch_windows() {
 mod chart_data;
 mod controls;
 mod equation;
+mod hidden_rows;
 mod json_golden;
 mod macros;
 mod manual_mode;

@@ -270,6 +270,16 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     if too_many_merges {
         cx.warn(format!("sheet \"{name}\" is damaged: more than {} merge cells", crate::xml::MAX_XML_NODES));
     }
+    // Before the rows, which state only what is not the sheet's default.
+    if let Some(fmt) = &sheet_part.features.format {
+        if let Some(px) = fmt.default_row_height.map(pt_to_px).filter(|px| *px > 0.0) {
+            sheet.default_row_height = px;
+        }
+        // The rows the file writes are then the only ones shown (`read_craft_row`).
+        if fmt.zero_height == Some(true) {
+            sheet.hide_other_rows();
+        }
+    }
     for row in &rows {
         read_craft_row(cx, &mut sheet, &mut st, row).map_err(craft_error)?;
     }
@@ -306,12 +316,6 @@ fn apply_craft_sheet_part(
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
     if let Some(fmt) = &sp.features.format {
-        if let Some(h) = fmt.default_row_height {
-            let px = pt_to_px(h);
-            if px > 0.0 {
-                sheet.default_row_height = px;
-            }
-        }
         if let Some(w) = fmt.default_col_width {
             let px = col_width_to_px(w);
             if w.is_finite() && (px > 0.0 || w == 0.0) {
@@ -848,6 +852,11 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
         }
     }
     info.hidden = row.hidden;
+    if let Some(height) = sheet.hidden_row_height
+        && !info.hidden
+    {
+        info.size = info.size.or(Some(height));
+    }
     info.outline = row.outline_level.min(7);
     info.collapsed = row.collapsed;
     if let Some(s) = row.style {

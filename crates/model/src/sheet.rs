@@ -162,6 +162,11 @@ pub struct Sheet {
     #[serde(skip)]
     pub xlsx_default_col_width: Option<f64>,
     pub default_row_height: f32,
+    /// The sheet hides every row that states nothing of its own (XLSX `zeroHeight`, how Excel
+    /// saves "hide all the rows below"): `default_row_height` is 0, every shown row has a size, and
+    /// this is the height a row gets when it is shown again. See [`Sheet::hide_other_rows`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_row_height: Option<f32>,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
@@ -262,6 +267,7 @@ impl Sheet {
             default_col_width: DEFAULT_COL_WIDTH,
             xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
+            hidden_row_height: None,
             merges: vec![],
             freeze: None,
             split_pane: None,
@@ -562,7 +568,60 @@ impl Sheet {
         }
     }
     pub fn is_row_hidden(&self, row: u32) -> bool {
-        self.rows.get(&row).is_some_and(|r| r.hidden)
+        match self.rows.get(&row) {
+            Some(r) => r.hidden || (r.size.is_none() && self.hidden_row_height.is_some()),
+            None => self.hidden_row_height.is_some(),
+        }
+    }
+    /// The height a shown row has when it states none.
+    pub fn shown_row_height(&self) -> f32 {
+        self.hidden_row_height.unwrap_or(self.default_row_height)
+    }
+    /// Hides every row without a [`LineInfo`] of its own. Shown rows get their size stated.
+    pub fn hide_other_rows(&mut self) {
+        if self.hidden_row_height.is_none() {
+            let height = std::mem::replace(&mut self.default_row_height, 0.0);
+            self.hidden_row_height = Some(height);
+            for r in self.rows.values_mut().filter(|r| !r.hidden && r.size.is_none()) {
+                r.size = Some(height);
+            }
+        }
+    }
+    /// Shows row `row`, whether it or the whole sheet was hidden.
+    pub fn show_row(&mut self, row: u32) {
+        let height = self.hidden_row_height;
+        let shown = match height {
+            Some(_) => Some(self.rows.entry(row).or_default()),
+            None => self.rows.get_mut(&row),
+        };
+        if let Some(r) = shown {
+            r.hidden = false;
+            if r.size.is_none_or(|s| s == 0.0) {
+                r.set_size(height);
+            }
+        }
+    }
+    /// Shows the rows `first..=last`. A span to the end of the sheet makes rows shown again unless
+    /// they say otherwise.
+    pub fn show_rows(&mut self, first: u32, last: u32) {
+        if let Some(height) = self.hidden_row_height
+            && last >= gridcraft_core::MAX_ROWS - 1
+        {
+            for r in (0..first).filter(|r| self.is_row_hidden(*r)).collect::<Vec<_>>() {
+                self.rows.entry(r).or_default().hidden = true;
+            }
+            self.default_row_height = height;
+            self.hidden_row_height = None;
+        }
+        if self.hidden_row_height.is_some() {
+            for r in first..=last {
+                self.show_row(r);
+            }
+        } else {
+            for r in self.rows.range(first..=last).map(|(r, _)| *r).collect::<Vec<_>>() {
+                self.show_row(r);
+            }
+        }
     }
     /// Whether `row` is hidden by an applied filter: a hidden row below the header of the
     /// sheet AutoFilter while it has criteria, or a hidden data row of a filtered table.

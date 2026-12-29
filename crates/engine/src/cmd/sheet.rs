@@ -268,6 +268,9 @@ fn cancel_copy_mode(s: &mut Session) {
 
 fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     if at == 0 {
+        if axis == Axis::Rows && sh.hidden_row_height.is_some() {
+            sh.show_rows(0, count - 1);
+        }
         return;
     }
     let prev = if axis == Axis::Rows { sh.rows.get(&(at - 1)).copied() } else { sh.cols.get(&(at - 1)).copied() };

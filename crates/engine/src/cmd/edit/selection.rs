@@ -121,7 +121,8 @@ pub(super) fn selection_move(s: &mut Session, p: &Json) -> Result<Json> {
             t = n;
             guard += 1;
         }
-        t
+        // Nothing shown that way: stay.
+        if sheet.is_row_hidden(t.row) || sheet.is_col_hidden(t.col) { from } else { t }
     };
     if let Some(m) = sheet.merge_at(to)
         && !extend

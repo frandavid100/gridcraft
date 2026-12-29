@@ -917,7 +917,12 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     if sh.rows.get(&row).is_some_and(|i| i.custom) {
         return;
     }
-    let default = sh.default_row_height;
+    let default = sh.shown_row_height();
+    let explicit = sh.hidden_row_height.is_some();
+    // A row the sheet hides stays so, whatever it holds.
+    if explicit && sh.is_row_hidden(row) {
+        return;
+    }
     // Fast path: rows of default-size, unwrapped content keep the default height.
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
@@ -929,7 +934,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
             && let Some(e) = shm.rows.get_mut(&row)
         {
             {
-                e.size = None;
+                e.size = explicit.then_some(default);
                 if *e == gridcraft_model::LineInfo::default() {
                     shm.rows.remove(&row);
                 }
@@ -976,7 +981,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     }
     let Some(shm) = wb.sheet_mut(si) else { return };
     let e = shm.rows.entry(row).or_default();
-    e.size = if (need - default).abs() < 0.5 { None } else { Some(need) };
+    e.size = if (need - default).abs() < 0.5 { explicit.then_some(default) } else { Some(need) };
     if *e == gridcraft_model::LineInfo::default() {
         shm.rows.remove(&row);
     }
