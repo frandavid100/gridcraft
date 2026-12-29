@@ -269,7 +269,7 @@ fn lower_chars(s: &str) -> Vec<char> {
 
 /// Whether the pattern contains an unescaped wildcard.
 pub(crate) fn has_wildcards(pattern: &str) -> bool {
-    tokenize(pattern).iter().any(|t| !matches!(t, Tok::Char(_))) || pattern.contains('~')
+    pattern.contains(['*', '?', '~'])
 }
 
 /// Case-insensitive whole-text match with `*`, `?` and `~` escapes.

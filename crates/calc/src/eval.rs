@@ -249,6 +249,17 @@ pub trait Host {
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         range.iter().map(|c| self.cell_value(sheet, c)).collect()
     }
+    /// [`Host::range_values`] as an array, which hosts can keep for the next formula that reads the
+    /// same block.
+    fn range_array(&mut self, sheet: usize, range: RangeRef) -> Option<Arc<Array>> {
+        let data = self.range_values(sheet, range);
+        Array::new(range.height() as usize, range.width() as usize, data).map(Arc::new)
+    }
+    /// The first column of a block given by [`Host::range_array`], or its first row, ready to
+    /// search, when the host keeps the block.
+    fn key_index(&mut self, _block: &Arc<Array>, _vertical: bool) -> Option<std::rc::Rc<gridcraft_functions::KeyIndex>> {
+        None
+    }
     /// Finds the smallest rectangle covering the non-empty cells of a block without reading its
     /// full grid. The outer `None` leaves the read to `range_values`. `Some(None)` means all blank.
     fn range_nonempty_bounds(&mut self, _sheet: usize, _range: RangeRef) -> Option<Option<RangeRef>> {
@@ -346,6 +357,9 @@ impl Ctx for FnCtx<'_, '_> {
     }
     fn random(&mut self) -> f64 {
         self.ev.host.random()
+    }
+    fn key_index(&mut self, table: &Arc<Array>, vertical: bool) -> Option<std::rc::Rc<gridcraft_functions::KeyIndex>> {
+        self.ev.host.key_index(table, vertical)
     }
     /// Excel's "formula as criteria": the formula is written for the first record, so its relative
     /// references move down to `record`'s row, and the database's labels name its fields.
@@ -561,8 +575,7 @@ impl<'h> Evaluator<'h> {
         if !self.spend((h as u64) * (w as u64)) {
             return Value::Error(CellError::Calc);
         }
-        let data = self.host.range_values(a.sheet, range);
-        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        self.host.range_array(a.sheet, range).map_or(Value::Error(CellError::Value), Value::Array)
     }
 
     /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's

@@ -70,6 +70,7 @@ pub(crate) mod engineering;
 pub(crate) mod ets;
 pub(crate) mod financial;
 pub(crate) mod info;
+mod key_index;
 pub(crate) mod lift;
 pub(crate) mod lookup;
 pub(crate) mod math;
@@ -80,6 +81,7 @@ pub(crate) mod text;
 pub(crate) mod util;
 
 pub use ets::Timeline;
+pub use key_index::KeyIndex;
 pub use stat::{aggregate_values, aggregate_values_k};
 
 /// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
@@ -141,6 +143,11 @@ pub trait Ctx {
     /// Calls that LAMBDA with `arg` (one group's values) and returns its single result; `None` when
     /// there is no lambda.
     fn call_lambda(&mut self, _arg: Value) -> Option<Value> {
+        None
+    }
+    /// The first column of `table`, or its first row, ready to search: for a table that other
+    /// formulas search too. `None` when it isn't known to be one.
+    fn key_index(&mut self, _table: &std::sync::Arc<Array>, _vertical: bool) -> Option<std::rc::Rc<KeyIndex>> {
         None
     }
 }

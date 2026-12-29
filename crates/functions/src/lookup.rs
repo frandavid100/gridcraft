@@ -9,7 +9,7 @@ use gridcraft_core::{Array, CellError, Value, col_to_letters, compare};
 
 use crate::criteria::{has_wildcards, lookup_equal};
 use crate::util::{R, arg, array_val, as_array, has, int, num, opt_bool, opt_int, opt_num, text, text_val};
-use crate::{Arg, Ctx, FnSpec};
+use crate::{Arg, Ctx, FnSpec, KeyIndex};
 
 // ---------------------------------------------------------------------------------------------
 // Search helpers
@@ -148,7 +148,15 @@ fn row(a: &Array, r: usize) -> Vec<Value> {
 // ---------------------------------------------------------------------------------------------
 // VLOOKUP / HLOOKUP / LOOKUP / MATCH
 
-fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
+/// The index of an argument's first column or row, when it has one.
+fn index_of(v: &Value, vertical: Option<bool>, c: &mut dyn Ctx) -> Option<std::rc::Rc<KeyIndex>> {
+    let Value::Array(a) = v else { return None };
+    // A vector is searched whichever way it runs.
+    let vertical = vertical.or_else(|| (a.rows == 1 || a.cols == 1).then_some(a.cols == 1))?;
+    c.key_index(a, vertical)
+}
+
+fn vh_lookup(args: &[Arg], vertical: bool, c: &mut dyn Ctx) -> R<Value> {
     let x = needle(args, 0)?;
     let table = as_array(&arg(args, 1)?.value);
     if let Value::Error(e) = &arg(args, 1)?.value {
@@ -161,11 +169,17 @@ fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     }
     let idx = (idx.trunc() as usize).saturating_sub(1);
     let approx = opt_bool(args, 3, true)?;
-    let (keys, len) = if vertical { (column(&table, 0), table.cols) } else { (row(&table, 0), table.rows) };
-    if idx >= len {
+    if idx >= if vertical { table.cols } else { table.rows } {
         return Err(CellError::Ref);
     }
-    let pos = if approx { bsearch_last(&x, &keys, false) } else { find_exact(&x, &keys, true, false) };
+    let pos = match index_of(&arg(args, 1)?.value, Some(vertical), c) {
+        Some(index) if approx => bsearch_last(&x, index.keys(), false),
+        Some(index) => index.first(&x, true),
+        None => {
+            let keys = if vertical { column(&table, 0) } else { row(&table, 0) };
+            if approx { bsearch_last(&x, &keys, false) } else { find_exact(&x, &keys, true, false) }
+        }
+    };
     let pos = pos.ok_or(CellError::NA)?;
     let v = if vertical { table.get(pos, idx) } else { table.get(idx, pos) };
     // An empty target stays blank, as in Excel: ISBLANK sees it as blank and `&` /
@@ -173,12 +187,12 @@ fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     Ok(v.cloned().unwrap_or(Value::Empty))
 }
 
-fn vlookup(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    vh_lookup(a, true)
+fn vlookup(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    vh_lookup(a, true, c)
 }
 
-fn hlookup(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    vh_lookup(a, false)
+fn hlookup(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    vh_lookup(a, false, c)
 }
 
 fn lookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
@@ -218,20 +232,19 @@ fn lookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
 }
 
-fn match_fn(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn match_fn(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let x = needle(args, 0)?;
     let av = &arg(args, 1)?.value;
     if let Value::Error(e) = av {
         return Err(*e);
     }
-    let hay = vector(&as_array(av)).ok_or(CellError::NA)?;
+    let index = index_of(av, None, c);
+    let hay = if index.is_some() { vec![] } else { vector(&as_array(av)).ok_or(CellError::NA)? };
     let mt = opt_num(args, 2, 1.0)?;
-    let pos = if mt == 0.0 {
-        find_exact(&x, &hay, true, false)
-    } else if mt > 0.0 {
-        bsearch_last(&x, &hay, false)
-    } else {
-        bsearch_last(&x, &hay, true)
+    let pos = match &index {
+        Some(index) if mt == 0.0 => index.first(&x, true),
+        None if mt == 0.0 => find_exact(&x, &hay, true, false),
+        index => bsearch_last(&x, index.as_ref().map_or(&hay, |i| i.keys()), mt < 0.0),
     };
     pos.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA)
 }
@@ -239,8 +252,9 @@ fn match_fn(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 // ---------------------------------------------------------------------------------------------
 // XLOOKUP / XMATCH
 
-/// Core XMATCH search: 0-based position in `hay`.
-fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Option<usize>> {
+/// Core XMATCH search: 0-based position in `hay`, or in the keys of `index` when there is one.
+fn xsearch(x: &Value, hay: &[Value], index: Option<&KeyIndex>, match_mode: i64, search_mode: i64) -> R<Option<usize>> {
+    let hay = index.map_or(hay, KeyIndex::keys);
     if !matches!(match_mode, -1..=2) || !matches!(search_mode, -2 | -1 | 1 | 2) {
         return Err(CellError::Value);
     }
@@ -277,7 +291,11 @@ fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Opt
         });
     }
     let reverse = search_mode == -1;
-    if let Some(p) = find_exact(x, hay, match_mode == 2, reverse) {
+    let exact = match index {
+        Some(index) if !reverse => index.first(x, match_mode == 2),
+        _ => find_exact(x, hay, match_mode == 2, reverse),
+    };
+    if let Some(p) = exact {
         return Ok(Some(p));
     }
     if match_mode == 0 || match_mode == 2 {
@@ -323,7 +341,7 @@ fn bsearch_exact(x: &Value, hay: &[Value], desc: bool) -> Option<usize> {
     if binary_order(v, x, desc) == Ordering::Equal { Some(p) } else { None }
 }
 
-fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn xlookup(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let x = xneedle(args, 0)?;
     let lv = &arg(args, 1)?.value;
     if let Value::Error(e) = lv {
@@ -335,7 +353,8 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
     let la = as_array(lv);
     let ra = as_array(rv);
-    let hay = vector(&la).ok_or(CellError::Value)?;
+    let index = index_of(lv, None, c);
+    let hay = if index.is_some() { vec![] } else { vector(&la).ok_or(CellError::Value)? };
     // Orientation: a column lookup returns rows of the return array; a row lookup returns columns.
     let vertical = if la.rows == 1 && la.cols == 1 { ra.rows == 1 || ra.cols != 1 } else { la.cols == 1 };
     if vertical && ra.rows != la.rows || !vertical && ra.cols != la.cols {
@@ -343,7 +362,7 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
     let mm = if has(args, 4) { opt_int(args, 4, 0)? } else { 0 };
     let sm = if has(args, 5) { opt_int(args, 5, 1)? } else { 1 };
-    match xsearch(&x, &hay, mm, sm)? {
+    match xsearch(&x, &hay, index.as_deref(), mm, sm)? {
         Some(p) => {
             if vertical {
                 let r = row(&ra, p);
@@ -369,16 +388,17 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
 }
 
-fn xmatch(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn xmatch(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let x = xneedle(args, 0)?;
     let lv = &arg(args, 1)?.value;
     if let Value::Error(e) = lv {
         return Err(*e);
     }
-    let hay = vector(&as_array(lv)).ok_or(CellError::Value)?;
+    let index = index_of(lv, None, c);
+    let hay = if index.is_some() { vec![] } else { vector(&as_array(lv)).ok_or(CellError::Value)? };
     let mm = if has(args, 2) { int(args, 2)? } else { 0 };
     let sm = if has(args, 3) { int(args, 3)? } else { 1 };
-    xsearch(&x, &hay, mm, sm)?.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA)
+    xsearch(&x, &hay, index.as_deref(), mm, sm)?.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA)
 }
 
 // ---------------------------------------------------------------------------------------------

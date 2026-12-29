@@ -14,6 +14,22 @@ const MAX_NESTED: usize = 64;
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
 /// evaluated again), however high Maximum Iterations is.
 const MAX_ITERATION_WORK: usize = 10_000_000;
+/// Most cells in the blocks kept for other formulas to read ([`Blocks`]).
+const MAX_KEPT_CELLS: usize = 8_000_000;
+
+/// Blocks read whole by more than one formula, as the thousands of VLOOKUPs of a column read the
+/// same table. Only settled values are kept: a cell calculated in a pass keeps its result.
+#[derive(Default)]
+struct Blocks {
+    /// `None` for one read once.
+    kept: HashMap<(usize, RangeRef), Option<std::sync::Arc<Array>>>,
+    /// The first columns and rows of kept blocks, by the block's address and whether it's a column.
+    keys: HashMap<(usize, bool), std::rc::Rc<gridcraft_functions::KeyIndex>>,
+    /// The addresses of the kept blocks.
+    shared: HashSet<usize>,
+    cells: usize,
+}
+
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
@@ -88,6 +104,10 @@ pub(super) struct PassHost<'a> {
     /// cell and last column; each value maps a last row to the block's result (`None`: the block
     /// has a formula, a Python cell, an error value or a spilled value, so every longer one has too).
     sums: HashMap<(usize, CellRef, u32), BlockSums>,
+    blocks: Blocks,
+    /// Moves when a value is read that isn't settled (the evaluation is being abandoned, or the
+    /// reference is circular) and when a spill comes or goes.
+    unsettled: u64,
     /// The kept results of the Python cells in the pass: a Python cell isn't evaluated, its
     /// result is laid out (an array spills from the cell, as a formula's does). Each one is in
     /// `pending` until it is laid out, so a formula that reads it first gets its new value.
@@ -143,6 +163,8 @@ impl<'a> PassHost<'a> {
             stack_top: 0,
             out_of_stack: false,
             sums: HashMap::default(),
+            blocks: Blocks::default(),
+            unsettled: 0,
             python: HashMap::default(),
             name_lookup: NameLookup::default(),
             one_shot: false,
@@ -321,6 +343,20 @@ impl PassHost<'_> {
         }
     }
 
+    /// A value that stands only while the formulas in progress are.
+    fn passing(&mut self, e: CellError) -> Value {
+        self.unsettled += 1;
+        Value::Error(e)
+    }
+
+    /// An array covers other cells, or no longer does: what was read there may have changed.
+    fn spill_moved(&mut self, a: &Array) {
+        if a.data.len() > 1 {
+            self.unsettled += 1;
+            self.blocks = Blocks::default();
+        }
+    }
+
     fn compute(&mut self, k: Key) -> Value {
         if let Some(v) = self.results.get(&k) {
             let v = v.clone();
@@ -341,7 +377,7 @@ impl PassHost<'_> {
             if self.depth >= MAX_NESTED && !self.in_progress.contains(&k) && !self.waiting.contains(&k) {
                 self.also.push(k);
             }
-            return Value::Error(CellError::Calc);
+            return self.passing(CellError::Calc);
         }
         if self.in_progress.contains(&k) || self.waiting.contains(&k) {
             self.cycle = true;
@@ -352,11 +388,11 @@ impl PassHost<'_> {
             if self.cycle_seen.insert(k) {
                 self.cycles.push(k);
             }
-            return Value::Error(CellError::Circ);
+            return self.passing(CellError::Circ);
         }
         if self.depth >= MAX_NESTED {
             self.suspend = Some(k);
-            return Value::Error(CellError::Calc);
+            return self.passing(CellError::Calc);
         }
         if self.depth == 0 {
             self.stack_top = stack_position();
@@ -388,7 +424,7 @@ impl PassHost<'_> {
                 self.stack.pop();
             }
             self.taint = outer_taint;
-            return Value::Error(CellError::Calc);
+            return self.passing(CellError::Calc);
         }
         if self.suspend.is_some() {
             // Abandoned: `calculate` evaluates this formula again once the one it needs is done.
@@ -399,7 +435,7 @@ impl PassHost<'_> {
                 self.stack.pop();
             }
             self.taint = outer_taint;
-            return Value::Error(CellError::Calc);
+            return self.passing(CellError::Calc);
         }
         // Resolve the fallback before storing the value or letting dependents read it.
         let v = if let Some(saved) = saved {
@@ -468,6 +504,7 @@ impl PassHost<'_> {
                 // returns a scalar never reaches this arm, so it does not become an anchor.
                 self.spill_index.insert(k, a.rows, a.cols);
                 self.spills.insert(k, a.clone());
+                self.spill_moved(&a);
                 a.data.first().cloned().unwrap_or_default()
             }
             Value::Empty => Value::Number(0.0),
@@ -480,6 +517,8 @@ impl PassHost<'_> {
         // An array that can't spill is #SPILL! for the formulas evaluated after it in this pass too.
         let v = match self.spills.get(&k) {
             Some(a) if spill_blocked(self, k, a) => {
+                let a = a.clone();
+                self.spill_moved(&a);
                 self.spills.remove(&k);
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
@@ -503,6 +542,7 @@ impl PassHost<'_> {
                 if sane {
                     self.spill_index.insert(k, a.rows, a.cols);
                     self.spills.insert(k, a.clone());
+                    self.spill_moved(&a);
                     a.data.first().cloned().unwrap_or_default()
                 } else {
                     Value::Error(CellError::Spill)
@@ -512,6 +552,8 @@ impl PassHost<'_> {
         };
         let v = match self.spills.get(&k) {
             Some(a) if spill_blocked(self, k, a) => {
+                let a = a.clone();
+                self.spill_moved(&a);
                 self.spills.remove(&k);
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
@@ -680,6 +722,46 @@ impl Host for PassHost<'_> {
             return arr.get(dr, dc).cloned().unwrap_or_default();
         }
         self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_default()
+    }
+    fn range_array(&mut self, sheet: usize, range: RangeRef) -> Option<std::sync::Arc<Array>> {
+        let k = (sheet, range);
+        if let Some(Some(block)) = self.blocks.kept.get(&k) {
+            return Some(block.clone());
+        }
+        let (h, w) = (range.height() as usize, range.width() as usize);
+        let before = self.unsettled;
+        let data = self.range_values(sheet, range);
+        let block = std::sync::Arc::new(Array::new(h, w, data)?);
+        // Iterating, a formula's value changes from one pass to the next.
+        if !self.iterate && !self.one_shot && self.unsettled == before {
+            let again = self.blocks.kept.contains_key(&k);
+            let cells = if again { block.data.len() } else { 1 };
+            if self.blocks.cells.saturating_add(cells) > MAX_KEPT_CELLS {
+                self.blocks = Blocks::default();
+            }
+            if cells <= MAX_KEPT_CELLS {
+                self.blocks.cells += cells;
+                self.blocks.kept.insert(k, again.then(|| block.clone()));
+                if again {
+                    self.blocks.shared.insert(std::sync::Arc::as_ptr(&block) as usize);
+                }
+            }
+        }
+        Some(block)
+    }
+    fn key_index(&mut self, block: &std::sync::Arc<Array>, vertical: bool) -> Option<std::rc::Rc<gridcraft_functions::KeyIndex>> {
+        let k = (std::sync::Arc::as_ptr(block) as usize, vertical);
+        if let Some(index) = self.blocks.keys.get(&k) {
+            return Some(index.clone());
+        }
+        // Its address stands for a kept block only: another one's can be used again.
+        if !self.blocks.shared.contains(&k.0) {
+            return None;
+        }
+        let index = std::rc::Rc::new(gridcraft_functions::KeyIndex::new(block, vertical));
+        self.blocks.cells += if vertical { block.rows } else { block.cols };
+        self.blocks.keys.insert(k, index.clone());
+        Some(index)
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         let (h, w) = (range.height() as usize, range.width() as usize);
