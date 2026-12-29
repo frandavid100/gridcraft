@@ -573,11 +573,13 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             }
         };
         let mut external_pivots = vec![];
+        let mut origins = vec![];
         legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
             Ok(p) => {
                 sheet.pivots = p.tables;
                 external_pivots = p.external;
+                origins = p.origins;
             }
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => cx.warn(format!("PivotTables on sheet \"{name}\" could not be read: {e}")),
@@ -587,6 +589,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
         groups.extend(cx.groups.take().map(|g| (wb.sheets.len(), g)));
         kept.charts(&mut cx, &mut sheet);
+        kept.pivots(&mut cx, &rel.target, &mut sheet, origins);
         sheet.visibility = match se.attr("state") {
             Some("hidden") => Visibility::Hidden,
             Some("veryHidden") => Visibility::VeryHidden,
@@ -721,6 +724,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.styles = cx.styles;
     wb.phonetics = cx.phonetics;
     crate::pivot::recover_cache_texts(&mut wb, functions.cell_text);
+    crate::pivot::note_sources(&mut wb);
     if let Some(warning) = cx.google_sheets_fallbacks.warning() {
         // The file-open notice displays the first ordinary reader warning.
         cx.report.warn_first(warning);

@@ -147,6 +147,10 @@ impl PivotWriter {
     pub fn add_sheet(&mut self, wb: &Workbook, si: usize, out: &mut Out, rels: &mut Rels) {
         let Some(sheet) = wb.sheet(si) else { return };
         for (idx, pt) in sheet.pivots.iter().enumerate() {
+            if let Some(part) = out.kept.pivots.table(si, idx).cloned() {
+                crate::passthrough::write_kept_pivot(part, rels, out);
+                continue;
+            }
             let Some(cache) = build_cache(wb, pt, si, out.functions.cell_text) else { continue };
             let n = self.caches.len() as u32 + 1;
             // A kept data-model PivotTable already owns names in `xl/pivotCache/`, so the name is
@@ -236,7 +240,15 @@ fn relative_part(part: &str) -> &str {
 }
 
 /// Resolves a pivot source to (sheet, range including the header row, worksheetSource XML).
-fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Option<(usize, RangeRef, String)> {
+/// Where a PivotTable's source is.
+pub(super) struct Source {
+    pub sheet: usize,
+    pub range: RangeRef,
+    /// The attributes of its `<worksheetSource>`.
+    pub attrs: Vec<(&'static str, String)>,
+}
+
+pub(super) fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Option<Source> {
     let t = text.trim().trim_start_matches('=').trim();
     if t.is_empty() || depth > 4 {
         return None;
@@ -255,8 +267,8 @@ fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -
             && tb.name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
             && tb.name.starts_with(|c: char| c.is_alphabetic() || c == '_')
             && CellRef::parse(&tb.name).is_none();
-        let xml = if valid { format!("<worksheetSource name=\"{}\"/>", esc_attr(&tb.name)) } else { range_source_xml(&sh.name, r) };
-        return Some((si, r, xml));
+        let attrs = if valid { vec![("name", tb.name.clone())] } else { range_source(&sh.name, r) };
+        return Some(Source { sheet: si, range: r, attrs });
     }
     let (sheet, body) = gridcraft_core::split_sheet(t);
     if let Some(r) = RangeRef::parse(body) {
@@ -266,25 +278,20 @@ fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -
         };
         let sh = wb.sheet(si)?;
         let r = if r.is_full_cols() || r.is_full_rows() { r.intersection(&sh.used_range()?)? } else { r };
-        return Some((si, r, range_source_xml(&sh.name, r)));
+        return Some(Source { sheet: si, range: r, attrs: range_source(&sh.name, r) });
     }
     if sheet.is_none()
         && let Some(n) = wb.name(t, default_sheet)
     {
-        let (si, r, _) = resolve_source(wb, &n.formula.clone(), default_sheet, depth + 1)?;
-        let xml = if n.scope.is_none() {
-            format!("<worksheetSource name=\"{}\"/>", esc_attr(&n.name))
-        } else {
-            wb.sheet(si).map(|s| range_source_xml(&s.name, r))?
-        };
-        return Some((si, r, xml));
+        let Source { sheet: si, range: r, .. } = resolve_source(wb, &n.formula.clone(), default_sheet, depth + 1)?;
+        let attrs = if n.scope.is_none() { vec![("name", n.name.clone())] } else { wb.sheet(si).map(|s| range_source(&s.name, r))? };
+        return Some(Source { sheet: si, range: r, attrs });
     }
     None
 }
 
-fn range_source_xml(sheet: &str, r: RangeRef) -> String {
-    let name: String = sheet.chars().take(31).collect();
-    format!("<worksheetSource ref=\"{}\" sheet=\"{}\"/>", r.a1(), esc_attr(&name))
+fn range_source(sheet: &str, r: RangeRef) -> Vec<(&'static str, String)> {
+    vec![("ref", r.a1()), ("sheet", sheet.chars().take(31).collect())]
 }
 
 /// After a read, while each cache and its source still agree: every pivot's `cache_fields` as the
@@ -300,7 +307,7 @@ pub fn recover_cache_texts(wb: &mut Workbook, cell_text: CellText) {
                 if pt.cache_fields.is_empty() {
                     return None;
                 }
-                let (src, r, _) = resolve_source(wb, &pt.source, si, 0)?;
+                let Source { sheet: src, range: r, .. } = resolve_source(wb, &pt.source, si, 0)?;
                 let src = wb.sheet(src)?;
                 // Only the headers at the cached positions are compared.
                 let headers: Vec<String> =
@@ -421,7 +428,12 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
 }
 
 fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: CellText) -> Option<Cache> {
-    let (si, r, source_xml) = resolve_source(wb, &pt.source, pivot_sheet, 0)?;
+    let Source { sheet: si, range: r, attrs } = resolve_source(wb, &pt.source, pivot_sheet, 0)?;
+    let mut source_xml = String::from("<worksheetSource");
+    for (k, v) in attrs {
+        let _ = write!(source_xml, " {k}=\"{}\"", esc_attr(&v));
+    }
+    source_xml.push_str("/>");
     if r.count() > MAX_SOURCE_CELLS {
         return None;
     }

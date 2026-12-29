@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod chart_sheets;
 
-use crate::features::Chart;
+use crate::features::{Chart, PivotTable};
 use crate::sheet::Visibility;
 use crate::style::Style;
 
@@ -157,6 +157,23 @@ pub struct PreservedChart {
     pub parts: Vec<PreservedPart>,
 }
 
+/// A PivotTable the model holds, with its definition part as it was in the source file. What the
+/// model doesn't hold (item order, formats, grouping, the layout of the last refresh…) survives a
+/// save: the part and its cache are written back while the model's PivotTable still equals
+/// [`Self::table`], apart from its position and source, which are updated in them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreservedPivot {
+    /// The PivotTable as GridCraft read it.
+    pub table: PivotTable,
+    /// Its definition part.
+    pub part: PreservedPart,
+    /// Part name of its cache definition, kept with the workbook (no leading `/`).
+    pub cache: String,
+    /// A digest of the source's values when the file was read; `None` when the source can't be
+    /// found or is too large. The cache is stale once they change.
+    pub source: Option<u64>,
+}
+
 /// The XLSX custom table styles and the original formatting they refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PreservedTableStyles {
@@ -206,6 +223,8 @@ pub struct Preserved {
     pub sheets: Vec<PreservedSheet>,
     /// The original parts of the sheet's embedded charts (sheet owner only).
     pub charts: Vec<PreservedChart>,
+    /// The original parts of the sheet's PivotTables (sheet owner only).
+    pub pivots: Vec<PreservedPivot>,
     /// Content of the sheet's drawing part that is written back as it was: the anchors of grouped
     /// shapes in `elements`, with the drawing's `rels` they use and the `parts` behind those
     /// (sheet owner only).
@@ -224,6 +243,7 @@ impl Preserved {
             && self.vml.is_none()
             && self.sheets.is_empty()
             && self.charts.is_empty()
+            && self.pivots.is_empty()
             && self.drawing.is_none()
     }
     /// Total bytes held.
@@ -232,6 +252,7 @@ impl Preserved {
             .iter()
             .chain(self.vml.iter())
             .chain(self.charts.iter().flat_map(|c| c.parts.iter()))
+            .chain(self.pivots.iter().map(|p| &p.part))
             .fold(self.drawing.as_ref().map_or(0, |d| d.byte_len()), |n, p| n.saturating_add(p.data.len()))
     }
 }

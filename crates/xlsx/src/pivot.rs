@@ -26,6 +26,9 @@
 //! connection or loads the model, so it couldn't refresh it. [`read_pivots`] reports it instead,
 //! and `passthrough` keeps its PivotTable, cache and records parts unchanged (with the Data Model
 //! for a PivotTable on the model).
+//!
+//! A modelled PivotTable keeps its parts as well, and they are written back in place of new ones
+//! while the model still has it as it was read (see `kept`).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -43,10 +46,12 @@ use crate::write::{NS_MAIN, NS_REL, Out, Rels, XML_DECL, abs_range};
 use crate::xml::{El, esc_attr};
 use crate::{CellText, IoError};
 
+mod kept;
 mod names;
 mod read;
 mod write;
 
+pub use kept::{KeptPivots, note_sources};
 #[cfg(test)]
 pub(crate) use names::cached_names;
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};

@@ -24,6 +24,8 @@ pub struct KeptOut {
     /// only by id is written only when its cache is among them.
     pub(super) cache_ids: HashSet<u32>,
     patches: StylePatches,
+    /// The PivotTables written from their original parts.
+    pub(crate) pivots: crate::pivot::KeptPivots,
     /// One point budget for rechecking kept PivotChart caches throughout this save.
     chart_cache_budget: Option<crate::chart::ChartReadBudget>,
 }
@@ -536,6 +538,14 @@ pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels,
     drawing_rels.add("chart", &format!("/{name}"))
 }
 
+/// Writes the definition part of a kept PivotTable, whose cache the workbook has written.
+pub fn write_kept_pivot(part: PreservedPart, sheet_rels: &mut Rels, out: &mut Out) {
+    let name = out.kept.claim(&part.name);
+    let names = write_parts_named(out, std::slice::from_ref(&part), NameMap::from([(normalize(&part.name), name.clone())]));
+    debug_assert!(names.contains_key(&normalize(&part.name)));
+    sheet_rels.add("pivotTable", &format!("/{name}"));
+}
+
 /// Writes the parts of a sheet's kept groups ([`Preserved::drawing`]) and the drawing's
 /// relationships to them. Returns the groups' anchors, for the drawing part.
 pub fn write_groups(d: &Preserved, drawing_rels: &mut Rels, out: &mut Out) -> Vec<String> {
@@ -612,8 +622,14 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             .filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId"))
             .filter_map(|id| cache_of_id.get(&id).cloned()),
     );
-    let unused_caches: Vec<&PreservedRel> =
-        p.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]) && !used_caches.contains(&normalize(&r.target))).collect();
+    out.kept.pivots = crate::pivot::KeptPivots::new(wb);
+    let pivots = &out.kept.pivots;
+    let unused_caches: Vec<&PreservedRel> = p
+        .rels
+        .iter()
+        .filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]))
+        .filter(|r| !used_caches.contains(&normalize(&r.target)) && !pivots.uses(&normalize(&r.target)))
+        .collect();
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();
     dropped_ids.extend(unused_caches.iter().map(|r| r.id.as_str()));
     // Parts reached only by dropped chart sheets and pivot caches go with them.
@@ -631,7 +647,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             gone.remove(&n);
         }
     }
-    let parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
+    let parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).map(|q| pivots.cache(q)).collect();
     let rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
     let names = write_parts(out, &parts);
     let ids = attach(wb_rels, &rels, &names);

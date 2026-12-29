@@ -21,8 +21,6 @@
 //!
 //! Table-linked query parts are held by the table model because the table part is rewritten.
 //!
-//! Table-linked query parts are held by the table model because the table part is rewritten.
-//!
 //! On write, kept parts get fresh part names where needed and new relationship ids; the `r:id`s in
 //! kept XML are rewritten to match. Kept content is conservative:
 //! - Anything whose relationship graph reaches a part GridCraft reads and rewrites (worksheets,
@@ -39,6 +37,9 @@
 //! - An embedded chart's original XML is written back only while the model's chart still equals
 //!   what was read from it (its position aside) and every sheet its formulas name still exists;
 //!   otherwise GridCraft writes the chart from the model, as it does for charts it created.
+//! - The parts of a PivotTable GridCraft models are written back while the model's PivotTable still
+//!   equals what was read, its position and source aside (see `pivot::kept`); one that was edited
+//!   is written from the model, with a cache of its own.
 //! - Strict Open XML files are not passed through (their namespaces differ from what we write).
 //! - Sizes are bounded: per part and per workbook.
 
@@ -49,7 +50,8 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use gridcraft_model::{
-    Anchor, Chart, DroppedPart, Preserved, PreservedChart, PreservedPart, PreservedRel, PreservedSheet, PreservedXml, Sheet, Visibility, Workbook,
+    Anchor, Chart, DroppedPart, Preserved, PreservedChart, PreservedPart, PreservedPivot, PreservedRel, PreservedSheet, PreservedXml, Sheet,
+    Visibility, Workbook,
 };
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
@@ -58,22 +60,24 @@ use quick_xml::{NsReader, Reader, Writer, XmlVersion};
 
 use crate::IoError;
 use crate::package::{self, normalize};
-use crate::pivot::{CT_PIVOT_CACHE_DEF, CT_PIVOT_TABLE, ExternalPivot, KeptSource};
+use crate::pivot::{CT_PIVOT_CACHE_DEF, CT_PIVOT_CACHE_REC, CT_PIVOT_TABLE, ExternalPivot, KeptSource};
 use crate::read::Ctx;
 use crate::write::{NS_REL, Out, Rels, XML_DECL};
 use crate::xml::{self, esc_attr};
 
+mod edit;
 mod read;
 mod rebase;
 mod write;
 
+pub(crate) use edit::{edit, set};
 pub use read::{DrawingGroups, KeptReader};
 pub use rebase::{SheetKept, rebase_links};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
     KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, object_ids, workbook_elements,
-    write_groups, write_kept_chart, write_package_rels, write_workbook,
+    write_groups, write_kept_chart, write_kept_pivot, write_package_rels, write_workbook,
 };
 
 /// Most bytes kept for one workbook.

@@ -259,11 +259,13 @@ impl KeptReader {
             // Neither a damaged part nor one that doesn't fit may use up what the package allows to
             // be read: the sheets after this one still have to open.
             let left = self.budget.saturating_sub(bytes);
-            let limit = MAX_KEPT_PART.min(u64::try_from(left).unwrap_or(u64::MAX));
+            // The records of a pivot cache are a copy of its source, as large as the sheet it is on.
+            let most = if content_type == CT_PIVOT_CACHE_REC { MAX_KEPT_TOTAL as u64 } else { MAX_KEPT_PART };
+            let limit = most.min(u64::try_from(left).unwrap_or(u64::MAX));
             let data = match cx.pkg.read_optional_limited(&name, limit) {
                 Ok(Some(d)) => d,
                 Ok(None) => return Err(format!("{name} is missing")),
-                Err(IoError::TooLarge(_)) if limit < MAX_KEPT_PART => {
+                Err(IoError::TooLarge(_)) if limit < most => {
                     return Err(format!("it is too large: {name} has more bytes than can still be kept (only {left} are left)"));
                 }
                 Err(e) => {
@@ -491,6 +493,34 @@ impl KeptReader {
         if !kept.is_empty() {
             let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
             p.charts = kept;
+            sheet.preserved = Some(Arc::new(p));
+        }
+    }
+
+    /// Keeps the definition part of each PivotTable read into `sheet` from the sheet part `part`,
+    /// with the table as read (`origins`, by its id), and its cache with the workbook. One that
+    /// can't be kept is written from the model on save.
+    pub fn pivots(&mut self, cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet, origins: Vec<(u32, ExternalPivot)>) {
+        if !self.on || origins.is_empty() {
+            return;
+        }
+        let rels = raw_rels(cx, part).unwrap_or_default();
+        let mut kept = vec![];
+        for (id, origin) in origins {
+            let Some(table) = sheet.pivots.iter().find(|pt| pt.id == id) else { continue };
+            let Some(r) = rels.iter().find(|r| r.id == origin.rel_id && !r.external) else { continue };
+            let cache = HashSet::from([normalize(&origin.cache_part)]);
+            let Ok(parts) = self.closure(cx, r, &cache, PIVOT_TABLE_GRAPH) else { continue };
+            if let [part] = parts.as_slice() {
+                kept.push(PreservedPivot { table: table.clone(), part: part.clone(), cache: origin.cache_part.clone(), source: None });
+                if !self.pivot_caches.iter().any(|(c, _)| normalize(c) == normalize(&origin.cache_part)) {
+                    self.pivot_caches.push((origin.cache_part, origin.source));
+                }
+            }
+        }
+        if !kept.is_empty() {
+            let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
+            p.pivots = kept;
             sheet.preserved = Some(Arc::new(p));
         }
     }

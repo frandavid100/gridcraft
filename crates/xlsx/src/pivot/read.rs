@@ -43,6 +43,8 @@ pub enum KeptSource {
     Connection,
     /// The workbook's Data Model (Power Pivot), through its model connection.
     DataModel,
+    /// This workbook: a PivotTable that is modelled, or one of a kind that isn't.
+    Workbook,
 }
 
 impl KeptSource {
@@ -51,6 +53,7 @@ impl KeptSource {
             KeptSource::OtherWorkbook => "another workbook",
             KeptSource::Connection => "a data connection",
             KeptSource::DataModel => "the workbook's Data Model",
+            KeptSource::Workbook => "a source GridCraft doesn't support",
         }
     }
 }
@@ -71,6 +74,8 @@ pub struct ExternalPivot {
 pub struct SheetPivots {
     pub tables: Vec<PivotTable>,
     pub external: Vec<ExternalPivot>,
+    /// Where each of `tables` was read from, by its id: its original parts are kept too.
+    pub origins: Vec<(u32, ExternalPivot)>,
 }
 
 /// Workbook-level pivot cache lookup, filled from `<pivotCaches>`; caches are parsed once.
@@ -131,6 +136,14 @@ fn item_label_el(e: &El, sys: DateSystem) -> String {
     }
 }
 
+/// The relationship kinds of a cache's link to another workbook.
+const EXTERNAL_LINKS: [&str; 6] = ["externalLinkPath", "xlPathMissing", "xlStartup", "xlAlternateStartup", "xlLibrary", "externalLink"];
+
+/// The cache of PivotTables that are kept as they are.
+fn unmodelled(source: KeptSource) -> Option<CacheIn> {
+    Some(CacheIn { source: String::new(), fields: vec![], kept: Some(source) })
+}
+
 fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &HashMap<u32, bool>) -> Option<CacheIn> {
     // A cache that can't be read loses its PivotTable: say so instead of dropping it silently.
     // An oversized cache is refused before it inflates, so warning and opening the rest is safe.
@@ -163,38 +176,32 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
             cx.warn("a PivotTable's data connection is not in the workbook; kept as plain cells");
             return None;
         };
-        let kept = if model { KeptSource::DataModel } else { KeptSource::Connection };
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(kept) });
+        return unmodelled(if model { KeptSource::DataModel } else { KeptSource::Connection });
     }
     if ty != "worksheet" {
-        cx.warn(format!("PivotTables with a data source of type \"{ty}\" are not supported; kept as plain cells"));
-        return None;
+        return unmodelled(KeptSource::Workbook);
     }
     let ws = src.and_then(|s| s.child("worksheetSource"));
     // A source in another workbook: `r:id` names the cache's link to that workbook's path.
     if let Some(rid) = ws.and_then(|w| w.attr("id")) {
-        let linked = cx.pkg.rels(part).ok().is_some_and(|rels| rels.iter().any(|r| r.id == rid && r.external && r.kind == "externalLinkPath"));
+        // Excel gives the link another type when it doesn't find the workbook (`xlPathMissing`).
+        let linked =
+            cx.pkg.rels(part).ok().is_some_and(|rels| rels.iter().any(|r| r.id == rid && r.external && EXTERNAL_LINKS.contains(&r.kind.as_str())));
         if !linked {
             cx.warn("a PivotTable's source is in another workbook that its cache doesn't name; kept as plain cells");
             return None;
         }
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(KeptSource::OtherWorkbook) });
+        return unmodelled(KeptSource::OtherWorkbook);
     }
     let source = match ws {
         Some(w) if w.attr("name").is_some_and(|n| !n.trim().is_empty()) => w.attr("name").unwrap_or("").trim().to_string(),
         Some(w) => {
             let r = w.attr("ref").map(|r| r.replace('$', "")).and_then(|r| RangeRef::parse(&r));
-            let Some(r) = r else {
-                cx.warn("a PivotTable's source reference is missing or invalid; kept as plain cells");
-                return None;
-            };
+            let Some(r) = r else { return unmodelled(KeptSource::Workbook) };
             let sheet = w.attr("sheet").filter(|s| !s.is_empty()).unwrap_or(sheet_name);
             format!("{}!{}", quote_sheet(sheet), abs_range(&r))
         }
-        None => {
-            cx.warn("a PivotTable's cache has no worksheet source; kept as plain cells");
-            return None;
-        }
+        None => return unmodelled(KeptSource::Workbook),
     };
     let sys = cx.date_system;
     let mut fields = Vec::new();
@@ -227,8 +234,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
         cx.warn(format!("{part}: cache fields past {MAX_FIELDS} were dropped; its PivotTables may be incomplete"));
     }
     if fields.is_empty() {
-        cx.warn("a PivotTable's cache has no fields; kept as plain cells");
-        return None;
+        return unmodelled(KeptSource::Workbook);
     }
     Some(CacheIn { source, fields, kept: None })
 }
@@ -276,6 +282,7 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
         }
         if let Some(pt) = read_table(cx, &x, &cache, caches.next_id) {
             caches.next_id = caches.next_id.saturating_add(1);
+            out.origins.push((pt.id, ExternalPivot { rel_id: rel.id.clone(), cache_part, source: KeptSource::Workbook }));
             out.tables.push(pt);
         }
     }
