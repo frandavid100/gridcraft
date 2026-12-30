@@ -2207,6 +2207,53 @@ fn kept_charts_and_chart_sheets_follow_a_reference_edit() {
 }
 
 #[test]
+fn a_kept_chart_follows_however_its_references_are_written() {
+    let chart = formatted_chart_xml();
+    // However the reference is written; text that only looks like one stays.
+    let title = |text: &str| chart.replace("<c:f>Notes!$A$1</c:f>", text);
+    let renamed_title = |chart: &str| {
+        let (mut wb, _) = read_xlsx(&embedded_chart_package(chart, CHART_RELS)).unwrap();
+        wb.sheet_mut(1).unwrap().name = "Titles".into();
+        wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Notes", "Titles"));
+        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+        u.text(&written_chart(&u))
+    };
+    for text in ["<c:f>&#78;ote&#x73;!$A$1</c:f>", "<c:f><![CDATA[Notes!]]>$A$1</c:f>", "<c:f>Notes!<!-- > -->$A$1</c:f>"] {
+        assert_eq!(renamed_title(&title(text)), title("<c:f>Titles!$A$1</c:f>"), "{text}");
+    }
+    let quoted = "<!-- > <c:f>Notes!$A$1</c:f> --><c:f>";
+    assert_eq!(renamed_title(&chart.replace("<c:f>Notes!", &format!("{quoted}Notes!"))), chart.replace("<c:f>Notes!", &format!("{quoted}Titles!")));
+    // A reference that files spell another way, or that is left without a place, is written from
+    // the model.
+    let spill = renamed_title(&title("<c:f>_xlfn.ANCHORARRAY(Notes!$A$1)</c:f>"));
+    assert!(!spill.contains("Titles!") && !spill.contains("Notes!"), "{spill}");
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    wb.sheet_mut(1).unwrap().name = "#REF".into();
+    wb.rewrite_references(&|_, e| gridcraft_formula::adjust::delete_sheet(e, "Notes", &["Data".to_string(), "Notes".to_string()]));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    let written = u.text(&written_chart(&u));
+    assert!(!written.contains("#REF!"), "{written}");
+}
+
+#[test]
+fn a_chart_sheet_keeps_a_spill_as_files_spell_it() {
+    // The model has no chart to write in its place.
+    let (mut wb, _) = read_xlsx(&chartsheet_package()).unwrap();
+    let mut kept = wb.preserved.as_deref().unwrap().clone();
+    let names_data = |p: &gridcraft_model::PreservedPart| p.content_type.contains("chart") && p.data.windows(5).any(|w| w == b"Data!");
+    let part = kept.parts.iter_mut().find(|p| names_data(p)).unwrap();
+    let spill = String::from_utf8(part.data.to_vec()).unwrap().replace("Data!$A$1:$A$3", "_xlfn.ANCHORARRAY(Data!$A$1)");
+    assert!(spill.contains("ANCHORARRAY"), "{spill}");
+    part.data = spill.as_bytes().into();
+    wb.preserved = Some(std::sync::Arc::new(kept));
+    wb.sheet_mut(0).unwrap().name = "R & D".into();
+    wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Data", "R & D"));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    let moved = spill.replace("Data!$A$1", "'R &amp; D'!$A$1");
+    assert!(!u.find(moved.as_bytes()).is_empty());
+}
+
+#[test]
 fn a_kept_chart_with_a_reference_broken_in_the_file_is_kept() {
     let chart = formatted_chart_xml().replace("Notes!$A$1", "Gone!#REF!");
     let (wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
