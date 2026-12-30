@@ -375,6 +375,9 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     _ => {}
                 }
             }
+            if matches!(what, "all" | "formats") {
+                sh.clear_inherited_styles(whole, &skip);
+            }
             if matches!(what, "all" | "comments") {
                 sh.comments.retain(|c, _| !cleared(*c));
             }

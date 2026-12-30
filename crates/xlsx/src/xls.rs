@@ -257,6 +257,12 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut bool) -
             sheet.rows.insert(r, info);
         }
     }
+    // A cell without style in a row or column that has one shows none of it.
+    for at in s.cells.keys().map(|at| cell_ref(*at)) {
+        if sheet.cells.get(at).is_none() && sheet.inherited_style_id(at) != StyleId::DEFAULT {
+            sheet.set_style(at, StyleId::DEFAULT);
+        }
+    }
     if let Some(v) = s.view {
         sheet.show_formulas = v.show_formulas;
         sheet.show_gridlines = v.show_gridlines;

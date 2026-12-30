@@ -524,7 +524,45 @@ impl Sheet {
     /// Replaces content, removing any picture at this address. Style-only edits use set_style.
     pub fn set_cell(&mut self, c: CellRef, cell: Cell) {
         self.cell_pictures.remove(&c);
-        self.cells.set(c, cell);
+        self.store(c, cell);
+    }
+    /// Stores a cell. An empty one without style in a styled row or column has to be there to look
+    /// as it is.
+    fn store(&mut self, c: CellRef, cell: Cell) {
+        if cell.is_blank() && self.inherited_style_id(c) != StyleId::DEFAULT {
+            self.cells.keep(c, cell);
+        } else {
+            self.cells.set(c, cell);
+        }
+    }
+    /// Takes the style away from the cells of `r` that nothing is stored for, which show the one of
+    /// their row or column. Whole rows and columns lose their own.
+    pub fn clear_inherited_styles(&mut self, r: RangeRef, skip: &std::collections::BTreeSet<u32>) {
+        const MOST: usize = 1_000_000;
+        fn clear(lines: &mut BTreeMap<u32, LineInfo>, from: u32, to: u32) {
+            lines.range_mut(from..=to).for_each(|(_, line)| line.style = None);
+            lines.retain(|_, line| *line != LineInfo::default());
+        }
+        let styled = |lines: &BTreeMap<u32, LineInfo>, from: u32, to: u32| -> Vec<u32> {
+            lines.range(from..=to).filter(|(_, line)| line.style.is_some_and(|s| s != StyleId::DEFAULT)).map(|(i, _)| *i).collect()
+        };
+        if r.is_full_cols() && skip.is_empty() {
+            clear(&mut self.cols, r.start.col, r.end.col);
+        }
+        if r.is_full_rows() && skip.is_empty() {
+            clear(&mut self.rows, r.start.row, r.end.row);
+        }
+        let (rows, cols) = (styled(&self.rows, r.start.row, r.end.row), styled(&self.cols, r.start.col, r.end.col));
+        if rows.len() * r.width() as usize + cols.len() * r.height() as usize > MOST {
+            return;
+        }
+        let in_rows = rows.iter().flat_map(|&row| (r.start.col..=r.end.col).map(move |col| CellRef::new(row, col)));
+        let in_cols = cols.iter().flat_map(|&col| (r.start.row..=r.end.row).map(move |row| CellRef::new(row, col)));
+        for at in in_rows.chain(in_cols) {
+            if !skip.contains(&at.row) && self.cells.get(at).is_none() {
+                self.set_style(at, StyleId::DEFAULT);
+            }
+        }
     }
     pub fn remove_cell(&mut self, c: CellRef) -> Option<Cell> {
         self.cell_pictures.remove(&c);
@@ -547,7 +585,7 @@ impl Sheet {
     pub fn set_style(&mut self, c: CellRef, style: StyleId) {
         let mut cell = self.cells.get(c).cloned().unwrap_or_default();
         cell.style = style;
-        self.cells.set(c, cell);
+        self.store(c, cell);
     }
 
     // ---- geometry

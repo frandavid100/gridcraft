@@ -546,3 +546,23 @@ fn align_refuses_ids_that_are_not_an_array() {
     s.execute("arrange.group", json!({"kind": "shape"})).unwrap();
     assert_eq!((anchor_of(&s, shape), anchor_of(&s, equation)), before, "nothing moved");
 }
+
+/// Clearing the formats of a cell in a filled column leaves it without fill, as in Excel, and so
+/// does deleting the text of one that had none.
+#[test]
+fn clearing_a_cell_of_a_filled_column_leaves_it_plain() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("home.fillColor", json!({"range": "B:B", "color": "#CCFFCC"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B5", "input": "x"})).unwrap();
+    let plain = |s: &Session| {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        ["B2", "B3", "B5"].map(|cell| sh.style_id(CellRef::parse(cell).unwrap()) == gridcraft_model::StyleId::DEFAULT)
+    };
+    s.execute("edit.clearFormats", json!({"range": "A3:C5"})).unwrap();
+    assert_eq!(plain(&s), [false, true, true]);
+    s.execute("edit.clearContents", json!({"range": "B5"})).unwrap();
+    assert_eq!(plain(&s), [false, true, true]);
+    s.execute("edit.clearFormats", json!({"range": "B:B"})).unwrap();
+    assert_eq!(plain(&s), [true; 3]);
+}

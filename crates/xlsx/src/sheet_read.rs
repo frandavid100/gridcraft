@@ -64,6 +64,8 @@ struct RowState {
     /// The cell being read lost its shared formula to a copy limit: its cached value is kept, even
     /// inside an array range (where a formula's cached values otherwise give way to the spill).
     shared_copy_refused: bool,
+    /// The empty cells of the default style.
+    blanks: Vec<CellRef>,
     /// Cells and row properties read again where one was already read (see `read_craft_row`).
     repeated: u64,
     /// Cells placed out of column order or in another row's element.
@@ -302,6 +304,12 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     warn_row_state(cx, name, &st);
 
     apply_craft_sheet_part(cx, &sheet_part, &rels, name, too_many_merges, &mut sheet)?;
+    // A cell without style in a row or column that has one shows none of it. The columns are known now.
+    for at in std::mem::take(&mut st.blanks) {
+        if sheet.cells.get(at).is_none() && sheet.inherited_style_id(at) != gridcraft_model::StyleId::DEFAULT {
+            sheet.set_style(at, gridcraft_model::StyleId::DEFAULT);
+        }
+    }
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
@@ -1063,7 +1071,11 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     if long && formula.as_ref().is_none_or(|f| f.expr.is_none()) && matches!(value, Value::Text(_)) {
         st.long = st.long.saturating_add(1);
     }
-    sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style, py, rich });
+    let cell = Cell { value, formula: formula.map(Arc::new), style, py, rich };
+    if cell.is_blank() {
+        st.blanks.push(pos);
+    }
+    sheet.cells.set(pos, cell);
 }
 
 fn read_craft_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &CraftFormula, pos: CellRef, dynamic: bool) -> Option<Formula> {

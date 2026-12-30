@@ -51,6 +51,7 @@ mod table_styles;
 mod tablefilter;
 mod theme_formats;
 mod trendline_roundtrip;
+mod unstyled_cells;
 mod x14_rules;
 mod xls_dv_tests;
 mod xls_style_tests;

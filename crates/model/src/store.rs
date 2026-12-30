@@ -58,6 +58,11 @@ impl CellStore {
             self.remove(c);
             return;
         }
+        self.keep(c, cell);
+    }
+    /// Stores a cell even when it is empty and unstyled: one that keeps the look of its row or
+    /// column away.
+    pub fn keep(&mut self, c: CellRef, cell: Cell) {
         let band = Arc::make_mut(self.bands.entry(c.row / BAND).or_default());
         if band.rows.entry(c.row).or_default().insert(c.col, cell).is_none() {
             self.len += 1;
@@ -74,7 +79,7 @@ impl CellStore {
                 for (col, cell) in cols.iter() {
                     let at = CellRef::new(*row, *col);
                     if at.is_valid() {
-                        out.set(at, cell.clone());
+                        out.keep(at, cell.clone());
                     } else {
                         dropped += 1;
                     }
