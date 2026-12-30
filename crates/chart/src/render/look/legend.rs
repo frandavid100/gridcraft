@@ -18,7 +18,7 @@ type Stroke = Option<(Rgba, f32)>;
 /// The mark of an entry.
 pub(super) enum Key {
     Box(Option<Rgba>, Stroke),
-    Line { line: Stroke, dash: bool, marker: Option<MarkerLook>, color: Rgba },
+    Line { line: Stroke, dash: &'static [f32], marker: Option<MarkerLook>, color: Rgba },
 }
 
 pub(super) fn key_width(k: &Key, size: f32) -> f32 {
@@ -102,7 +102,7 @@ fn entries(chart: &Chart, data: &ChartData, look: &ChartLook) -> Vec<(String, Ke
         for s in data.series.iter().filter(|s| supports_trendline(s.kind)) {
             for t in &s.trendlines {
                 let name = t.spec.name.clone().unwrap_or_else(|| auto_name(t.spec.kind, &s.name));
-                out.push((name, Key::Line { line: Some((t.color, 1.5)), dash: true, marker: None, color: t.color }));
+                out.push((name, Key::Line { line: Some((t.color, 1.5)), dash: &[2.0, 1.0], marker: None, color: t.color }));
             }
         }
     }

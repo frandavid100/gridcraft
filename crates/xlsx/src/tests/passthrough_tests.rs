@@ -900,6 +900,20 @@ fn chartsheet_package_with_active(active: usize) -> Vec<u8> {
 /// Thousands of chart-sheet entries naming one chart sheet's relationship: its graph is walked
 /// and its charts parsed once when saving, not once per entry.
 #[test]
+fn chart_sheets_can_be_shown_as_sheets_of_one_page() {
+    let (wb, _) = read_xlsx(&chartsheet_package()).unwrap();
+    let own = crate::chart_sheets(&wb);
+    let kept: Vec<_> = wb.preserved.as_deref().unwrap().sheets.iter().map(|s| (s.name.clone(), s.before)).collect();
+    assert_eq!(own.iter().map(|s| (s.sheet.name.clone(), s.before)).collect::<Vec<_>>(), kept);
+    let sheet = &own[0].sheet;
+    // A Letter page on its side without its margins: 11 - 1.4 by 8.5 - 1.5 inches.
+    let a = sheet.charts[0].anchor;
+    assert_eq!((a.width.round(), a.height.round()), (922.0, 672.0));
+    assert!(crate::chart_look(&wb, sheet, &sheet.charts[0]).is_some());
+    assert_eq!(crate::with_chart_sheets(&wb).unwrap().sheets.len(), wb.sheets.len() + own.len());
+}
+
+#[test]
 fn chart_sheet_entries_sharing_a_graph_are_checked_once() {
     let bytes = chartsheet_package();
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -2018,7 +2032,7 @@ fn an_unedited_chart_has_the_look_and_the_shapes_of_its_file() {
     assert_eq!((val.min, val.max, val.format.as_deref(), val.grid.is_some()), (Some(0.0), Some(50.0), Some("0.0"), true));
     assert!(look.axes[0].cat.grid.is_none());
     let series = &look.series[0];
-    assert_eq!((series.area.line.dash, series.area.line.width), (true, Some(2.0)));
+    assert_eq!((series.area.line.dash, series.area.line.width), (&[4.0, 3.0][..], Some(2.0)));
     assert_eq!((series.points[0].at, series.points[0].area.fill), (1, Paint::Color([0xC0, 0, 0, 0xFF])));
 
     let shapes = crate::chart_shapes(sheet, &chart);

@@ -27,7 +27,8 @@ impl Paint {
 pub struct LineLook {
     pub paint: Paint,
     pub width: Option<f32>,
-    pub dash: bool,
+    /// Lengths of its dashes and of the gaps after them, in widths of the line. Empty when solid.
+    pub dash: &'static [f32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -60,7 +60,7 @@ const MAX_CHART_PRIMS: usize = 4_000_000;
 #[cfg(test)]
 use layout::bands;
 pub(crate) use layout::split_bands;
-pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
+pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range, printed_workbook};
 use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;
@@ -274,10 +274,11 @@ fn render_pdf_with_image_budget(
 fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Option<&'static str>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
+    let wb = printed_workbook(&d.wb, &opts);
+    let lays = layouts(&wb, &opts);
     let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
+    let pdf = render_pdf_with_image_budget(&wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
     let warning = missing_font_warning(&pdf);
     if let Some(warning) = warning {
         s.ui_requests.push(crate::UiRequest::Message(warning.into()));
@@ -319,13 +320,14 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "file.printPreview";
     let opts = PrintOptions::from_params(p, CMD)?;
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
+    let wb = printed_workbook(&d.wb, &opts);
+    let lays = layouts(&wb, &opts);
     let total: usize = lays.iter().map(|l| l.pages.len()).sum();
     let (first, last) = opts.page_span(total, CMD)?;
     let mut list = Vec::new();
     let mut n = 0usize;
     for lay in &lays {
-        let name = d.wb.sheet(lay.sheet).map(|s| s.name.clone()).unwrap_or_default();
+        let name = wb.sheet(lay.sheet).map(|s| s.name.clone()).unwrap_or_default();
         for (ri, ci) in &lay.pages {
             n += 1;
             if !(first..=last).contains(&n) {

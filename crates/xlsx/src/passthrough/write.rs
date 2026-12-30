@@ -339,7 +339,7 @@ impl WorkbookKept {
 }
 
 /// The part names reachable from `root` through kept parts' relationships (normalized).
-fn reachable(p: &Preserved, root: &PreservedRel) -> HashSet<String> {
+pub(super) fn reachable(p: &Preserved, root: &PreservedRel) -> HashSet<String> {
     let by_name: HashMap<String, &PreservedPart> = p.parts.iter().map(|q| (normalize(&q.name), q)).collect();
     let mut seen = HashSet::new();
     let mut queue = VecDeque::from([normalize(&root.target)]);
@@ -449,7 +449,7 @@ fn qualifiers_in(formula: &str) -> Vec<String> {
 /// refers only to sheets that exist (`false` when the relationship is missing): entries sharing one
 /// graph, under the same or different relationship ids, are analysed once, and only the verdict is
 /// kept, not the references it came from.
-fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: &mut HashMap<String, bool>) -> bool {
+pub(super) fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: &mut HashMap<String, bool>) -> bool {
     let same = |a: &str, b: &str| a.chars().take(31).collect::<String>().eq_ignore_ascii_case(&b.chars().take(31).collect::<String>());
     if wb.sheets.iter().any(|w| same(&w.name, &s.name)) {
         return false;

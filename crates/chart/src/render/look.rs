@@ -20,6 +20,8 @@ mod scale;
 const GREY: Rgba = [0x86, 0x86, 0x86, 0xFF];
 /// Height of a line of text, in parts of its size.
 const LINE: f32 = 1.2;
+/// A line with more dashes than this is drawn with those of the painter.
+const MOST_DASHES: f32 = 3000.0;
 
 /// Lays out and draws a chart as `look`, read from its file, says.
 pub fn render_look(chart: &Chart, data: &ChartData, look: &ChartLook, more: &LookData, size: (f32, f32), m: &dyn Measure) -> Vec<Prim> {
@@ -90,9 +92,45 @@ fn draw_box(ctx: &mut Ctx, b: Bx, look: &BoxLook, fill: Option<Rgba>, line: Opti
     ctx.out.push(Prim::Rect { x: b.x + half, y: b.y + half, w: b.w - 2.0 * half, h: b.h - 2.0 * half, fill, stroke, radius: 0.0 });
 }
 
-fn segment(ctx: &mut Ctx, pts: Vec<[f32; 2]>, (color, width): (Rgba, f32), dash: bool) {
-    if pts.len() >= 2 {
-        ctx.out.push(Prim::Line { pts, color, width, dash });
+fn segment(ctx: &mut Ctx, pts: Vec<[f32; 2]>, (color, width): (Rgba, f32), dash: &[f32]) {
+    if pts.len() < 2 {
+        return;
+    }
+    // A thin line has dashes that can be seen.
+    let unit = width.max(1.0);
+    let far = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let long: f32 = pts.windows(2).map(|w| if let [a, b] = w { far(*a, *b) } else { 0.0 }).sum();
+    let period = dash.iter().sum::<f32>() * unit;
+    let dashes = if period > 0.0 { long / period * dash.len() as f32 } else { 0.0 };
+    if dash.is_empty() || !dashes.is_finite() || dashes > MOST_DASHES {
+        ctx.out.push(Prim::Line { pts, color, width, dash: !dash.is_empty() });
+        return;
+    }
+    let mut lengths = dash.iter().map(|d| (d * unit).max(0.05)).cycle();
+    let mut left = lengths.next().unwrap_or(f32::INFINITY);
+    let mut on = true;
+    let mut piece: Vec<[f32; 2]> = pts.first().copied().into_iter().collect();
+    for w in pts.windows(2) {
+        let &[mut a, b] = w else { continue };
+        loop {
+            let d = far(a, b);
+            if d <= left {
+                left -= d;
+                piece.push(b);
+                break;
+            }
+            let t = left / d;
+            a = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            piece.push(a);
+            let done = std::mem::replace(&mut piece, vec![a]);
+            if on {
+                ctx.out.push(Prim::Line { pts: done, color, width, dash: false });
+            }
+            (on, left) = (!on, lengths.next().unwrap_or(f32::INFINITY));
+        }
+    }
+    if on && piece.len() >= 2 {
+        ctx.out.push(Prim::Line { pts: piece, color, width, dash: false });
     }
 }
 

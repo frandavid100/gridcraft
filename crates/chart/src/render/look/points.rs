@@ -165,7 +165,7 @@ pub(super) fn marker(ctx: &mut Ctx, [x, y]: [f32; 2], m: &MarkerLook, auto: Rgba
         (None, Some(s)) => {
             let mut pts = pts;
             pts.extend(pts.first().copied());
-            segment(ctx, pts, s, false);
+            segment(ctx, pts, s, &[]);
         }
         _ => {}
     };
@@ -186,7 +186,7 @@ pub(super) fn marker(ctx: &mut Ctx, [x, y]: [f32; 2], m: &MarkerLook, auto: Rgba
     };
     if let Some(s) = line {
         for [a, b, c, d] in strokes {
-            segment(ctx, vec![[x + a * r, y + b * r], [x + c * r, y + d * r]], s, false);
+            segment(ctx, vec![[x + a * r, y + b * r], [x + c * r, y + d * r]], s, &[]);
         }
     }
 }
@@ -331,7 +331,7 @@ fn along(
             if bars.caps && inside(to) == to {
                 let upright = (p[0] - q[0]).abs() < (p[1] - q[1]).abs();
                 let (dx, dy) = if upright { (4.0, 0.0) } else { (0.0, 4.0) };
-                segment(ctx, vec![[q[0] - dx, q[1] - dy], [q[0] + dx, q[1] + dy]], line, false);
+                segment(ctx, vec![[q[0] - dx, q[1] - dy], [q[0] + dx, q[1] + dy]], line, &[]);
             }
         }
     }

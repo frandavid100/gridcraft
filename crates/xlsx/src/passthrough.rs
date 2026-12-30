@@ -66,12 +66,14 @@ use crate::read::Ctx;
 use crate::write::{NS_REL, Out, Rels, XML_DECL};
 use crate::xml::{self, esc_attr};
 
+mod chart_sheets;
 mod edit;
 mod read;
 mod rebase;
 mod slicers;
 mod write;
 
+pub use chart_sheets::{ChartSheet, chart_sheets, with_chart_sheets};
 pub(crate) use edit::{edit, set};
 pub use read::{DrawingGroups, KeptKind, KeptReader, link_rels};
 pub use rebase::{SheetKept, rebase_links};

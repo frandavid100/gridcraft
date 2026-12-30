@@ -197,7 +197,20 @@ impl Reader<'_> {
         LineLook {
             paint: self.paint(e),
             width: e.attr_f64("w").map(|w| (w * PX_PER_EMU).clamp(0.0, 200.0) as f32),
-            dash: e.child_val("prstDash").is_some_and(|d| d != "solid") || e.child("custDash").is_some(),
+            dash: match e.child_val("prstDash") {
+                Some("dot") => &[1.0, 3.0],
+                Some("dash") => &[4.0, 3.0],
+                Some("lgDash") => &[8.0, 3.0],
+                Some("dashDot") => &[4.0, 3.0, 1.0, 3.0],
+                Some("lgDashDot") => &[8.0, 3.0, 1.0, 3.0],
+                Some("lgDashDotDot") => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
+                Some("sysDash") => &[3.0, 1.0],
+                Some("sysDot") => &[1.0, 1.0],
+                Some("sysDashDot") => &[3.0, 1.0, 1.0, 1.0],
+                Some("sysDashDotDot") => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                None if e.child("custDash").is_some() => &[4.0, 3.0],
+                _ => &[],
+            },
         }
     }
 

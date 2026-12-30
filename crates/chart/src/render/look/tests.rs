@@ -120,3 +120,10 @@ fn a_chart_of_any_size_and_values_is_drawn() {
         }
     }
 }
+
+#[test]
+fn dashes_follow_the_line_round_its_corners() {
+    let mut ctx = Ctx { out: vec![], m: &ApproxMeasure };
+    segment(&mut ctx, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], (RED, 1.0), &[4.0, 3.0]);
+    assert_eq!(lines(&ctx.out), [vec![[0.0, 0.0], [4.0, 0.0]], vec![[7.0, 0.0], [10.0, 0.0], [10.0, 1.0]], vec![[10.0, 4.0], [10.0, 8.0]]]);
+}

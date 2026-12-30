@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
 use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
@@ -331,6 +333,18 @@ fn title_span(t: Option<(u32, u32)>, max: u32) -> Option<(u32, u32)> {
     Some((a, b.min(max - 1).min(a.saturating_add(499))))
 }
 
+/// The workbook to print: `wb` with its chart sheets when all of it is asked for.
+pub fn printed_workbook<'a>(wb: &'a Workbook, opts: &PrintOptions) -> Cow<'a, Workbook> {
+    let whole = if opts.all_sheets { gridcraft_xlsx::with_chart_sheets(wb) } else { None };
+    whole.map_or(Cow::Borrowed(wb), Cow::Owned)
+}
+
+/// The chart sheet that sheet `si` of a [`printed_workbook`] is.
+fn chart_sheet(wb: &Workbook, si: usize) -> Option<&gridcraft_model::PreservedSheet> {
+    let sheet = wb.sheet(si).filter(|s| s.cells.is_empty() && s.charts.len() == 1)?;
+    wb.preserved.as_deref()?.sheets.iter().find(|p| p.name == sheet.name)
+}
+
 /// Paginates one sheet.
 pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_override: Option<RangeRef>) -> Option<SheetLayout> {
     let sh = wb.sheet(si)?;
@@ -351,6 +365,8 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
         }
     }
     let area = match range_override {
+        // One page with the chart, which is as large as it.
+        _ if chart_sheet(wb, si).is_some() => RangeRef::cell(CellRef::new(0, 0)),
         Some(r) => trim_full(wb, sh, r),
         None => print_range(wb, sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
@@ -494,11 +510,15 @@ pub fn page_break_bands(sh: &Sheet, lay: &SheetLayout) -> (Bands, Bands) {
 }
 
 /// Lays out every sheet a print command covers.
+///
+/// Chart sheets print where they are among the others when `wb` has them ([`printed_workbook`]).
 pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
     let mut out = Vec::new();
     let mut pages = 0usize;
     let sheets: Vec<usize> = if opts.all_sheets {
-        let visible: Vec<usize> = (0..wb.sheets.len()).filter(|i| wb.sheet(*i).is_some_and(|s| s.visibility == Visibility::Visible)).collect();
+        let mut visible: Vec<usize> = (0..wb.sheets.len()).filter(|i| wb.sheet(*i).is_some_and(|s| s.visibility == Visibility::Visible)).collect();
+        // A chart sheet goes before the sheet that follows it.
+        visible.sort_by_key(|i| chart_sheet(wb, *i).map_or((*i, 1), |s| (s.before, 0)));
         // Sheets left out of workbook printing are skipped, unless that would leave none. A range
         // given for the active sheet is asked for explicitly, so that sheet prints regardless.
         if visible.iter().all(|i| wb.sheet(*i).is_some_and(|s| s.print.excluded)) {
@@ -568,5 +588,21 @@ mod tests {
         let lay = layout_sheet(&wb, 0, &PrintOptions::default(), None).unwrap();
         assert_eq!((lay.area.end.row, lay.area.end.col), (MAX_ROWS - 1, MAX_COLS - 1));
         assert!(lay.pages.len() <= MAX_PAGES);
+    }
+
+    /// A chart sheet fills one page, before the sheet that follows it in its file.
+    #[test]
+    fn chart_sheets_print_in_their_place() {
+        let mut wb = Workbook::new();
+        wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::Number(1.0));
+        let chart = r#"{"id":1,"kind":"Line","anchor":{"cell":{"row":0,"col":0},"dx":0,"dy":0,"width":900,"height":600},"title":null,"series":[],"legend":"None","data_labels":false,"gridlines":false,"style":2,"x_title":null,"y_title":null,"source":null,"by_rows":false}"#;
+        let mut own = Sheet::new("Chart1");
+        own.charts.push(serde_json::from_str(chart).unwrap());
+        wb.sheets.push(std::sync::Arc::new(own));
+        let kept = gridcraft_model::PreservedSheet { name: "Chart1".into(), before: 0, ..Default::default() };
+        wb.preserved = Some(std::sync::Arc::new(gridcraft_model::Preserved { sheets: vec![kept], ..Default::default() }));
+        let all = layouts(&wb, &PrintOptions { all_sheets: true, ..Default::default() });
+        assert_eq!(all.iter().map(|l| (l.sheet, l.pages.len())).collect::<Vec<_>>(), [(1, 1), (0, 1)]);
+        assert_eq!(all[0].area, RangeRef::cell(CellRef::new(0, 0)));
     }
 }

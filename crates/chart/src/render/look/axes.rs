@@ -289,7 +289,7 @@ pub(super) fn draw_axis(ctx: &mut Ctx, a: &Axis, plot: Bx, whole: Bx, outside: [
         let to = if a.look.ticks.outside { out } else { 0.0 };
         if from != to {
             for t in &a.ticks {
-                segment(ctx, vec![point(*t, a.at, from), point(*t, a.at, to)], s, false);
+                segment(ctx, vec![point(*t, a.at, from), point(*t, a.at, to)], s, &[]);
             }
         }
     }
@@ -330,7 +330,7 @@ fn levels(ctx: &mut Ctx, a: &Axis, point: &dyn Fn(f64, f64, f32) -> [f32; 2]) {
             put(ctx, at, &[text], &t, (HAlign::Center, VAlign::Middle), if a.vertical { -90.0 } else { 0.0 });
             if let Some(s) = stroke(&a.look.line, Some(GREY), 1.0) {
                 for end in [*from, *to] {
-                    segment(ctx, vec![point(end, a.labels_at, 0.0), point(end, a.labels_at, (near + row) * sign)], s, false);
+                    segment(ctx, vec![point(end, a.labels_at, 0.0), point(end, a.labels_at, (near + row) * sign)], s, &[]);
                 }
             }
         }
@@ -417,6 +417,6 @@ pub(super) fn table(ctx: &mut Ctx, chart: &Chart, data: &ChartData, look: &Chart
         lines.extend([across(rows), across(1), down(x0, row), down(plot.right(), 0.0)]);
     }
     for l in lines {
-        segment(ctx, l, s, false);
+        segment(ctx, l, s, &[]);
     }
 }
