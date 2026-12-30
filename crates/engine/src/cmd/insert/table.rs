@@ -384,6 +384,54 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// Gives the tables of the sheet `si`, just copied, names and ids of their own: those of the copied
+/// sheet and a number, as Excel does. What the copy says of its tables follows them. They are not
+/// attached to the query or the XML map of the originals.
+pub(in crate::cmd) fn name_copied_tables(wb: &mut Workbook, si: usize) {
+    let Some(sheet) = wb.sheet(si).filter(|s| !s.tables.is_empty()) else { return };
+    let mut taken: std::collections::HashSet<String> =
+        wb.sheets.iter().flat_map(|s| s.tables.iter().map(|t| &t.name)).chain(wb.names.iter().map(|n| &n.name)).map(|n| n.to_lowercase()).collect();
+    let mut names: Vec<(String, String)> = vec![];
+    for t in &sheet.tables {
+        let base: String = t.name.chars().take(240).collect();
+        let name = (2u32..)
+            .flat_map(|k| [format!("{base}{k}"), format!("{base}_{k}")])
+            .find(|n| CellRef::parse(n).is_none() && !crate::cmd::formulas::is_r1c1(n) && !taken.contains(&n.to_lowercase()))
+            .unwrap_or_default();
+        taken.insert(name.to_lowercase());
+        names.push((t.name.clone(), name));
+    }
+    let mut id = wb.sheets.iter().flat_map(|s| s.tables.iter().map(|t| t.id)).max().unwrap_or(0);
+    let new = |old: &str| names.iter().find(|(o, _)| o.eq_ignore_ascii_case(old)).map(|(_, n)| n.clone());
+    let shadowed: Vec<bool> = names.iter().map(|(old, _)| wb.name(old, si).is_some()).collect();
+    if let Some(sheet) = wb.sheet_mut(si) {
+        for (t, (_, name)) in sheet.tables.iter_mut().zip(&names) {
+            id = id.saturating_add(1);
+            (t.id, t.name) = (id, name.clone());
+            (t.table_type, t.connection_id, t.query_table) = (None, None, None);
+        }
+        for s in &mut sheet.slicers {
+            s.table = new(&s.table).unwrap_or_else(|| std::mem::take(&mut s.table));
+        }
+    }
+    wb.rewrite_references(&|host, e| {
+        if host.sheet != Some(si) {
+            return e;
+        }
+        e.map(&mut |x| match x {
+            gridcraft_formula::Expr::Struct(mut st) => {
+                st.table = new(&st.table).unwrap_or(st.table);
+                gridcraft_formula::Expr::Struct(st)
+            }
+            gridcraft_formula::Expr::Name(n) => {
+                let at = names.iter().position(|(o, _)| o.eq_ignore_ascii_case(&n)).filter(|i| shadowed.get(*i) == Some(&false));
+                gridcraft_formula::Expr::Name(at.and_then(|i| names.get(i)).map_or(n, |(_, new)| new.clone()))
+            }
+            o => o,
+        })
+    });
+}
+
 pub(super) fn table_convert(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
     edit(s, |cx| {

@@ -171,7 +171,6 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             };
             sh.charts.iter_mut().for_each(fix_chart);
-            sh.tables.clear(); // table names must be unique
             sh.preserved = sh.preserved.and_then(|p| p.for_copy(&fix_chart, &fix)).map(Arc::new);
             for part in sh.kept_objects.iter_mut().flat_map(|o| &mut o.parts) {
                 if let gridcraft_model::GroupPart::Chart(ch) = part {
@@ -214,6 +213,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             names.extend(copies);
             drop(names);
             cx.wb.sheets.insert(at, Arc::new(sh));
+            crate::cmd::insert::name_copied_tables(&mut cx.wb, at);
             cx.wb.set_active_sheet(at);
         } else {
             let sh = cx.wb.sheets.remove(i);

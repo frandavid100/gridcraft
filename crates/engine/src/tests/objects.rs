@@ -329,6 +329,29 @@ fn a_copied_sheet_gives_its_objects_fresh_ids() {
     assert!(s.doc().unwrap().wb.next_object_id() > *ids.last().unwrap_or(&0));
 }
 
+/// The copy's tables have names of their own, and what the copy says of them follows. The original
+/// and the formulas of other sheets stay as they are.
+#[test]
+fn a_copied_sheet_has_its_tables() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Qty"], ["a", 1], ["b", 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    s.execute("table.rename", json!({"name": "TAB"})).unwrap();
+    s.execute("insert.slicer", json!({"column": "Item", "at": "H2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(TAB[Qty])"})).unwrap();
+    s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+    let (original, copy) = (sheet(&s, 0), sheet(&s, 1));
+    let names = [original, copy].map(|sh| sh.tables[0].name.clone());
+    assert_eq!(names, ["TAB", "TAB_2"], "TAB2 is a cell");
+    assert_ne!(original.tables[0].id, copy.tables[0].id);
+    assert_eq!((copy.slicers[0].table.as_str(), original.slicers[0].table.as_str()), ("TAB_2", "TAB"));
+    let formula = |sh: &Sheet| sh.cells.get(gridcraft_core::CellRef::parse("D1").unwrap()).unwrap().formula.as_ref().unwrap().text.clone();
+    assert_eq!((formula(original), formula(copy)), ("SUM(TAB[Qty])".to_string(), "SUM(TAB_2[Qty])".to_string()));
+    s.execute("cell.set", json!({"cell": "B2", "input": "10"})).unwrap();
+    let value = |i: usize| sheet(&s, i).value(gridcraft_core::CellRef::parse("D1").unwrap());
+    assert_eq!((value(0), value(1)), (gridcraft_core::Value::Number(3.0), gridcraft_core::Value::Number(12.0)));
+}
+
 #[test]
 fn bubble_sizes_follow_edits_like_the_other_series_references() {
     let mut s = s();
