@@ -1923,8 +1923,7 @@ fn a_sheet_of_modelled_controls_keeps_nothing_for_them() {
 const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const CHART_STYLE: &str = r#"<?xml version="1.0"?><cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" id="201"><!-- kept style --></cs:chartStyle>"#;
 const CHART_COLORS: &str = r#"<?xml version="1.0"?><cs:colorStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" meth="cycle" id="10"><!-- kept colours --></cs:colorStyle>"#;
-const CHART_SHAPES: &str =
-    r#"<?xml version="1.0"?><c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><!-- kept text box --></c:userShapes>"#;
+const CHART_SHAPES: &str = r#"<?xml version="1.0"?><c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><!-- kept text box --><cdr:relSizeAnchor xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing"><cdr:from><cdr:x>0.5</cdr:x><cdr:y>0.25</cdr:y></cdr:from><cdr:to><cdr:x>1</cdr:x><cdr:y>0.5</cdr:y></cdr:to><cdr:sp macro="" textlink=""><cdr:nvSpPr><cdr:cNvPr id="2" name="TextBox 1"/><cdr:cNvSpPr txBox="1"/></cdr:nvSpPr><cdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1" cy="1"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></cdr:spPr><cdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>Best year</a:t></a:r></a:p></cdr:txBody></cdr:sp></cdr:relSizeAnchor></c:userShapes>"#;
 /// The chart's relationships to its style, colour and user-shape parts.
 const CHART_RELS: &[(&str, &str, &str)] = &[
     ("rId1", crate::chartex::REL_STYLE, "style1.xml"),
@@ -2000,6 +1999,40 @@ fn written_chart(u: &Unpacked) -> String {
 /// Two charts are the same apart from their id and position.
 fn same_chart(a: &gridcraft_model::Chart, b: &gridcraft_model::Chart) -> bool {
     gridcraft_model::Chart { id: b.id, anchor: b.anchor, ..a.clone() } == *b
+}
+
+#[test]
+fn an_unedited_chart_has_the_look_and_the_shapes_of_its_file() {
+    use gridcraft_model::GroupPart;
+    use gridcraft_model::chart_look::{GroupKind, Paint};
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&formatted_chart_xml(), CHART_RELS)).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    let chart = sheet.charts[0].clone();
+    let look = crate::chart_look(&wb, sheet, &chart).unwrap();
+    let pt = |v: f32| v * 4.0 / 3.0;
+    assert_eq!((look.title.text.size, look.title.text.bold), (pt(18.0), true));
+    assert_eq!(look.legend.text.size.round(), pt(14.0).round(), "the size of the whole chart");
+    let group = &look.groups[0];
+    assert_eq!((group.kind, group.gap, group.overlap, group.series.as_slice()), (GroupKind::Column, 0.4, -0.2, &[0][..]));
+    let val = &look.axes[0].val;
+    assert_eq!((val.min, val.max, val.format.as_deref(), val.grid.is_some()), (Some(0.0), Some(50.0), Some("0.0"), true));
+    assert!(look.axes[0].cat.grid.is_none());
+    let series = &look.series[0];
+    assert_eq!((series.area.line.dash, series.area.line.width), (true, Some(2.0)));
+    assert_eq!((series.points[0].at, series.points[0].area.fill), (1, Paint::Color([0xC0, 0, 0, 0xFF])));
+
+    let shapes = crate::chart_shapes(sheet, &chart);
+    let [GroupPart::Shape(text)] = shapes.as_slice() else { panic!("{shapes:?}") };
+    let a = chart.anchor;
+    assert_eq!((text.text.as_str(), text.anchor.dx, text.anchor.dy), ("Best year", a.width / 2.0, a.height / 4.0));
+    assert_eq!((text.anchor.width, text.anchor.height), (a.width / 2.0, a.height / 4.0));
+
+    // Once it is edited the model says how it is, as when it is saved.
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.charts[0].title = Some("Mine".into());
+    let (sheet, chart) = (wb.sheet(0).unwrap(), &wb.sheet(0).unwrap().charts[0]);
+    assert!(crate::chart_look(&wb, sheet, chart).is_none());
+    assert!(crate::chart_shapes(sheet, chart).is_empty());
 }
 
 #[test]

@@ -500,7 +500,7 @@ fn series_kind_in(g: &El, k: ChartKind, s: &El) -> ChartKind {
     }
 }
 
-fn rich_title(t: &El) -> Option<String> {
+pub(crate) fn rich_title(t: &El) -> Option<String> {
     let tx = t.child("tx")?;
     if let Some(rich) = tx.child("rich") {
         let paras: Vec<String> =

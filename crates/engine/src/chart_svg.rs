@@ -29,8 +29,7 @@ pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str,
     if !(w >= 1.0 && h >= 1.0) {
         return Ok(None);
     }
-    let data = gridcraft_chart::resolve(wb, sheet, chart);
-    let prims = gridcraft_chart::render(chart, &data, w, h, &HelveticaMeasure);
+    let prims = crate::chart_prims(wb, sheet, chart, (w, h), &HelveticaMeasure);
     match prims_svg_within(&prims, w, h, style, budget) {
         Some(svg) => Ok(Some(svg)),
         None => Err(crate::EngineError::Other(format!(

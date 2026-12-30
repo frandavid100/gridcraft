@@ -202,12 +202,22 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 Object::Chart(i, ch) => {
                     let (x, y, _, _) = place(r);
                     // As for pictures, each page gets its own copy of the drawing commands.
-                    let prims = pics.chart((si, i), || {
-                        let data = gridcraft_chart::resolve(wb, si, ch);
-                        gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure(&wb.theme.minor_font))
-                    });
+                    let family = crate::chart_font(wb, si, ch);
+                    let prims = pics.chart((si, i), || crate::chart_prims(wb, si, ch, (r.2 as f32, r.3 as f32), &PdfMeasure(&family)));
                     if let Some(prims) = prims {
-                        draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k }, &wb.theme.minor_font);
+                        draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k }, &family);
+                    }
+                    // Its own shapes and pictures, which are numbered apart from those of the sheet.
+                    for (k, part) in gridcraft_xlsx::chart_shapes(sh, ch).iter().enumerate() {
+                        let a = part.anchor();
+                        let at = (x + a.dx * b.k, y + a.dy * b.k, a.width * b.k, a.height * b.k);
+                        match part {
+                            GroupPart::Image(im) => {
+                                draw_image(pg, PicKey::Floating(si, (usize::MAX / 2).wrapping_add(i * 5_000 + k)), im, b.k, at, pics)
+                            }
+                            GroupPart::Shape(shape) => draw_any_shape(pg, wb, shape, b, at),
+                            GroupPart::Chart(_) => {}
+                        }
                     }
                 }
             }

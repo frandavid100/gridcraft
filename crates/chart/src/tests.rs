@@ -42,7 +42,7 @@ const ALL_KINDS: [ChartKind; 29] = [
     ChartKind::Combo,
 ];
 
-fn chart(kind: ChartKind) -> Chart {
+pub(crate) fn chart(kind: ChartKind) -> Chart {
     Chart {
         id: 1,
         kind,

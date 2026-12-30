@@ -2,6 +2,7 @@
 
 use gridcraft_calc::evaluate;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
+use gridcraft_model::chart_look::{ChartLook, ErrorAmount, GroupKind};
 use gridcraft_model::{Chart, ChartKind, Theme, Workbook, style::apply_tint};
 use gridcraft_numfmt::{NumberFormat, format_value};
 
@@ -677,6 +678,43 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
         default_palette(&wb.theme, n.min(PALETTE_CYCLE))
     };
     ChartData { categories, category_levels, series, palette }
+}
+
+/// What a chart's look in its file needs from the workbook besides [`ChartData`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LookData {
+    /// The categories that are numbers, and the number format of the first one.
+    pub cat_numbers: Vec<Option<f64>>,
+    pub cat_format: String,
+    /// For each series and each of its error bars, how far they go up and down when each point
+    /// has its own amount.
+    pub errors: Vec<Vec<[Vec<Option<f64>>; 2]>>,
+}
+
+/// Reads what `look` needs of the workbook. Points scattered over a chart of another kind get in
+/// `data` the x values that the model's combination charts don't have.
+pub fn resolve_look(wb: &Workbook, sheet: usize, chart: &Chart, look: &ChartLook, data: &mut ChartData) -> LookData {
+    let limit = points_per_series(chart.series.len());
+    for i in look.groups.iter().filter(|g| g.kind == GroupKind::Scatter).flat_map(|g| &g.series) {
+        let (Some(s), Some(d)) = (chart.series.get(*i), data.series.get_mut(*i)) else { continue };
+        d.kind = if matches!(d.kind, ChartKind::Scatter) { ChartKind::Scatter } else { ChartKind::ScatterLines };
+        if d.x.is_none()
+            && let Some(f) = &s.categories
+        {
+            let x = eval_list_in(wb, sheet, f, limit, 0);
+            d.x = Some(x).filter(|xs| !xs.iter().any(Value::is_text)).map(|xs| xs.iter().map(to_num).collect());
+        }
+    }
+    let categories = chart.series.iter().find_map(|s| s.categories.as_deref());
+    let each = |amount: &Option<ErrorAmount>| match amount {
+        Some(ErrorAmount::Each(f)) => nums(wb, sheet, f, limit),
+        _ => vec![],
+    };
+    LookData {
+        cat_numbers: categories.map(|f| nums(wb, sheet, f, limit)).unwrap_or_default(),
+        cat_format: categories.map_or_else(|| "General".into(), |f| ref_format(wb, sheet, f)),
+        errors: look.series.iter().map(|s| s.errors.iter().map(|e| [each(&e.plus), each(&e.minus)]).collect()).collect(),
+    }
 }
 
 #[cfg(test)]

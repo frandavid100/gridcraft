@@ -13,6 +13,7 @@
 
 mod array_formula;
 mod chart;
+mod chart_look;
 mod chartex;
 mod controls;
 mod crypto;
@@ -53,11 +54,13 @@ mod tests;
 use gridcraft_core::{CellRef, DateSystem};
 use gridcraft_model::{CalcSettings, Sheet, Workbook};
 
+pub use chart_look::chart_look;
 pub use crypto::{DecryptError, EncryptError, check_encryption, check_password, decrypt, encrypt};
 pub use csv::{
     MAX_CSV_BYTES, csv_region, decode_text, has_point_decimals, read_csv, read_csv_with_report, write_csv, write_csv_limited,
     write_csv_with_min_columns, write_tsv,
 };
+pub use drawing::chart_shapes::chart_shapes;
 pub use drawing::figure::{Figure, FigureGradient, FigureGradientShape, FigurePaint, FigurePart, PictureFrame, Segment, figure, picture_frame};
 pub use drawing::metafile::{MetafileDrawing, MetafileItem, MetafileShape, MetafileText, metafile};
 pub use drawing::shape_text::{LineSpacing, ShapeFont, ShapeParagraph, ShapeRun, ShapeText, shape_text};

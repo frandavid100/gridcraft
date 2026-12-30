@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod cf;
 pub mod chart_data;
+mod chart_draw;
 mod chart_svg;
 mod clip_html;
 pub mod cmd;
@@ -40,6 +41,7 @@ use gridcraft_model::Workbook;
 use serde::Serialize;
 use serde_json::Value as Json;
 
+pub use chart_draw::{chart_font, chart_prims};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command, register_test_command};
 pub use gridcraft_calc as calc;
 pub use gridcraft_core as core;

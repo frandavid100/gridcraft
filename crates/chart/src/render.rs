@@ -15,6 +15,7 @@ mod frame;
 mod kinds;
 mod legend;
 mod lines;
+mod look;
 mod table;
 mod trend;
 
@@ -25,6 +26,7 @@ pub(crate) use kinds::UNMERGED;
 use kinds::{box_whisker, doughnut, funnel, histogram, pareto, pie, radar, stock, treemap, waterfall};
 pub use legend::{ChartLabels, Swatch, legend_entries, legend_entries_with};
 use legend::{draw_legend, legend_entries_capped};
+pub use look::render_look;
 pub use trend::supports_trendline;
 
 pub(crate) const TEXT: Rgba = [0x59, 0x59, 0x59, 0xFF];

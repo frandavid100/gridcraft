@@ -7,6 +7,7 @@
 pub mod b64;
 pub mod cell;
 mod cellmap;
+pub mod chart_look;
 pub mod custom_properties;
 mod digits;
 pub mod features;

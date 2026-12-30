@@ -11,17 +11,17 @@ use crate::read::Ctx;
 use crate::tables::EMU_PER_PX;
 
 /// Most groups inside of one another.
-const MAX_DEPTH: usize = 32;
+pub(super) const MAX_DEPTH: usize = 32;
 
 /// A box in the space the children of a group are placed in, and where it is on the sheet.
 #[derive(Clone, Copy)]
-struct Space {
-    from: [f64; 4],
-    to: [f64; 4],
+pub(super) struct Space {
+    pub(super) from: [f64; 4],
+    pub(super) to: [f64; 4],
 }
 
 impl Space {
-    fn place(&self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
+    pub(super) fn place(&self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
         let scale = |to: f64, from: f64| if from > 0.0 { to / from } else { 1.0 };
         let (sx, sy) = (scale(self.to[2], self.from[2]), scale(self.to[3], self.from[3]));
         [self.to[0] + (x - self.from[0]) * sx, self.to[1] + (y - self.from[1]) * sy, w * sx, h * sy]
@@ -29,13 +29,13 @@ impl Space {
 }
 
 /// The attributes `names` of the child `tag` of an `a:xfrm`.
-fn pair(xfrm: &El, tag: &str, names: [&str; 2]) -> Option<[f64; 2]> {
+pub(super) fn pair(xfrm: &El, tag: &str, names: [&str; 2]) -> Option<[f64; 2]> {
     let e = xfrm.child(tag)?;
     let read = |name: &str| e.attr(name)?.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     Some([read(names[0])?, read(names[1])?])
 }
 
-fn place_of(xfrm: &El) -> Option<[f64; 4]> {
+pub(super) fn place_of(xfrm: &El) -> Option<[f64; 4]> {
     let ([x, y], [w, h]) = (pair(xfrm, "a:off", ["x", "y"])?, pair(xfrm, "a:ext", ["cx", "cy"])?);
     Some([x, y, w, h])
 }
