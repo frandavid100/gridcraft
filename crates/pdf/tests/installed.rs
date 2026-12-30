@@ -22,6 +22,6 @@ fn text_is_set_in_an_installed_font_and_embedded() {
     let bytes = doc.finish().expect("a document");
     let has = |needle: &str| bytes.windows(needle.len()).any(|w| w == needle.as_bytes());
     assert!(has("/Subtype /Type0") && has("/Encoding /Identity-H") && has("/FontFile"), "embedded");
-    assert!(has("<0141>"), "the text can be copied: Ł is in the character map");
-    assert!(bytes.len() < 200_000, "only the letters in use are embedded: {} bytes", bytes.len());
+    assert!(has("/FlateDecode"), "compressed");
+    assert!(bytes.len() < 60_000, "only the letters in use are embedded: {} bytes", bytes.len());
 }

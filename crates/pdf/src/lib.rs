@@ -17,7 +17,8 @@
 //!   ([`MAX_DOC_IMAGE_BYTES`]); images past the cap are left out.
 //! - Coordinates are points with a **top-left origin** (y grows down); text `y` is the baseline.
 //!
-//! Streams are written uncompressed (images use the RunLengthDecode filter).
+//! Streams are written uncompressed (images use the RunLengthDecode filter), unless
+//! [`use_installed_fonts`] is on: then all of them are compressed.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -1265,6 +1266,25 @@ fn pdf_text_string(text: &str) -> String {
     s
 }
 
+/// Writes a stream, compressed when documents are for a reader.
+fn write_stream(out: &mut craft_pdf::classic::Writer, id: u32, dict: &str, data: &[u8]) -> Result<(), Error> {
+    if !installed::on() {
+        return Ok(out.stream(id, dict, data)?);
+    }
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let packed = std::io::Write::write_all(&mut packed, data).and_then(|()| packed.finish()).map_err(|e| Error(e.to_string()))?;
+    Ok(out.stream(id, &format!("{dict} /Filter /FlateDecode"), &packed)?)
+}
+
+/// Writes the samples of an image, compressed one way or the other.
+fn write_samples(out: &mut craft_pdf::classic::Writer, id: u32, dict: &str, data: &[u8]) -> Result<(), Error> {
+    if installed::on() {
+        write_stream(out, id, dict, data)
+    } else {
+        Ok(out.stream(id, &format!("{dict} /Filter /RunLengthDecode"), &run_length(data))?)
+    }
+}
+
 impl PdfDoc {
     pub fn new() -> PdfDoc {
         PdfDoc::default()
@@ -1467,14 +1487,13 @@ impl PdfDoc {
                         if let Some(id) = smask_id {
                             let _ = write!(dict, " /SMask {id} 0 R");
                         }
-                        dict.push_str(" /Filter /RunLengthDecode");
-                        out.stream(img_id, &dict, &run_length(&img.rgb))?;
+                        write_samples(&mut out, img_id, &dict, &img.rgb)?;
                         if let (Some(id), Some(a)) = (smask_id, &img.alpha) {
                             let dict = format!(
-                                "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /RunLengthDecode",
+                                "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8",
                                 img.width, img.height
                             );
-                            out.stream(id, &dict, &run_length(a))?;
+                            write_samples(&mut out, id, &dict, a)?;
                         }
                         written.entry(img.hash).or_default().push((pi, k, img_id));
                         img_id
@@ -1485,7 +1504,7 @@ impl PdfDoc {
             let content_id = next;
             let page_id = next + 1;
             next += 2;
-            out.stream(content_id, "", content.as_bytes())?;
+            write_stream(&mut out, content_id, "", content.as_bytes())?;
             drop(content);
             let xo = if xobjects.is_empty() { String::new() } else { format!(" /XObject << {xobjects}>>") } + &page.alpha_states();
             let mut link_refs = String::new();

@@ -24,7 +24,13 @@ const EMBOLDEN: f32 = 28.0;
 
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// Sets text in the installed fonts from now on ([`Font::named`]), or goes back to the standard ones.
+/// Whether documents are written as for a reader: in the installed fonts and compressed.
+pub(crate) fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// Sets text in the installed fonts from now on ([`Font::named`]) and compresses the documents, or
+/// goes back to the standard fonts and plain streams.
 pub fn use_installed_fonts(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
@@ -128,7 +134,7 @@ fn database() -> &'static Database {
 /// The face of `family` (or one that stands in for it) for a weight and slant.
 pub(crate) fn named(family: &str, bold: bool, italic: bool) -> Option<Font> {
     static KNOWN: Mutex<BTreeMap<(String, bool, bool), Option<FaceId>>> = Mutex::new(BTreeMap::new());
-    if !ON.load(Ordering::Relaxed) {
+    if !on() {
         return None;
     }
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -368,7 +374,7 @@ impl Embedded {
             ))?;
             let data = cff.unwrap_or(&subset);
             let dict = if cff.is_some() { "/Subtype /CIDFontType0C".to_string() } else { format!("/Length1 {}", data.len()) };
-            out.stream(file_id, &dict, data)?;
+            crate::write_stream(out, file_id, &dict, data)?;
             let mut cmap = String::from(
                 "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /GridCraftUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
             );
@@ -380,7 +386,7 @@ impl Embedded {
                 cmap.push_str("endbfchar\n");
             }
             cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-            out.stream(cmap_id, "", cmap.as_bytes())?;
+            crate::write_stream(out, cmap_id, "", cmap.as_bytes())?;
         }
         Ok(resources)
     }
