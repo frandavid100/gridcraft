@@ -285,11 +285,132 @@ pub struct Fill {
     /// Pattern foreground (the solid colour for `Solid`).
     pub fg: Color,
     pub bg: Color,
+    /// A color that fades into others. The fill is `Solid` then, in the first of them, for what
+    /// does not draw gradients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<GradientFill>,
 }
 
 impl Fill {
     pub fn solid(c: Color) -> Fill {
-        Fill { pattern: PatternType::Solid, fg: c, bg: Color::Auto }
+        Fill { pattern: PatternType::Solid, fg: c, ..Fill::default() }
+    }
+}
+
+/// The lines of a hatched fill, four pixels apart, over its background color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hatch {
+    pub horizontal: bool,
+    pub vertical: bool,
+    /// From the top left to the bottom right.
+    pub down: bool,
+    /// From the bottom left to the top right.
+    pub up: bool,
+    /// Pixels wide.
+    pub width: u8,
+}
+
+impl PatternType {
+    /// The part of the cell in the pattern's color: how much of it to mix where the pattern is
+    /// drawn as one color.
+    pub fn share(self) -> f32 {
+        use PatternType::*;
+        match self {
+            None => 0.0,
+            Solid => 1.0,
+            Gray75 | DarkTrellis => 0.75,
+            Gray50 | DarkHorizontal | DarkVertical | DarkDown | DarkUp | DarkGrid => 0.5,
+            LightGrid | LightTrellis => 0.4375,
+            Gray25 | LightHorizontal | LightVertical | LightDown | LightUp => 0.25,
+            Gray125 => 0.125,
+            Gray0625 => 0.0625,
+        }
+    }
+
+    /// The lines of a hatched pattern; `None` for the grays, whose dots read as one color.
+    pub fn hatch(self) -> Option<Hatch> {
+        use PatternType::*;
+        let line = Hatch { width: 1, ..Hatch::default() };
+        let thick = Hatch { width: 2, ..Hatch::default() };
+        Some(match self {
+            LightHorizontal => Hatch { horizontal: true, ..line },
+            LightVertical => Hatch { vertical: true, ..line },
+            LightDown => Hatch { down: true, ..line },
+            LightUp => Hatch { up: true, ..line },
+            LightGrid => Hatch { horizontal: true, vertical: true, ..line },
+            LightTrellis => Hatch { down: true, up: true, ..line },
+            DarkHorizontal => Hatch { horizontal: true, ..thick },
+            DarkVertical => Hatch { vertical: true, ..thick },
+            DarkDown => Hatch { down: true, ..thick },
+            DarkUp => Hatch { up: true, ..thick },
+            DarkTrellis => Hatch { down: true, up: true, ..thick },
+            None | Solid | Gray50 | Gray75 | Gray25 | Gray125 | Gray0625 | DarkGrid => return Option::None,
+        })
+    }
+}
+
+/// Where the colors of a gradient go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GradientPath {
+    /// Along the cell at this many degrees: 0 from left to right, 90 from top to bottom.
+    Linear(i16),
+    /// From this rectangle (left, top, right and bottom, each in thousandths of the cell from its
+    /// left or top edge) out to the edges.
+    From([u16; 4]),
+}
+
+/// The fill of a cell that fades from one color to others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GradientFill {
+    pub path: GradientPath,
+    /// Each color with the thousandths of the way it is at. Excel writes two or three; of a file
+    /// with more, the first two and the last are kept.
+    pub stops: [Option<(u16, Color)>; 3],
+}
+
+impl GradientFill {
+    /// The color at a point of the cell, `x` and `y` from 0 to 1 from its top left corner.
+    pub fn color_at(&self, x: f32, y: f32, theme: &Theme) -> [u8; 3] {
+        let along = match self.path {
+            GradientPath::Linear(degrees) => {
+                let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
+                0.5 + ((x - 0.5) * cos + (y - 0.5) * sin) / (cos.abs() + sin.abs())
+            }
+            GradientPath::From(inner) => {
+                let [left, top, right, bottom] = inner.map(|v| f32::from(v) / 1000.0);
+                let out = |v: f32, from: f32, to: f32| {
+                    if v < from {
+                        (from - v) / from
+                    } else if v > to {
+                        (v - to) / (1.0 - to)
+                    } else {
+                        0.0
+                    }
+                };
+                out(x, left, right).max(out(y, top, bottom))
+            }
+        };
+        let at = (along * 1000.0).clamp(0.0, 1000.0);
+        let mut stops = self.stops.iter().flatten().map(|(at, c)| (f32::from(*at), c.resolve(theme).unwrap_or([255; 3])));
+        let mut last = stops.next().unwrap_or((0.0, [255; 3]));
+        for next in stops {
+            if at <= next.0 {
+                let part = ((at - last.0) / (next.0 - last.0).max(0.001)).clamp(0.0, 1.0);
+                let mix = |i: usize| (f32::from(last.1[i]) * (1.0 - part) + f32::from(next.1[i]) * part).round() as u8;
+                return [mix(0), mix(1), mix(2)];
+            }
+            last = next;
+        }
+        last.1
+    }
+
+    /// Columns and rows of plain rectangles that draw it without its steps being seen.
+    pub fn steps(&self) -> (usize, usize) {
+        match self.path {
+            GradientPath::Linear(d) if d.rem_euclid(180) == 0 => (32, 1),
+            GradientPath::Linear(d) if d.rem_euclid(180) == 90 => (1, 32),
+            _ => (24, 24),
+        }
     }
 }
 

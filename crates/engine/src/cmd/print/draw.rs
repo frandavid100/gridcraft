@@ -68,13 +68,72 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
         _ => {
             let fg = rgb_of(style.fill.fg, wb).unwrap_or([0, 0, 0]);
             let bg = rgb_of(style.fill.bg, wb).unwrap_or([255, 255, 255]);
-            Some([0, 1, 2].map(|i| ((fg[i] as u16 + bg[i] as u16 * 3) / 4) as u8))
+            let share = style.fill.pattern.share();
+            Some([0, 1, 2].map(|i| (f32::from(fg[i]) * share + f32::from(bg[i]) * (1.0 - share)).round() as u8))
         }
     };
     if let Some(rgb) = cfl.as_ref().and_then(|l| l.scale_fill) {
         fill = Some(rgb);
+        style.fill = gridcraft_model::Fill::default();
     }
     Look { style, fill, cf: cfl }
+}
+
+/// The fill of a cell: its color, its gradient or its hatching.
+fn draw_fill(pg: &mut Page, b: &Block, look: &Look, color: [u8; 3], (x, y, w, h): (f32, f32, f32, f32)) {
+    let fill = &look.style.fill;
+    if let Some(gradient) = &fill.gradient {
+        let (columns, rows) = gradient.steps();
+        // Each step goes on under the next ones, so that no line shows between two.
+        for row in 0..rows {
+            for column in 0..columns {
+                let (left, top) = (column as f32 / columns as f32, row as f32 / rows as f32);
+                let color = gradient.color_at(left + 0.5 / columns as f32, top + 0.5 / rows as f32, &b.wb.theme);
+                pg.fill_rect(x + w * left, y + h * top, w * (1.0 - left), h * (1.0 - top), color);
+            }
+        }
+        return;
+    }
+    let Some(hatch) = fill.pattern.hatch() else {
+        pg.fill_rect(x, y, w, h, color);
+        return;
+    };
+    pg.fill_rect(x, y, w, h, rgb_of(fill.bg, b.wb).unwrap_or([255, 255, 255]));
+    let ink = rgb_of(fill.fg, b.wb).unwrap_or([0, 0, 0]);
+    let step = (4.0 * b.k).max(0.5);
+    let width = f32::from(hatch.width) * b.k;
+    pg.save();
+    pg.clip_rect(x, y, w, h);
+    // Counted from the corner of the page, for the lines of a cell to go on into the next.
+    let from = |start: f32| (start / step).floor() * step;
+    let count = |length: f32| ((length / step) as usize + 2).min(2000);
+    if hatch.horizontal {
+        for i in 0..count(h) {
+            let at = from(y) + i as f32 * step;
+            pg.stroke_line(x, at, x + w, at, width, ink);
+        }
+    }
+    if hatch.vertical {
+        for i in 0..count(w) {
+            let at = from(x) + i as f32 * step;
+            pg.stroke_line(at, y, at, y + h, width, ink);
+        }
+    }
+    // Four pixels apart along the edges of the cell, so closer than that across the lines.
+    let width = width * std::f32::consts::FRAC_1_SQRT_2;
+    if hatch.up {
+        for i in 0..count(w + h) {
+            let sum = from(x + y) + i as f32 * step;
+            pg.stroke_line(sum - y, y, sum - y - h, y + h, width, ink);
+        }
+    }
+    if hatch.down {
+        for i in 0..count(w + h) {
+            let gap = from(x - y - h) + i as f32 * step;
+            pg.stroke_line(gap + y, y, gap + y + h, y + h, width, ink);
+        }
+    }
+    pg.restore();
 }
 
 /// PDF measurement for chart layout.
@@ -425,7 +484,7 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             continue;
         }
         if let Some(f) = l.fill {
-            pg.fill_rect(b.text_x(x, w), y, w, h, f);
+            draw_fill(pg, b, l, f, (b.text_x(x, w), y, w, h));
         } else if merged && gridlines {
             pg.fill_rect(b.text_x(x, w), y, w, h, [255, 255, 255]);
         }

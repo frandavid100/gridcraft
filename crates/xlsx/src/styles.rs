@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 
 use gridcraft_model::style::{DxfStated, Protection};
 use gridcraft_model::{
-    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, Underline, VAlign, VertAlign,
-    Workbook,
+    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, GradientFill, GradientPath, HAlign, NumFmt, PatternType, ReadingOrder, Style,
+    Underline, VAlign, VertAlign, Workbook,
 };
 
 use crate::tables::{INDEXED, builtin_format, builtin_id};
@@ -169,15 +169,57 @@ pub fn read_fill(e: &El, palette: &[u32], dxf: bool) -> Fill {
         if pattern == PatternType::None {
             return Fill::default();
         }
-        return Fill { pattern, fg, bg };
+        return Fill { pattern, fg, bg, gradient: None };
     }
     if let Some(g) = e.child("gradientFill") {
-        // Approximated by the first stop's colour.
-        if let Some(c) = g.kids("stop").next().and_then(|s| s.child("color")) {
-            return Fill::solid(read_color(c, palette));
-        }
+        return read_gradient(g, palette);
     }
     Fill::default()
+}
+
+/// A `<gradientFill>`.
+fn read_gradient(g: &El, palette: &[u32]) -> Fill {
+    let number = |e: &El, name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    let mut all = g.kids("stop").filter_map(|s| {
+        let at = (number(s, "position").unwrap_or(0.0).clamp(0.0, 1.0) * 1000.0).round() as u16;
+        Some((at, read_color(s.child("color")?, palette)))
+    });
+    let Some(first) = all.next() else { return Fill::default() };
+    let (second, last) = (all.next(), all.last());
+    let path = if g.attr("type") == Some("path") {
+        let side = |name| (number(g, name).unwrap_or(0.0).clamp(0.0, 1.0) * 1000.0).round() as u16;
+        GradientPath::From([side("left"), side("top"), side("right"), side("bottom")])
+    } else {
+        GradientPath::Linear((number(g, "degree").unwrap_or(0.0) % 360.0).round() as i16)
+    };
+    let gradient = second.map(|_| GradientFill { path, stops: [Some(first), second, last] });
+    Fill { gradient, ..Fill::solid(first.1) }
+}
+
+fn gradient_xml(g: &GradientFill) -> String {
+    let part = |v: u16| f64::from(v) / 1000.0;
+    let mut s = "<fill><gradientFill".to_string();
+    match g.path {
+        GradientPath::Linear(0) => {}
+        GradientPath::Linear(d) => {
+            let _ = write!(s, " degree=\"{d}\"");
+        }
+        GradientPath::From([left, top, right, bottom]) => {
+            s.push_str(" type=\"path\"");
+            for (name, v) in [("left", left), ("right", right), ("top", top), ("bottom", bottom)] {
+                if v > 0 {
+                    let _ = write!(s, " {name}=\"{}\"", part(v));
+                }
+            }
+        }
+    }
+    s.push('>');
+    for (at, color) in g.stops.iter().flatten() {
+        let color = if *color == Color::Auto { "auto=\"1\"".to_string() } else { color_attrs(color) };
+        let _ = write!(s, "<stop position=\"{}\"><color {color}/></stop>", part(*at));
+    }
+    s.push_str("</gradientFill></fill>");
+    s
 }
 
 fn border_style(s: &str) -> BorderStyle {
@@ -539,6 +581,9 @@ fn fill_xml(f: &Fill, dxf: bool) -> String {
     if f.pattern == PatternType::None {
         return "<fill><patternFill patternType=\"none\"/></fill>".into();
     }
+    if let Some(g) = &f.gradient {
+        return gradient_xml(g);
+    }
     if dxf && f.pattern == PatternType::Solid {
         let c = color_attrs(&f.fg);
         return format!("<fill><patternFill patternType=\"solid\"><fgColor {c}/><bgColor {c}/></patternFill></fill>");
@@ -696,7 +741,7 @@ impl NumFmts {
 pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> (String, HashMap<String, u32>) {
     let mut fonts: Vec<Font> = vec![];
     let mut font_map = HashMap::new();
-    let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto }];
+    let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, ..Fill::default() }];
     let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (*f, i as u32)).collect();
     let mut borders: Vec<Borders> = vec![Borders::default()];
     let mut border_map: HashMap<Borders, u32> = HashMap::from([(Borders::default(), 0)]);

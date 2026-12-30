@@ -35,8 +35,8 @@ pub use python::{PyCode, PyOutput};
 pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Visibility, points_to_chars};
 pub use store::CellStore;
 pub use style::{
-    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, StyleId, StyleTable, Theme,
-    Underline, VAlign, VertAlign,
+    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, GradientFill, GradientPath, HAlign, Hatch, NumFmt, PatternType, ReadingOrder,
+    Style, StyleId, StyleTable, Theme, Underline, VAlign, VertAlign,
 };
 pub use symbols::symbol_text;
 pub use workbook::{
