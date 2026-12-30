@@ -1090,3 +1090,60 @@ fn sparklines_of_a_sheet() {
     assert_eq!(wb.sheets[0].sparklines, [expected]);
     assert_eq!(report.left_out.get(&crate::LeftOut::Sparklines), Some(&1));
 }
+
+#[test]
+fn pivot_tables_can_be_refreshed_and_saved() {
+    use gridcraft_model::{PivotFunc, PivotLayout, PivotShowAs, PivotSort};
+    let text = |t: &str| format!(r#"<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>"#);
+    let number = |n: u32| format!(r#"<table:table-cell office:value-type="float" office:value="{n}"/>"#);
+    let row = |cells: String| format!("<table:table-row>{cells}</table:table-row>");
+    let member =
+        |n: &str, shown: bool| format!(r#"<table:data-pilot-member table:name="{n}" table:display="{shown}" table:show-details="{shown}"/>"#);
+    let field = |attrs: &str, level: String| {
+        format!(r#"<table:data-pilot-field {attrs}><table:data-pilot-level>{level}</table:data-pilot-level></table:data-pilot-field>"#)
+    };
+    let list = |members: String, mode: &str| {
+        format!(
+            r#"<table:data-pilot-subtotals><table:data-pilot-subtotal table:function="auto"/></table:data-pilot-subtotals><table:data-pilot-members>{members}</table:data-pilot-members><table:data-pilot-sort-info table:order="descending" table:sort-mode="{mode}"/><table:data-pilot-layout-info table:layout-mode="outline-subtotals-top"/>"#
+        )
+    };
+    let table = |rest: &str| {
+        format!(
+            r#"<table:data-pilot-table table:name="Sums" table:grand-total="row" table:show-filter-button="false" table:target-range-address="Data.E1:Data.F6"><table:source-cell-range table:cell-range-address="Data.A1:Data.C1048576"/>{rest}</table:data-pilot-table>"#
+        )
+    };
+    let fields = [
+        field(
+            r#"table:source-field-name="Zone" table:orientation="page" loext:ignore-selected-page="true" table:selected-page="N""#,
+            list([member("N", true), member("S", false)].concat(), "manual"),
+        ),
+        field(r#"table:source-field-name="Name" table:orientation="row""#, list([member("b", true), member("a", true)].concat(), "manual")),
+        field(r#"table:source-field-name="Sales" table:orientation="data" table:function="average" table:display-name="Mean""#, String::new())
+            .replace("</table:data-pilot-field>", r#"<table:data-pilot-field-reference table:type="total-percentage"/></table:data-pilot-field>"#),
+        field(r#"table:source-field-name="Other" table:orientation="hidden""#, String::new()),
+    ]
+    .concat();
+    let unknown = field(r#"table:source-field-name="Other" table:orientation="row""#, String::new());
+    let content = format!(
+        r#"<table:table table:name="Data">{}{}<table:table-row table:number-rows-repeated="4"><table:table-cell/></table:table-row></table:table><table:data-pilot-tables>{}{}</table:data-pilot-tables>"#,
+        row([text("Name"), text("Zone"), text("Sales")].concat()),
+        row([text("a"), text("N"), number(5)].concat()),
+        table(&fields),
+        table(&unknown),
+    );
+    let (wb, report) = read_ods(&styled_package(STYLES, "", &content)).unwrap();
+    assert_eq!(report.left_out.get(&crate::LeftOut::PivotTables), Some(&1), "one is of a column that the list has not");
+    let [pt] = &wb.sheets[0].pivots[..] else { panic!() };
+    assert_eq!((pt.name.as_str(), pt.source.as_str()), ("Sums", "Data!$A:$C"));
+    assert_eq!((pt.anchor.a1(), pt.last_range.unwrap().a1()), ("E3".into(), "E1:F6".into()));
+    assert_eq!((pt.layout, pt.subtotals_top, pt.grand_totals_rows, pt.grand_totals_cols), (PivotLayout::Outline, true, false, true));
+    let rows = &pt.rows[0];
+    assert_eq!((rows.source_col.as_str(), rows.sort, &rows.item_order[..]), ("Name", PivotSort::None, &["b".to_string(), "a".into()][..]));
+    let value = &pt.values[0];
+    assert_eq!((value.name.as_str(), value.func, value.show_as), ("Mean", PivotFunc::Average, PivotShowAs::PercentOfGrandTotal));
+    assert_eq!((pt.filters[0].source_col.as_str(), pt.filters[0].selected.clone()), ("Zone", Some(vec!["N".to_string()])));
+
+    let saved = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap().0;
+    let again = &saved.sheets[0].pivots[0];
+    assert_eq!((again.source.as_str(), again.anchor, again.last_range, &again.filters), ("Data!$A$1:$C$2", pt.anchor, pt.last_range, &pt.filters));
+}

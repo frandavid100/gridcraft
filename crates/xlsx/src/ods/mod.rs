@@ -13,6 +13,7 @@ mod formula;
 mod lines;
 mod links;
 mod page;
+mod pivot;
 mod rules;
 mod sparkline;
 mod style;
@@ -108,11 +109,12 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
         drawings.push(t.drawings);
     }
 
+    let pivots = pivot::read(&body.parts, &mut wb, &sheet_names, &mut report);
     let mut tr = Translator { sheets: &sheet_names, is_function: functions.is_builtin, documents: vec![], document_sheets: vec![] };
     let mut legacy = Vec::with_capacity(pending.len());
     let mut defined = names_of(&body.parts, None, &mut tr, &mut report);
     for (si, t) in pending.into_iter().enumerate() {
-        legacy.push((si, formulas_of(&mut wb, si, t.formulas, &mut tr, &mut report)));
+        legacy.push((si, formulas_of(&mut wb, si, t.formulas, pivots, &mut tr, &mut report)));
         defined.extend(names_of(&t.parts, Some(si), &mut tr, &mut report));
         let Some(sheet) = wb.sheet_mut(si) else { continue };
         view::links(t.links, &sheet_names, sheet);
@@ -140,8 +142,6 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     crate::array_formula::apply_legacy(&mut wb, legacy, functions, true);
 
     report.leave(LeftOut::Formats, body.formats_left);
-    let pivots = body.parts.iter().filter(|e| e.name == "table:data-pilot-tables").flat_map(|e| e.children("table:data-pilot-table"));
-    report.leave(LeftOut::PivotTables, pivots.count() as u32);
     let mut drawn = drawing::Reader::new(&mut package, &styles, &sheet_names, &mut report);
     for (si, drawings) in drawings.into_iter().enumerate() {
         drawn.sheet(&mut wb, si, drawings)?;
@@ -159,16 +159,16 @@ struct Rest {
     conditional: rules::Areas,
 }
 
-/// Puts a sheet's formulas in its cells. Returns the cells whose formula is not an array formula.
-fn formulas_of(wb: &mut Workbook, si: usize, formulas: Vec<Pending>, tr: &mut Translator<'_>, report: &mut ReadReport) -> Vec<CellRef> {
+/// Puts a sheet's formulas in its cells; `pivots` is whether all PivotTables were read. Returns the cells whose formula is not an array formula.
+fn formulas_of(wb: &mut Workbook, si: usize, formulas: Vec<Pending>, pivots: bool, tr: &mut Translator<'_>, report: &mut ReadReport) -> Vec<CellRef> {
     let mut plain = Vec::with_capacity(formulas.len());
     let Some(sheet) = wb.sheet_mut(si) else { return plain };
     for p in formulas {
         // A formula never calculated has an empty value, and its cell is not stored yet.
         let mut cell = sheet.cells.get(p.at).cloned().unwrap_or_default();
         match tr.formula(&p.text) {
-            // PivotTables are not read, so it has nothing to ask.
-            Ok(f) if f.text.contains("GETPIVOTDATA(") => report.leave(LeftOut::PivotFormulas, 1),
+            // The table it asks may be one that was not read.
+            Ok(f) if !pivots && f.text.contains("GETPIVOTDATA(") => report.leave(LeftOut::PivotFormulas, 1),
             Ok(mut f) => {
                 f.array = p.array.map(|size| content::array_range(p.at, size));
                 match f.array {
