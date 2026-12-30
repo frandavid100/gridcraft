@@ -926,7 +926,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     // Fast path: rows of default-size, unwrapped content keep the default height.
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
-        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wrap
+        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wraps()
     });
     if plain {
         if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
@@ -968,7 +968,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         let mut lines = 1.0f32;
         if !cell.value.is_empty() || cell.formula.is_some() {
             // Each explicit line break starts a new line, and the column width can fold it further.
-            if st.align.wrap && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
+            if st.align.wraps() && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
                 let text = crate::display::cell_text(wb, sh, at);
                 let w = sh.col_width(c).max(1.0) - 6.0;
                 lines = text.lines().map(|l| wrapped_line_count(l, w.max(1.0), |word| widths.of(word, cell.style, &st.font))).sum::<f32>().max(1.0);

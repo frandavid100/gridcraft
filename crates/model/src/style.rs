@@ -403,6 +403,12 @@ pub struct Alignment {
 }
 
 impl Alignment {
+    /// Whether the text goes in as many lines as it takes: justified and distributed text does
+    /// even where the cell does not say so.
+    pub fn wraps(&self) -> bool {
+        self.wrap || matches!(self.h, HAlign::Justify | HAlign::Distributed) || matches!(self.v, VAlign::Justify | VAlign::Distributed)
+    }
+
     fn no_padding(p: &[Option<u16>; 4]) -> bool {
         p.iter().all(Option::is_none)
     }

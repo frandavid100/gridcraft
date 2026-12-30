@@ -2546,3 +2546,16 @@ fn letters_of_symbol_fonts_print_as_what_they_draw() {
     let (pdf, _) = pdf_of(&mut s, json!({}));
     assert!(!contains(&pdf, "(a > b) Tj"));
 }
+
+/// Justified text goes in several lines without being told to, each word but those of the last
+/// line on its own.
+#[test]
+fn justified_text_wraps_and_reaches_both_edges() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "alpha beta gamma delta"})).unwrap();
+    s.execute("view.columnWidth", json!({"range": "A1", "width": 90})).ok();
+    s.execute("home.justify", json!({"range": "A1"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "(alpha) Tj") && contains(&pdf, "(beta) Tj"));
+    assert!(!contains(&pdf, "(alpha beta gamma delta) Tj"));
+}

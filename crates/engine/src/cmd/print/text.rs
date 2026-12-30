@@ -14,6 +14,8 @@ const MAX_WRAP_LINES: usize = 2000;
 pub(super) struct TextLine {
     pub(super) text: String,
     pub(super) direction: TextDirection,
+    /// The last of its paragraph, which justified text leaves as it is.
+    pub(super) ends: bool,
 }
 
 /// Word-wraps `text` to `width` points, keeping each paragraph's base direction on every
@@ -32,6 +34,9 @@ pub(super) fn wrap_lines(text: &str, font: Font, size: f32, width: f32, directio
         } else {
             let fits = |s: &str| gridcraft_pdf::text_width_with_direction(font, size, s, direction) <= width;
             wrap_measured_paragraph(para, &fits, direction, &mut out);
+        }
+        if let Some(last) = out.last_mut() {
+            last.ends = true;
         }
         if out.len() > MAX_WRAP_LINES {
             return out;
@@ -56,7 +61,7 @@ fn wrap_summed_paragraph(para: &str, font: Font, size: f32, width: f32, directio
             line.push_str(word);
             line_units += space + word_units;
         } else {
-            out.push(TextLine { text: std::mem::take(&mut line), direction });
+            out.push(TextLine { text: std::mem::take(&mut line), direction, ends: false });
             line.push_str(word);
             line_units = word_units;
         }
@@ -66,7 +71,7 @@ fn wrap_summed_paragraph(para: &str, font: Font, size: f32, width: f32, directio
             for g in line.graphemes(true) {
                 let w = units_of(g);
                 if !piece.is_empty() && !fits(units + w) {
-                    out.push(TextLine { text: std::mem::take(&mut piece), direction });
+                    out.push(TextLine { text: std::mem::take(&mut piece), direction, ends: false });
                     units = 0;
                     if out.len() > MAX_WRAP_LINES {
                         return;
@@ -82,7 +87,7 @@ fn wrap_summed_paragraph(para: &str, font: Font, size: f32, width: f32, directio
             return;
         }
     }
-    out.push(TextLine { text: line, direction });
+    out.push(TextLine { text: line, direction, ends: false });
 }
 
 /// One paragraph of [`wrap_lines`] whose width is not a sum of character widths (shaped Arabic,
@@ -96,14 +101,14 @@ fn wrap_measured_paragraph(para: &str, fits: &impl Fn(&str) -> bool, direction: 
                 line = candidate;
                 continue;
             }
-            out.push(TextLine { text: std::mem::take(&mut line), direction });
+            out.push(TextLine { text: std::mem::take(&mut line), direction, ends: false });
         }
         line = if fits(word) { word.to_string() } else { break_measured_word(word, fits, direction, out) };
         if out.len() > MAX_WRAP_LINES {
             return;
         }
     }
-    out.push(TextLine { text: line, direction });
+    out.push(TextLine { text: line, direction, ends: false });
 }
 
 /// Cuts `word` into the longest grapheme prefixes that fit (at least one grapheme each), pushes
@@ -139,7 +144,7 @@ fn break_measured_word(word: &str, fits: &impl Fn(&str) -> bool, direction: Text
             }
         }
         let cut = end(fit);
-        out.push(TextLine { text: word.get(start..cut).unwrap_or_default().to_string(), direction });
+        out.push(TextLine { text: word.get(start..cut).unwrap_or_default().to_string(), direction, ends: false });
         start = cut;
         first += fit;
         if out.len() > MAX_WRAP_LINES {
@@ -176,6 +181,11 @@ fn text_align(align: HAlign, value: &Value, direction: TextDirection, right_to_l
         HAlign::Justify | HAlign::Fill => HAlign::Left,
         other => other,
     }
+}
+
+/// The room to add between the lines of text justified or distributed in the height of a cell.
+fn spread_lines(align: VAlign, lines: usize, room: f32) -> f32 {
+    if matches!(align, VAlign::Justify | VAlign::Distributed) && lines > 1 { (room / (lines - 1) as f32).max(0.0) } else { 0.0 }
 }
 
 /// Is a cell free for text to overflow into?
@@ -313,6 +323,8 @@ struct RichPiece {
     /// Index into the runs' looks.
     look: usize,
     width: f32,
+    /// The paragraph ends here.
+    ends: bool,
 }
 
 /// How a run of formatted text is drawn, at the page's scale.
@@ -392,7 +404,7 @@ fn rich_lines(spans: &[(String, usize)], looks: &[RunLook], width: Option<f32>) 
                 p.text.push_str(text);
                 p.width += w;
             }
-            None => line.push(RichPiece { text: text.to_string(), look, width: w }),
+            None => line.push(RichPiece { text: text.to_string(), look, width: w, ends: false }),
         }
     };
     // A word can go through several runs: it is gathered until a space or a line break ends it.
@@ -425,6 +437,9 @@ fn rich_lines(spans: &[(String, usize)], looks: &[RunLook], width: Option<f32>) 
         for (i, para) in text.split('\n').enumerate() {
             if i > 0 {
                 flush(&mut lines, &mut word, &mut used);
+                if let Some(piece) = lines.last_mut().and_then(|l| l.last_mut()) {
+                    piece.ends = true;
+                }
                 lines.push(vec![]);
                 used = 0.0;
             }
@@ -575,7 +590,7 @@ fn draw_rich(
     let mut lines = rich_lines(&spans, &looks, wrap.then_some(avail.max(1.0)));
     let line_width = |line: &[RichPiece]| line.iter().map(|p| p.width).sum::<f32>();
     let mut tw = lines.iter().map(|l| line_width(l)).fold(0.0, f32::max);
-    if st.align.shrink && !st.align.wrap && tw > avail && tw > 0.0 {
+    if st.align.shrink && !st.align.wraps() && tw > avail && tw > 0.0 {
         looks = looks_at(b.scale * (avail / tw).max(0.05));
         lines = rich_lines(&spans, &looks, None);
         tw = lines.iter().map(|l| line_width(l)).fold(0.0, f32::max);
@@ -587,9 +602,11 @@ fn draw_rich(
         .map(|l| l.iter().filter_map(|p| looks.get(p.look)).map(|k| k.size + k.rise.max(0.0)).reduce(f32::max).unwrap_or(cell_size))
         .collect();
     let total: f32 = sizes.iter().map(|s| s * 1.2).sum();
+    let spread = spread_lines(st.align.v, lines.len(), h - 2.0 * pad - total);
     let mut top = match st.align.v {
-        VAlign::Top => y + pad,
-        VAlign::Center | VAlign::Justify | VAlign::Distributed => y + (h - total) / 2.0,
+        VAlign::Top | VAlign::Justify => y + pad,
+        VAlign::Distributed if lines.len() > 1 => y + pad,
+        VAlign::Center | VAlign::Distributed => y + (h - total) / 2.0,
         VAlign::Bottom => y + h - pad - total,
     };
     let across_on = st.align.h == HAlign::CenterAcross && !wrap && !placement.merged;
@@ -602,9 +619,10 @@ fn draw_rich(
     let (clip_l, clip_r) = (clip_l.max(placement.limits.0), clip_r.min(placement.limits.1));
     pg.save();
     pg.clip_rect(b.text_x(clip_l, clip_r - clip_l), y, (clip_r - clip_l).max(0.0), h);
-    for (line, size) in lines.iter().zip(&sizes) {
+    let count = lines.len();
+    for (i, (line, size)) in lines.iter().zip(&sizes).enumerate() {
         let baseline = top + size * 0.98;
-        top += size * 1.2;
+        top += size * 1.2 + spread;
         if baseline - size > y + h || baseline < y - size {
             continue;
         }
@@ -615,6 +633,28 @@ fn draw_rich(
             _ => x + pad + indent,
         };
         let mut lx = b.text_x(lx, lw);
+        let ends = i + 1 == count || line.last().is_some_and(|p| p.ends);
+        if wrap && (st.align.h == HAlign::Distributed || st.align.h == HAlign::Justify && !ends) {
+            // The spaces between words, not the ones a line ends in, take up what is left.
+            let whole: String = line.iter().map(|p| p.text.as_str()).collect();
+            let end = whole.trim_end_matches(' ').len();
+            let gaps = whole.get(..end).unwrap_or_default().matches(' ').count();
+            let hanging: f32 = whole.len().saturating_sub(end) as f32 * line.last().and_then(|p| looks.get(p.look)).map_or(0.0, |k| k.width(" "));
+            let room = avail - lw + hanging;
+            if gaps > 0 && room > 0.0 {
+                let more = room / gaps as f32;
+                lx = b.text_x(x + pad + indent, avail);
+                for p in line {
+                    let Some(k) = looks.get(p.look) else { continue };
+                    for part in p.text.split_inclusive(' ') {
+                        let w = k.width(part) + if part.ends_with(' ') { more } else { 0.0 };
+                        k.draw(pg, (lx, baseline), part, w);
+                        lx += w;
+                    }
+                }
+                continue;
+            }
+        }
         for p in line {
             let Some(k) = looks.get(p.look) else { continue };
             k.draw(pg, (lx, baseline), &p.text, p.width);
@@ -653,7 +693,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         color = rgb_of(st.font.color, wb).unwrap_or(color);
     }
     let is_num = matches!(v, Value::Number(_));
-    let wrap = st.align.wrap && crate::display::cell_can_wrap(wb, sh, c, &v);
+    let wrap = st.align.wraps() && crate::display::cell_can_wrap(wb, sh, c, &v);
     let rot = st.align.rotation;
     let upright_number = upright_number_extent(&st.align, is_num, sh.show_formulas, upright_avail);
     let fit_width = upright_number.unwrap_or(avail);
@@ -679,7 +719,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         text = drawn;
     }
     let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
-    if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {
+    if st.align.shrink && !st.align.wraps() && tw > fit_width && tw > 0.0 {
         size = (size * fit_width / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
@@ -724,14 +764,19 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         pg.restore();
         return;
     }
+    // Text that fills the cell is repeated as many times as it goes in whole.
+    if st.align.h == HAlign::Fill && !wrap && rot == 0 && tw > 0.0 && tw * 2.0 <= avail {
+        text = text.repeat(((avail / tw) as usize).clamp(1, 500));
+        tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
+    }
     let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
     let rotated = rot != 0 && rot != 255;
     // Rotated text wraps along its own direction: upright (±90°) text to the row height.
     let lines: Vec<TextLine> = match (wrap, rotated) {
         (true, false) => wrap_lines(&text, font, size, avail.max(size), direction),
         (true, true) if rot.abs() == 90 => wrap_lines(&text, font, size, upright_avail.max(size), direction),
-        (true, true) => vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction }],
-        (false, _) => vec![TextLine { text, direction }],
+        (true, true) => vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction, ends: false }],
+        (false, _) => vec![TextLine { text, direction, ends: false }],
     };
     let extents = lines
         .iter()
@@ -740,6 +785,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         .map(|(ascent, descent)| (ascent.max(size * 0.8), descent.max(size * 0.22)));
     let line_h = extents.map_or(size * 1.2, |(ascent, descent)| (ascent + descent + size * 0.2).max(size * 1.2));
     let n = lines.len().max(1) as f32;
+    let line_h = line_h + if rot == 0 { spread_lines(st.align.v, lines.len(), h - 2.0 * pad - n * line_h) } else { 0.0 };
     let first_baseline = if let Some((ascent, descent)) = extents {
         match st.align.v {
             VAlign::Top => y + pad + ascent,
@@ -753,12 +799,17 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             VAlign::Bottom => y + h - pad - size * 0.22 - (n - 1.0) * line_h,
         }
     };
+    let first_baseline = match st.align.v {
+        VAlign::Justify => y + pad + extents.map_or(size * 0.8, |e| e.0),
+        VAlign::Distributed if lines.len() > 1 => y + pad + extents.map_or(size * 0.8, |e| e.0),
+        _ => first_baseline,
+    };
     // Overflow into empty neighbours (single-line text, not merged).
     // Center Across Selection spans the empty Center Across cells to its right; the text stays within that run.
     let spans = st.align.h == HAlign::CenterAcross && !wrap && !merged && rot == 0;
     let across = if spans { center_across_width(&wb.styles, sh, c, merges) * b.kx } else { 0.0 };
     let (mut clip_l, mut clip_r) = (x, x + w + across);
-    if !wrap && !merged && !is_num && rot.abs() != 90 && across <= 0.0 && tw + 2.0 * pad + indent > w {
+    if !wrap && !merged && !is_num && st.align.h != HAlign::Fill && rot.abs() != 90 && across <= 0.0 && tw + 2.0 * pad + indent > w {
         let need = tw + 2.0 * pad + indent - w;
         (clip_l, clip_r) = extend_text_bounds(sh, c, merges, b.kx, need, h_align, (clip_l, clip_r));
     }
@@ -820,6 +871,24 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             continue;
         }
         let lx = b.text_x(lx, lw);
+        if wrap && line.direction != TextDirection::RightToLeft && (st.align.h == HAlign::Distributed || st.align.h == HAlign::Justify && !line.ends)
+        {
+            let words: Vec<&str> = line.text.split(' ').filter(|w| !w.is_empty()).collect();
+            let width = |t: &str| gridcraft_pdf::text_width_with_direction(font, size, t, line.direction);
+            let room = avail - words.iter().map(|w| width(w)).sum::<f32>();
+            if words.len() > 1 && room > 0.0 {
+                let gap = room / (words.len() - 1) as f32;
+                let look = RunLook { font, size, rise: 0.0, color, underline: st.font.underline, strike: st.font.strike };
+                let mut at = b.text_x(x + pad + indent, avail);
+                for (i, word) in words.iter().enumerate() {
+                    let gap = if i + 1 < words.len() { gap } else { 0.0 };
+                    let w = width(word) + gap;
+                    look.draw(pg, (at, ly), word, w);
+                    at += w;
+                }
+                continue;
+            }
+        }
         pg.text_with_direction(Point::new(lx, ly), size, font, color, &line.text, line.direction);
         if st.font.underline != Underline::None {
             let uw = (size * 0.06).max(0.2);
