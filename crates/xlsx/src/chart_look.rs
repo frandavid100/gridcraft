@@ -362,15 +362,24 @@ impl Reader<'_> {
                 Some((at, if deleted { None } else { shown(of(l, whole.as_ref())) }))
             })
             .collect();
+        // The line of a 3-D chart is a ribbon: its fill is what is seen, and `ln` its edge.
+        let area = |e: Option<&El>| {
+            let area = self.area(e);
+            if group.name != "line3DChart" || area.fill == Paint::None {
+                area
+            } else {
+                BoxLook { line: LineLook { paint: area.fill, ..Default::default() }, ..area }
+            }
+        };
         SeriesLook {
             index,
-            area: self.area(s.child("spPr")),
+            area: area(s.child("spPr")),
             marker: if marked { self.marker(s.child("marker"), index) } else { None },
             points: s
                 .kids("dPt")
                 .filter_map(|p| {
                     let marker = p.child("marker").map(|m| self.marker(Some(m), index));
-                    Some(PointLook { at: p.child_val("idx")?.parse().ok()?, area: self.area(p.child("spPr")), marker })
+                    Some(PointLook { at: p.child_val("idx")?.parse().ok()?, area: area(p.child("spPr")), marker })
                 })
                 .collect(),
             labels: labels.filter(|l| !l.child("delete").is_some_and(|d| d.flag("val", true))).and(whole).and_then(shown),

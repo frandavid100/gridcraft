@@ -2035,6 +2035,14 @@ fn an_unedited_chart_has_the_look_and_the_shapes_of_its_file() {
     assert_eq!((series.area.line.dash, series.area.line.width), (&[4.0, 3.0][..], Some(2.0)));
     assert_eq!((series.points[0].at, series.points[0].area.fill), (1, Paint::Color([0xC0, 0, 0, 0xFF])));
 
+    // The lines of a 3-D chart are ribbons, whose `ln` is the edge.
+    let ribbon = formatted_chart_xml().replace("barChart>", "line3DChart>");
+    let (flat, _) = read_xlsx(&embedded_chart_package(&ribbon, CHART_RELS)).unwrap();
+    let flat = crate::chart_look(&flat, flat.sheet(0).unwrap(), &flat.sheet(0).unwrap().charts[0]).unwrap();
+    assert_eq!(flat.groups[0].kind, GroupKind::Line);
+    assert_eq!(flat.series[0].points[0].area.line.paint, Paint::Color([0xC0, 0, 0, 0xFF]));
+    assert_eq!(flat.series[0].area.line.paint, flat.series[0].area.fill);
+
     let shapes = crate::chart_shapes(sheet, &chart);
     let [GroupPart::Shape(text)] = shapes.as_slice() else { panic!("{shapes:?}") };
     let a = chart.anchor;
