@@ -14,8 +14,13 @@ use crate::tables::EMU_PER_PX;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeText {
-    /// Room between the shape's text box and its text: left, top, right and bottom, in pixels.
+    /// Room between the shape's text box and its text: left, top, right and bottom as the text is
+    /// read, in pixels.
     pub insets: [f32; 4],
+    /// Degrees clockwise the text turns about the centre of its box, besides the shape's rotation.
+    pub turn: f32,
+    /// The box is on its side for the text: its lines are as long as the box is high.
+    pub sideways: bool,
     pub anchor: ShapeTextAnchor,
     /// Lines break at the width of the box.
     pub wrap: bool,
@@ -92,7 +97,7 @@ pub fn shape_text(shape: &Shape) -> Option<Rc<ShapeText>> {
     if look(read) != look(shape) || shape.format.text_outline.is_some() || shape.format.text_shadow.is_some() {
         return None;
     }
-    TEXTS.with(|t| cached(t, from, [0.0; 3], || build(from, shape).map(Rc::new)))
+    TEXTS.with(|t| cached(t, from, [shape.rotation, 0.0, 0.0], || build(from, shape).map(Rc::new)))
 }
 
 fn build(from: &PreservedObject, shape: &Shape) -> Option<ShapeText> {
@@ -100,7 +105,16 @@ fn build(from: &PreservedObject, shape: &Shape) -> Option<ShapeText> {
     let body = object.child("xdr:txBody")?;
     let pr = body.child("a:bodyPr");
     let inset = |name: &str, or: f64| pr.and_then(|p| p.attr_f64(name)).unwrap_or(or).clamp(0.0, 1e8) as f32 / EMU_PER_PX as f32;
-    let insets = [inset("lIns", 91440.0), inset("tIns", 45720.0), inset("rIns", 91440.0), inset("bIns", 45720.0)];
+    let [l, t, r, b] = [inset("lIns", 91440.0), inset("tIns", 45720.0), inset("rIns", 91440.0), inset("bIns", 45720.0)];
+    let (insets, quarter) = match pr.and_then(|p| p.attr("vert")) {
+        Some("vert" | "eaVert" | "mongolianVert") => ([t, r, b, l], 90.0),
+        Some("vert270") => ([b, l, t, r], 270.0),
+        _ => ([l, t, r, b], 0.0),
+    };
+    let own = pr.and_then(|p| p.attr_f64("rot")).map_or(0.0, |r| (r / 60_000.0) as f32);
+    // It can stay level when the shape turns.
+    let level = pr.is_some_and(|p| matches!(p.attr("upright"), Some("1" | "true")));
+    let turn = quarter + own - if level { shape.rotation } else { 0.0 };
     // Text made smaller to fit in its shape.
     let shrunk = pr.and_then(|p| p.child("a:normAutofit"));
     let percent = |name: &str| shrunk.and_then(|n| n.attr(name)).and_then(percent);
@@ -122,6 +136,8 @@ fn build(from: &PreservedObject, shape: &Shape) -> Option<ShapeText> {
     }
     Some(ShapeText {
         insets,
+        turn: if turn.is_finite() { turn.rem_euclid(360.0) } else { 0.0 },
+        sideways: quarter != 0.0,
         anchor: shape.format.anchor.unwrap_or(ShapeTextAnchor::Top),
         wrap: pr.and_then(|p| p.attr("wrap")) != Some("none"),
         paragraphs,
@@ -366,6 +382,20 @@ mod tests {
         assert_eq!([one, two, three].map(|p| p.bullet.as_ref().unwrap().text.clone()), ["▪", "iv)", "v)"]);
         // The text of a shape that has been edited is the model's.
         assert!(shape_text(&Shape { text: "Other".into(), ..shape }).is_none());
+    }
+
+    #[test]
+    fn text_on_its_side() {
+        let of = |pr: &str| {
+            let shape =
+                text_box(&format!(r#"<a:bodyPr lIns="9525" tIns="19050" rIns="28575" bIns="38100" {pr}/><a:p><a:r><a:t>Up</a:t></a:r></a:p>"#), "Up");
+            let text = shape_text(&Shape { rotation: 30.0, ..shape }).unwrap();
+            (text.insets, text.turn, text.sideways)
+        };
+        assert_eq!(of(""), ([1.0, 2.0, 3.0, 4.0], 0.0, false));
+        assert_eq!(of(r#"vert="vert""#), ([2.0, 3.0, 4.0, 1.0], 90.0, true));
+        assert_eq!(of(r#"vert="vert270""#), ([4.0, 1.0, 2.0, 3.0], 270.0, true));
+        assert_eq!(of(r#"rot="600000" upright="1""#), ([1.0, 2.0, 3.0, 4.0], 340.0, false));
     }
 
     #[test]
