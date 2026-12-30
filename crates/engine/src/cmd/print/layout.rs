@@ -29,6 +29,8 @@ pub struct SheetLayout {
     /// Left, right, top, bottom, header, footer margins in points.
     pub margins: [f32; 6],
     pub scale: f32,
+    /// How much wider columns are on paper than on screen ([`Workbook::print_stretch`]).
+    pub stretch: f32,
     pub area: RangeRef,
     pub row_bands: Vec<(u32, u32)>,
     pub col_bands: Vec<(u32, u32)>,
@@ -46,6 +48,10 @@ pub struct SheetLayout {
 impl SheetLayout {
     pub(super) fn k(&self) -> f32 {
         PX_TO_PT * self.scale
+    }
+    /// [`Self::k`] for the widths and places of columns.
+    pub(super) fn kx(&self) -> f32 {
+        self.k() * self.stretch
     }
     pub(crate) fn avail(&self) -> (f32, f32) {
         let [l, r, t, b, ..] = self.margins;
@@ -221,6 +227,7 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
     }
     let mut cf = crate::cf::CfCache::new();
     let mut extra = 0.0f32;
+    let stretch = wb.print_stretch();
     for (c, _) in sh.cells.iter_range(r) {
         let v = sh.value(c);
         // draw_block skips text whose cell has no width or height, so hidden rows and columns cannot widen the range.
@@ -246,7 +253,7 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
         }
         let text = text.replace(['\n', '\r'], " ");
         let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
-        let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
+        let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col) * stretch;
         let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));
         if general_centered || matches!(a.h, HAlign::Center | HAlign::Distributed) {
             need /= 2.0;
@@ -258,14 +265,14 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
             if !empty_for_overflow(sh, CellRef::new(c.row, col), &sh.merges) {
                 need = 0.0;
             }
-            need -= sh.col_width(col);
+            need -= sh.col_width(col) * stretch;
         }
         extra = extra.max(need);
     }
     let mut end = last;
     while extra > 0.0 && end + 1 < MAX_COLS && end - last < 255 {
         end += 1;
-        extra -= sh.col_width(end);
+        extra -= sh.col_width(end) * stretch;
     }
     RangeRef::new(r.start, CellRef::new(r.end.row, end))
 }
@@ -366,6 +373,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
         page_h: ph,
         margins,
         scale: (st.scale.clamp(10, 400) as f32) / 100.0,
+        stretch: wb.print_stretch(),
         area,
         row_bands: vec![],
         col_bands: vec![],
@@ -383,7 +391,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     };
     match fit {
         Some((fw, fh)) => {
-            let total_w: f32 = (area.start.col..=area.end.col).map(|c| sh.col_width(c)).sum::<f32>() + heading_w;
+            let total_w: f32 = (area.start.col..=area.end.col).map(|c| sh.col_width(c)).sum::<f32>() * lay.stretch + heading_w;
             let total_h: f32 = if area.height() > 200_000 {
                 f32::INFINITY
             } else {
@@ -392,7 +400,9 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
             let (aw, ah) = lay.avail();
             let sw = if fw > 0 { aw * fw as f32 / (total_w * PX_TO_PT).max(1.0) } else { f32::INFINITY };
             let sh_ = if fh > 0 { ah * fh as f32 / (total_h * PX_TO_PT).max(1.0) } else { f32::INFINITY };
-            lay.scale = sw.min(sh_).min(1.0).clamp(0.1, 1.0);
+            // Excel scales by whole percents.
+            let whole = |scale: f32| ((scale * 100.0 + 0.001).floor() / 100.0).clamp(0.1, 1.0);
+            lay.scale = whole(sw.min(sh_).min(1.0));
             for _ in 0..40 {
                 paginate(&mut lay, false);
                 let ok_w = fw == 0 || lay.col_bands.len() <= fw as usize;
@@ -400,7 +410,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
                 if (ok_w && ok_h) || lay.scale <= 0.1 {
                     break;
                 }
-                lay.scale = (lay.scale * 0.97).max(0.1);
+                lay.scale = whole((lay.scale - 0.01).min(lay.scale * 0.97));
             }
         }
         None => paginate(&mut lay, true),
@@ -457,7 +467,8 @@ pub(crate) fn split_bands(sh: &Sheet, lay: &SheetLayout, cap: usize) -> (Bands, 
     };
     let area = lay.area;
     let rows = bands(area.start.row, area.end.row, |r| sh.row_height(r), |start| (ah - lay.heading_h - title_h(start)).max(1.0), &rb, cap);
-    let cols = bands(area.start.col, area.end.col, |c| sh.col_width(c), |start| (aw - lay.heading_w - title_w(start)).max(1.0), &cb, cap);
+    let cols =
+        bands(area.start.col, area.end.col, |c| sh.col_width(c), |start| ((aw - lay.heading_w) / lay.stretch - title_w(start)).max(1.0), &cb, cap);
     (rows, cols)
 }
 

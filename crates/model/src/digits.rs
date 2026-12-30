@@ -74,6 +74,19 @@ pub fn digit_slack(font: &Font) -> f32 {
     (exact / f64::from(digit_width(font))).clamp(1.0, 1.15) as f32
 }
 
+/// How much wider Excel prints columns than it shows them, for a workbook with this Normal font.
+///
+/// A column holds its number of digits on both, and a printer (600 dots per inch) draws letters
+/// closer to their exact width than a screen: a digit of Calibri 11 takes 47 dots, 7.52 pixels
+/// instead of 7. Checked against the scale that Excel stored in thousands of sheets fitted to a page.
+pub fn print_stretch(font: &Font) -> f32 {
+    let name = font.name.trim().to_ascii_lowercase();
+    let Some((_, known)) = DIGITS.iter().find(|(known, _)| *known == name) else { return 1.0 };
+    let em = (f64::from(font.size) * 600.0 / 72.0).round();
+    let dots = (em * known / 1000.0).round();
+    (dots * 96.0 / 600.0 / f64::from(digit_width(font))).clamp(0.8, 1.25) as f32
+}
+
 /// The room a column keeps beside its text: two pixels or more at each side, and one for the line.
 fn padding(digit: u32) -> u32 {
     2 * digit.div_ceil(4) + 1
@@ -109,11 +122,25 @@ impl Workbook {
     pub fn digit_width(&self) -> u32 {
         digit_width(&self.styles.get(StyleId::DEFAULT).font)
     }
+    /// [`print_stretch`] of the Normal font.
+    pub fn print_stretch(&self) -> f32 {
+        print_stretch(&self.styles.get(StyleId::DEFAULT).font)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn columns_are_wider_on_paper() {
+        let stretch = |name: &str, size: f32| print_stretch(&Font { name: name.into(), size, ..Font::default() });
+        for (name, size, wide) in
+            [("Calibri", 11.0, 1.074), ("Arial", 10.0, 1.051), ("Arial", 12.0, 0.996), ("Times New Roman", 8.0, 0.907), ("Nobody Sans", 11.0, 1.0)]
+        {
+            assert!((stretch(name, size) - wide).abs() < 0.001, "{name} {size}: {}", stretch(name, size));
+        }
+    }
 
     #[test]
     fn digits_are_as_wide_as_excel_takes_them() {

@@ -209,11 +209,11 @@ fn print_range_covers_text_overflowing_the_last_column() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "AAAAAAAAAAAAAAAAAAAA"})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();
-    assert_eq!(pv["pageList"][0]["range"], "A1:D1");
+    assert_eq!(pv["pageList"][0]["range"], "A1:C1");
     // Text from an earlier column that runs past the last used one counts too.
     s.execute("cell.set", json!({"cell": "B2", "input": "x"})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();
-    assert_eq!(pv["pageList"][0]["range"], "A1:D2");
+    assert_eq!(pv["pageList"][0]["range"], "A1:C2");
     // A print area set by the user is kept as it is.
     s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B2"})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();
@@ -726,11 +726,11 @@ fn wide_sheet_goes_down_then_over() {
     let rows: Vec<Vec<Json>> = (0..60).map(|r| (0..15).map(|c| json!(r * 100 + c)).collect()).collect();
     s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();
-    // 511.2pt / 48pt = 10 columns per page; 45 rows per page.
+    // 511.2pt / 51.6pt = 9 columns per page, as in Excel; 45 rows per page.
     assert_eq!(pv["pages"], 4);
-    assert_eq!(pv["pageList"][0]["range"], "A1:J45");
-    assert_eq!(pv["pageList"][1]["range"], "A46:J60");
-    assert_eq!(pv["pageList"][2]["range"], "K1:O45");
+    assert_eq!(pv["pageList"][0]["range"], "A1:I45");
+    assert_eq!(pv["pageList"][1]["range"], "A46:I60");
+    assert_eq!(pv["pageList"][2]["range"], "J1:O45");
 }
 
 /// The ranges of the printed pages, in print order.
@@ -851,7 +851,7 @@ fn page_order_without_breaks_and_with_print_titles() {
         s.execute("pageLayout.pageSetup", json!({"pageOrder": "downThenOver"})).unwrap();
         let down = page_ranges(&mut s);
         if !titles {
-            assert_eq!(down, ["A1:J45", "A46:J60", "K1:O45", "K46:O60"]);
+            assert_eq!(down, ["A1:I45", "A46:I60", "J1:O45", "J46:O60"]);
         }
         s.execute("pageLayout.pageSetup", json!({"pageOrder": "overThenDown"})).unwrap();
         let over = page_ranges(&mut s);
@@ -996,7 +996,7 @@ fn print_error_modes_use_the_effective_text_at_a_page_boundary() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "Keep this on page one"})).unwrap();
     s.execute("cell.set", json!({"cell": "B1", "input": "=1/0"})).unwrap();
-    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 630})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 590})).unwrap();
     s.execute("home.columnWidth", json!({"cols": "B:B", "width": 44})).unwrap();
     s.execute("home.fontSize", json!({"range": "B1", "size": 12})).unwrap();
     s.execute("pageLayout.pageSetup", json!({"paper": "Letter", "left": 0.7, "right": 0.7})).unwrap();
@@ -2013,7 +2013,7 @@ fn a_page_range_counts_the_pages_in_the_sheets_page_order() {
     let listed: Vec<(u64, &str)> =
         pv["pageList"].as_array().unwrap().iter().map(|p| (p["page"].as_u64().unwrap(), p["range"].as_str().unwrap())).collect();
     // Over, then down: page 2 is the top right of the four, page 3 the bottom left.
-    assert_eq!(listed, [(2, "K1:O45"), (3, "A46:J60")]);
+    assert_eq!(listed, [(2, "J1:O45"), (3, "A46:I60")]);
     assert_eq!(pv["total"], 4);
 }
 

@@ -181,7 +181,7 @@ fn render_pdf_with_image_budget(
     for lay in layouts {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
-        let k = lay.k();
+        let (k, kx) = (lay.k(), lay.kx());
         let header_pictures = gridcraft_xlsx::header_pictures(sh);
         // Draft leaves the gridlines out of the print; the sheet's own option stays as it is.
         let gridlines = lay.settings.gridlines && !lay.settings.draft;
@@ -194,7 +194,7 @@ fn render_pdf_with_image_budget(
             let (Some(rband), Some(cband)) = (lay.row_bands.get(*ri).copied(), lay.col_bands.get(*ci).copied()) else { continue };
             let rsegs = segments(lay.title_rows, rband);
             let csegs = segments(lay.title_cols, cband);
-            let content_w = (lay.heading_w + csegs.iter().map(|s| seg_size(sh, *s, false)).sum::<f32>()) * k;
+            let content_w = lay.heading_w * k + csegs.iter().map(|s| seg_size(sh, *s, false)).sum::<f32>() * kx;
             let content_h = (lay.heading_h + rsegs.iter().map(|s| seg_size(sh, *s, true)).sum::<f32>()) * k;
             let ox = lay.margins[0] + if lay.settings.center_h { ((aw - content_w) / 2.0).max(0.0) } else { 0.0 };
             let oy = lay.margins[2] + if lay.settings.center_v { ((ah - content_h) / 2.0).max(0.0) } else { 0.0 };
@@ -216,12 +216,13 @@ fn render_pdf_with_image_budget(
                         x,
                         y,
                         k,
+                        kx,
                         mirror_axis: sh.right_to_left.then_some(b.mirror_axis),
                     });
                     if lay.settings.headings {
                         draw_headings(pg, &b, rsi == 0, csi == 0, (ox, oy), (lay.heading_w * k, lay.heading_h * k));
                     }
-                    x += seg_size(sh, *cs, false) * k;
+                    x += seg_size(sh, *cs, false) * kx;
                     if rsi + 1 == rsegs.len() && csi + 1 == csegs.len() {
                         body = Some(b);
                     }

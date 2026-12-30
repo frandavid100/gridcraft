@@ -1,7 +1,7 @@
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
 use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
-use gridcraft_model::GroupPart;
+use gridcraft_model::{AnchorMode, GroupPart};
 use gridcraft_pdf::{PathStep, PathStroke, Rgb};
 use gridcraft_xlsx::{FigureGradientShape, FigurePaint, MetafileShape, PictureFrame, Segment};
 use std::borrow::Cow;
@@ -180,7 +180,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     let (bw, bh) = (b.xs.last().copied().unwrap_or(bx) - bx, b.ys.last().copied().unwrap_or(by) - by);
     let visible = |r: (f64, f64, f64, f64)| r.2 > 0.0 && r.3 > 0.0 && r.0 < sx1 && r.0 + r.2 > sx0 && r.1 < sy1 && r.1 + r.3 > sy0;
     let place = |r: (f64, f64, f64, f64)| {
-        (b.text_x(bx + ((r.0 - sx0) as f32) * b.k, r.2 as f32 * b.k), by + ((r.1 - sy0) as f32) * b.k, r.2 as f32 * b.k, r.3 as f32 * b.k)
+        (b.text_x(bx + ((r.0 - sx0) as f32) * b.kx, r.2 as f32 * b.k), by + ((r.1 - sy0) as f32) * b.k, r.2 as f32 * b.k, r.3 as f32 * b.k)
     };
     pg.save();
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
@@ -190,9 +190,12 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     let (mut pictures, mut charts) = (sh.images.len()..usize::MAX, sh.charts.len()..usize::MAX);
     let mut draw = |object: Object| {
         let r = anchor_rect(sh, object.anchor());
+        // What is sized with the cells is as much wider on paper as they are.
+        let wide = if object.anchor().mode == AnchorMode::MoveAndSize { f64::from(b.kx / b.k) } else { 1.0 };
         // A horizontal or vertical line has no height or no width.
         let thick = |v: f64| if matches!(object, Object::Shape(_)) { v.max(f64::from(r.2 + r.3 > 0.0)) } else { v };
         if visible((r.0, r.1, thick(r.2), thick(r.3))) {
+            let r = (r.0, r.1, r.2 * wide, r.3);
             match object {
                 Object::Image(i, im) => draw_image(pg, PicKey::Floating(si, i), im, b.k, place(r), pics),
                 Object::Shape(shape) => draw_any_shape(pg, wb, shape, b, place(r)),

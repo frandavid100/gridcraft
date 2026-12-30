@@ -72,7 +72,10 @@ impl PageGrid {
         let (row_bands, col_bands) = print::split_bands(sh, &lay, MAX_ROWS as usize);
         let s = f64::from(lay.scale.clamp(0.1, 4.0));
         let to_layout = |pt: f32| f64::from(pt) / f64::from(PX_TO_PT) / s;
-        let margins = lay.margins.map(to_layout);
+        // The view keeps the columns as wide as on the sheet, so its pages are the narrower for it.
+        let across = |pt: f32| to_layout(pt / lay.stretch);
+        let mut margins = lay.margins.map(to_layout);
+        (margins[0], margins[1]) = (across(lay.margins[0]), across(lay.margins[1]));
         let (hf_left, hf_right) = lay.hf_sides();
         let hf_text_k = lay.hf_text_scale() / s as f32;
         let band_range = |bands: &[(u32, u32)], lo: u32, hi: u32| {
@@ -84,12 +87,12 @@ impl PageGrid {
         let data_rows = band_range(&row_bands, area.start.row, area.end.row);
         let data_cols = band_range(&col_bands, area.start.col, area.end.col);
         Some(PageGrid {
-            page_w: to_layout(lay.page_w),
+            page_w: across(lay.page_w),
             page_h: to_layout(lay.page_h),
             margins,
             gap: f64::from(PAGE_GAP) / s,
             scale: lay.scale,
-            hf_sides: [to_layout(hf_left), to_layout(hf_right)],
+            hf_sides: [across(hf_left), across(hf_right)],
             hf_text_k,
             paper_pt: (lay.page_w, lay.page_h),
             rows_complete: row_bands.last().is_some_and(|b| b.1 >= MAX_ROWS - 1),
@@ -348,11 +351,11 @@ mod tests {
             sh.print.hf_align_with_margins = false;
         }
         let g = PageGrid::build(&wb, 0, 50, 20).unwrap();
-        // Both off: 0.7 inch (67.2 sheet pixels, 134.4 layout units at 50%) on each side, and the
+        // Both off: 0.7 inch (67.2 sheet pixels, 134.4 layout units at 50%, less as columns are wider on paper) on each side, and the
         // text keeps its point size on paper.
-        assert!(g.hf_sides.iter().all(|s| (s - 134.4).abs() < 1e-3), "{:?}", g.hf_sides);
+        assert!(g.hf_sides.iter().all(|s| (s - 134.4 / f64::from(wb.print_stretch())).abs() < 1e-3), "{:?}", g.hf_sides);
         assert!((g.hf_text_k - 2.0).abs() < 1e-6);
-        assert_eq!(g.hf_zone_at(px + 1000.0, py + 3.0).map(|z| z.1.section), Some(1));
+        assert_eq!(g.hf_zone_at(px + 900.0, py + 3.0).map(|z| z.1.section), Some(1));
     }
 
     #[test]

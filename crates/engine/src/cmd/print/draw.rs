@@ -180,6 +180,8 @@ pub(super) struct Block<'a> {
     pub(super) xs: Vec<f32>,
     pub(super) ys: Vec<f32>,
     pub(super) k: f32,
+    /// `k` for the widths and places of columns.
+    pub(super) kx: f32,
     pub(super) scale: f32,
     pub(super) mirror_axis: f32,
 }
@@ -200,7 +202,7 @@ impl Block<'_> {
             return self.xs.get((col - self.cols.0) as usize).copied().unwrap_or(0.0);
         }
         let x0 = self.xs.first().copied().unwrap_or(0.0);
-        x0 + ((self.sh.col_left(col) - self.sh.col_left(self.cols.0)) as f32) * self.k
+        x0 + ((self.sh.col_left(col) - self.sh.col_left(self.cols.0)) as f32) * self.kx
     }
     fn y(&self, row: u32) -> f32 {
         if row >= self.rows.0 && row <= self.rows.1 + 1 {
@@ -537,6 +539,7 @@ pub(super) struct PrintedBlock {
     pub(super) x: f32,
     pub(super) y: f32,
     pub(super) k: f32,
+    pub(super) kx: f32,
     /// The page x that right-to-left sheets are mirrored about; `None` for left-to-right sheets.
     pub(super) mirror_axis: Option<f32>,
 }
@@ -576,9 +579,9 @@ pub(super) fn printed_target(wb: &Workbook, blocks: &[PrintedBlock], source_shee
     let cell = RangeRef::parse(&range.replace('$', ""))?.start;
     let sh = wb.sheet(sheet)?;
     let block = blocks.iter().find(|b| b.sheet == sheet && (b.rows.0..=b.rows.1).contains(&cell.row) && (b.cols.0..=b.cols.1).contains(&cell.col))?;
-    let x = block.x + (sh.col_left(cell.col) - sh.col_left(block.cols.0)) as f32 * block.k;
+    let x = block.x + (sh.col_left(cell.col) - sh.col_left(block.cols.0)) as f32 * block.kx;
     let x = match block.mirror_axis {
-        Some(axis) => axis - x - (sh.col_left(cell.col.saturating_add(1)) - sh.col_left(cell.col)) as f32 * block.k,
+        Some(axis) => axis - x - (sh.col_left(cell.col.saturating_add(1)) - sh.col_left(cell.col)) as f32 * block.kx,
         None => x,
     };
     let y = block.y + (sh.row_top(cell.row) - sh.row_top(block.rows.0)) as f32 * block.k;
@@ -631,12 +634,12 @@ pub(super) fn make_block<'a>(
     lay: &SheetLayout,
 ) -> Block<'a> {
     let (x, y) = origin;
-    let k = lay.k();
+    let (k, kx) = (lay.k(), lay.kx());
     let mut xs = Vec::with_capacity((cols.1 - cols.0 + 2) as usize);
     let mut acc = x;
     xs.push(acc);
     for c in cols.0..=cols.1 {
-        acc += sh.col_width(c) * k;
+        acc += sh.col_width(c) * kx;
         xs.push(acc);
     }
     let mut ys = Vec::with_capacity((rows.1 - rows.0 + 2) as usize);
@@ -646,7 +649,7 @@ pub(super) fn make_block<'a>(
         acc += sh.row_height(r) * k;
         ys.push(acc);
     }
-    Block { wb, si, sh, rows, cols, xs, ys, k, scale: lay.scale, mirror_axis: lay.page_w }
+    Block { wb, si, sh, rows, cols, xs, ys, k, kx, scale: lay.scale, mirror_axis: lay.page_w }
 }
 
 #[cfg(test)]

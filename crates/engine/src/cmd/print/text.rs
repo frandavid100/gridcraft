@@ -490,11 +490,11 @@ fn draw_rich(
         VAlign::Bottom => y + h - pad - total,
     };
     let across_on = st.align.h == HAlign::CenterAcross && !wrap && !placement.merged;
-    let across = if across_on { center_across_width(&b.wb.styles, b.sh, placement.cell, placement.merges) * b.k } else { 0.0 };
+    let across = if across_on { center_across_width(&b.wb.styles, b.sh, placement.cell, placement.merges) * b.kx } else { 0.0 };
     let (mut clip_l, mut clip_r) = (x, x + w + across);
     let need = tw + 2.0 * pad + indent - w;
     if !wrap && !placement.merged && across <= 0.0 && need > 0.0 {
-        (clip_l, clip_r) = extend_text_bounds(b.sh, placement.cell, placement.merges, b.k, need, h_align, (clip_l, clip_r));
+        (clip_l, clip_r) = extend_text_bounds(b.sh, placement.cell, placement.merges, b.kx, need, h_align, (clip_l, clip_r));
     }
     let (clip_l, clip_r) = (clip_l.max(placement.limits.0), clip_r.min(placement.limits.1));
     pg.save();
@@ -650,11 +650,11 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     // Overflow into empty neighbours (single-line text, not merged).
     // Center Across Selection spans the empty Center Across cells to its right; the text stays within that run.
     let spans = st.align.h == HAlign::CenterAcross && !wrap && !merged && rot == 0;
-    let across = if spans { center_across_width(&wb.styles, sh, c, merges) * b.k } else { 0.0 };
+    let across = if spans { center_across_width(&wb.styles, sh, c, merges) * b.kx } else { 0.0 };
     let (mut clip_l, mut clip_r) = (x, x + w + across);
     if !wrap && !merged && !is_num && rot.abs() != 90 && across <= 0.0 && tw + 2.0 * pad + indent > w {
         let need = tw + 2.0 * pad + indent - w;
-        (clip_l, clip_r) = extend_text_bounds(sh, c, merges, b.k, need, h_align, (clip_l, clip_r));
+        (clip_l, clip_r) = extend_text_bounds(sh, c, merges, b.kx, need, h_align, (clip_l, clip_r));
     }
     let clip_l = clip_l.max(limits.0);
     let clip_r = clip_r.min(limits.1);
