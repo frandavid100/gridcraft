@@ -63,6 +63,7 @@ pub use csv::{
 pub use drawing::chart_shapes::chart_shapes;
 pub use drawing::figure::{Figure, FigureGradient, FigureGradientShape, FigurePaint, FigurePart, PictureFrame, Segment, figure, picture_frame};
 pub use drawing::metafile::{MetafileDrawing, MetafileItem, MetafileShape, MetafileText, metafile};
+pub use drawing::shadow::{ShadowImage, picture_shadow, shape_shadow};
 pub use drawing::shape_text::{LineSpacing, ShapeFont, ShapeParagraph, ShapeRun, ShapeText, shape_text};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use header_pictures::{HeaderPicture, header_pictures};

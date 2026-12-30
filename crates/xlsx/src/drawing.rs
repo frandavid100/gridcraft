@@ -28,6 +28,7 @@ mod group;
 mod ink;
 pub mod metafile;
 mod outline;
+pub mod shadow;
 pub mod shape_text;
 mod source;
 

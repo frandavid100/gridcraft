@@ -18,6 +18,8 @@ const MAX_PIC_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) enum PicKey {
     /// A floating picture: sheet index and position in `Sheet::images`.
     Floating(usize, usize),
+    /// The same picture, smaller, for its shadow.
+    Shadow(usize, usize),
     /// A header or footer picture: sheet index and position in `header_pictures`.
     Header(usize, usize),
     /// A cell picture: sheet index, cell and the thumbnail size it is decoded at.
@@ -196,7 +198,10 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         if visible((r.0, r.1, thick(r.2), thick(r.3))) {
             let r = (r.0, r.1, r.2 * wide, r.3);
             match object {
-                Object::Image(i, im) => draw_image(pg, PicKey::Floating(si, i), im, b.k, place(r), pics),
+                Object::Image(i, im) => {
+                    draw_picture_shadow(pg, wb, PicKey::Floating(si, i), im, b.k, place(r), pics);
+                    draw_image(pg, PicKey::Floating(si, i), im, b.k, place(r), pics);
+                }
                 Object::Shape(shape) => draw_any_shape(pg, wb, shape, b, place(r)),
                 Object::Chart(i, ch) => {
                     let (x, y, _, _) = place(r);
@@ -266,6 +271,45 @@ impl Object<'_> {
             Object::Chart(_, o) => &o.anchor,
         }
     }
+}
+
+/// Points of a picture along its longest side that its shadow is made from.
+const SHADOW_POINTS: u32 = 300;
+
+fn draw_picture_shadow(
+    pg: &mut Page,
+    wb: &Workbook,
+    key: PicKey,
+    im: &gridcraft_model::Image,
+    k: f32,
+    (x, y, w, h): (f32, f32, f32, f32),
+    pics: &mut PicCache,
+) {
+    // Most have none, which is known without their points.
+    if gridcraft_xlsx::picture_shadow(&wb.theme, im, None).is_none() {
+        return;
+    }
+    let room = pg.image_room();
+    let PicKey::Floating(sheet, i) = key else { return };
+    let points = pics.get(PicKey::Shadow(sheet, i), || decode_image(&im.data, SHADOW_POINTS, SHADOW_POINTS, room));
+    let shadow = gridcraft_xlsx::picture_shadow(&wb.theme, im, points.as_deref().map(|(px, pw, ph)| (px.as_slice(), [*pw, *ph])));
+    let turn = gridcraft_xlsx::picture_frame(im).map_or(0.0, |f| f.rotation);
+    if let Some(shadow) = shadow {
+        draw_shadow(pg, wb, &shadow, turn, k, (x, y, w, h));
+    }
+}
+
+/// The shadow of an object at `rect` that turns by `rotation`.
+fn draw_shadow(pg: &mut Page, wb: &Workbook, shadow: &gridcraft_xlsx::ShadowImage, rotation: f32, k: f32, (x, y, w, h): (f32, f32, f32, f32)) {
+    let Some([r, g, b]) = rgb_of(shadow.color, wb) else { return };
+    let rgba: Vec<u8> = shadow.alpha.iter().flat_map(|a| [r, g, b, *a]).collect();
+    let [left, top, width, height] = shadow.place.map(|v| v * k);
+    pg.save();
+    if rotation != 0.0 {
+        pg.turn(Point::new(x + w / 2.0, y + h / 2.0), rotation, false, false);
+    }
+    pg.image_rgba(Rect::new(x + left, y + top, width, height), &rgba, [shadow.width, shadow.height]);
+    pg.restore();
 }
 
 pub(super) fn draw_image(pg: &mut Page, key: PicKey, im: &gridcraft_model::Image, k: f32, (x, y, w, h): (f32, f32, f32, f32), pics: &mut PicCache) {
@@ -566,6 +610,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
     };
     let figure = gridcraft_xlsx::figure(shp);
+    if let Some(shadow) = gridcraft_xlsx::shape_shadow(&wb.theme, shp) {
+        draw_shadow(pg, wb, &shadow, if angle == 0.0 { 0.0 } else { shp.rotation }, b.k, (x, y, w, h));
+    }
     match shp.kind {
         _ if figure.is_some() => {
             if let Some(figure) = &figure {
