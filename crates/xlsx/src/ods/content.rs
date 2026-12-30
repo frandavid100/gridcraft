@@ -72,6 +72,8 @@ pub(super) struct Table {
     /// The cells of each style that has conditions.
     pub conditional: Areas,
     pub drawings: Vec<Drawing>,
+    /// What its form controls are; the drawings place them.
+    pub forms: Vec<El>,
 }
 
 /// A drawing, and the cell it stands in. One without a cell is placed on the sheet.
@@ -335,6 +337,7 @@ impl Reader<'_, '_, '_> {
             validated: Areas::default(),
             conditional: Areas::default(),
             drawings: vec![],
+            forms: vec![],
         };
         // The columns whose default style has conditions.
         let mut conditional: Vec<(u32, u32, String)> = vec![];
@@ -384,7 +387,7 @@ impl Reader<'_, '_, '_> {
                     let el = self.tree(name, attrs)?;
                     match el.name.as_str() {
                         "table:shapes" => t.drawings.extend(children_of(el).map(|el| Drawing { el, cell: None })),
-                        "office:forms" => {}
+                        "office:forms" => t.forms.push(el),
                         _ => t.parts.push(el),
                     }
                 }

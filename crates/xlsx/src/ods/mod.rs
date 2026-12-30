@@ -7,6 +7,7 @@
 
 mod chart;
 mod content;
+mod control;
 pub(crate) mod crypt;
 mod drawing;
 mod formula;
@@ -106,7 +107,7 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
         t.sheet.protection = view::protection(&t.attrs, &t.parts, &mut report);
         content::finish(&mut wb, t.sheet, name);
         pending.push(Rest { formulas: t.formulas, parts: t.parts, links: t.links, validated: t.validated, conditional: t.conditional });
-        drawings.push(t.drawings);
+        drawings.push((t.drawings, t.forms));
     }
 
     let pivots = pivot::read(&body.parts, &mut wb, &sheet_names, &mut report);
@@ -143,8 +144,8 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
 
     report.leave(LeftOut::Formats, body.formats_left);
     let mut drawn = drawing::Reader::new(&mut package, &styles, &sheet_names, &mut report);
-    for (si, drawings) in drawings.into_iter().enumerate() {
-        drawn.sheet(&mut wb, si, drawings)?;
+    for (si, (drawings, forms)) in drawings.into_iter().enumerate() {
+        drawn.sheet(&mut wb, si, drawings, &forms)?;
     }
     report.count_warnings();
     Ok((wb, report))

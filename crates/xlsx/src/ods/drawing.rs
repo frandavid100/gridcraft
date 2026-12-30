@@ -7,11 +7,12 @@ use craft_odf::units::length_pt;
 use craft_xml::El;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
 use gridcraft_model::{
-    Anchor, AnchorMode, Color, Image, LineIndex, NoteBox, NoteCorner, Preserved, PreservedChart, PreservedPart, Shape, ShapeFormat, ShapeKind,
-    ShapeTextAlign, ShapeTextAnchor, Workbook,
+    Anchor, AnchorMode, Color, FormControl, Image, LineIndex, NoteBox, NoteCorner, Preserved, PreservedChart, PreservedPart, Shape, ShapeFormat,
+    ShapeKind, ShapeTextAlign, ShapeTextAnchor, Workbook,
 };
 
 use super::content::{Drawing, part, plain_text};
+use super::control::{self, Control};
 use super::style::Styles;
 use super::{chart, package_error};
 use crate::chart::ChartReadBudget;
@@ -76,7 +77,7 @@ impl<'a, 'p> Reader<'a, 'p> {
     }
 
     /// Adds the drawings of sheet `si`, from the lowest to the topmost.
-    pub fn sheet(&mut self, wb: &mut Workbook, si: usize, mut drawings: Vec<Drawing>) -> Result<(), IoError> {
+    pub fn sheet(&mut self, wb: &mut Workbook, si: usize, mut drawings: Vec<Drawing>, forms: &[El]) -> Result<(), IoError> {
         let Some(sheet) = wb.sheet(si).filter(|_| !drawings.is_empty()) else { return Ok(()) };
         let grid = Grid {
             si,
@@ -87,6 +88,10 @@ impl<'a, 'p> Reader<'a, 'p> {
         for d in drawings {
             if d.el.name == "office:annotation" {
                 note(wb, &grid, &d);
+                continue;
+            }
+            if d.el.name == "draw:control" {
+                self.control(wb, &grid, &d, forms);
                 continue;
             }
             let mode = match d.cell {
@@ -118,6 +123,19 @@ impl<'a, 'p> Reader<'a, 'p> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn control(&mut self, wb: &mut Workbook, grid: &Grid, d: &Drawing, forms: &[El]) {
+        let at = d.cell.map_or((0.0, 0.0), |c| (grid.cols.start(c.col), grid.rows.start(c.row)));
+        let mode = if d.cell.is_some() { AnchorMode::MoveOnly } else { AnchorMode::Absolute };
+        let anchor = grid.anchor(place(&d.el, Origin { x: at.0, y: at.1, mode }), mode);
+        let control = control::read(&d.el, forms, anchor, wb, self.sheets, self.styles);
+        let id = self.id();
+        match (control, wb.sheet_mut(grid.si)) {
+            (Some(Control::Whole(c)), Some(sheet)) => sheet.controls.push(FormControl { id, ..c }),
+            (Some(Control::Shown(o)), Some(sheet)) => sheet.kept_objects.push(o),
+            _ => self.report.leave(LeftOut::Controls, 1),
+        }
     }
 
     fn id(&mut self) -> u32 {

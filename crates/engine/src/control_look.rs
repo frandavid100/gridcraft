@@ -184,7 +184,7 @@ fn parts(wb: &Workbook, si: usize, c: &KeptControl, at: Anchor, radio: u32) -> V
         KeptControlKind::DropDown => {
             look.add(ShapeKind::Rectangle, (0.0, 0.0, w, h), Some(PAPER), Some(LINE));
             let chosen = entries(wb, si, c, state.saturating_sub(1), usize::from(state > 0));
-            look.text((1.0, 0.0, w - BUTTON, h), chosen.first().map_or("", String::as_str), c, left, middle);
+            look.text((1.0, 0.0, w - BUTTON, h), chosen.first().map_or(c.text.as_str(), String::as_str), c, left, middle);
             look.arrow((w - BUTTON / 2.0, h / 2.0), 180.0);
         }
         KeptControlKind::List => {

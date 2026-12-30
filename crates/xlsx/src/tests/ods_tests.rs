@@ -400,7 +400,7 @@ fn full_package(styles: &str, automatic: &str, tables: &str, settings: &str) -> 
 
 /// A package with more parts, whose `XMLNS` stands for the namespaces.
 fn package_with(styles: &str, automatic: &str, tables: &str, settings: &str, more: &[(&str, &str)]) -> Vec<u8> {
-    let xmlns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0""#;
+    let xmlns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" xmlns:form="urn:oasis:names:tc:opendocument:xmlns:form:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0""#;
     let content = format!(
         "<office:document-content {xmlns}><office:automatic-styles>{automatic}</office:automatic-styles><office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body></office:document-content>"
     );
@@ -1146,4 +1146,37 @@ fn pivot_tables_can_be_refreshed_and_saved() {
     let saved = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap().0;
     let again = &saved.sheets[0].pivots[0];
     assert_eq!((again.source.as_str(), again.anchor, again.last_range, &again.filters), ("Data!$A$1:$C$2", pt.anchor, pt.last_range, &pt.filters));
+}
+
+#[test]
+fn form_controls_are_shown_and_saved() {
+    use gridcraft_model::{ControlKind, KeptControlKind};
+    let placed = |id: &str, y: u32| format!(r#"<draw:control draw:control="{id}" svg:x="1in" svg:y="{y}in" svg:width="1in" svg:height="0.25in"/>"#);
+    let drawings: String = ["box", "drop", "go", "slide", "text"].iter().zip(1..).map(|(id, y)| placed(id, y)).collect();
+    let content = format!(
+        r#"<table:table table:name="A b"><office:forms><form:form>
+          <form:checkbox form:id="box" form:label="Agreed" form:current-state="checked" form:printable="false"/>
+          <form:listbox form:id="drop" form:dropdown="true" form:linked-cell="'A b'.A1" form:source-cell-range="'A b'.A1:'A b'.A3"/>
+          <form:button form:id="go" form:name="Go" form:label="Press"/>
+          <form:value-range form:id="slide" form:control-implementation="ooo:com.sun.star.form.component.ScrollBar" form:orientation="vertical" form:min-value="5" form:max-value="50" form:value="7" form:linked-cell="'A b'.A2"/>
+          <form:formatted-text form:id="text"/>
+        </form:form></office:forms><table:shapes>{drawings}</table:shapes>
+        <table:table-row><table:table-cell office:value-type="float" office:value="2"/></table:table-row></table:table>"#
+    );
+    let (wb, report) = read_ods(&styled_package(STYLES, "", &content)).unwrap();
+    assert_eq!(report.left_out.get(&crate::LeftOut::Controls), Some(&1), "a box to write in has no place on a sheet");
+    let saved = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap().0;
+    for wb in [&wb, &saved] {
+        let sheet = &wb.sheets[0];
+        let kept: Vec<_> = sheet.kept_objects.iter().map(|o| (o.control.as_deref().unwrap(), o.print, o.over)).collect();
+        let [(agreed, false, true), (drop, true, true)] = kept[..] else { panic!("{kept:?}") };
+        assert_eq!((agreed.kind, agreed.text.as_str(), agreed.state), (KeptControlKind::CheckBox, "Agreed", 1));
+        assert_eq!((drop.kind, drop.state), (KeptControlKind::DropDown, 2));
+        assert_eq!((drop.link.as_deref(), drop.items.as_deref()), (Some("'A b'!$A$1"), Some("'A b'!$A$1:$A$3")));
+        let [go, slide] = &sheet.controls[..] else { panic!() };
+        assert_eq!((go.kind, go.text.as_str(), go.name.as_str()), (ControlKind::Button, "Press", "Go"));
+        assert_eq!((slide.kind, slide.min, slide.max, slide.value, slide.horizontal), (ControlKind::Slider, 5, 50, 7, false));
+        assert_eq!(slide.link.as_deref(), Some("'A b'!$A$2"));
+        assert_eq!((slide.anchor.width.round(), slide.anchor.height.round()), (96.0, 24.0));
+    }
 }

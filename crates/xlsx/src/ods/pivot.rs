@@ -33,7 +33,7 @@ pub(super) fn read(parts: &[El], wb: &mut Workbook, sheets: &HashMap<String, Str
 }
 
 /// The sheet and the cells of an address such as `Data.A1:Data.C9`.
-fn place(address: &str, wb: &Workbook, sheets: &HashMap<String, String>) -> Option<(usize, RangeRef)> {
+pub(super) fn place(address: &str, wb: &Workbook, sheets: &HashMap<String, String>) -> Option<(usize, RangeRef)> {
     let [address] = address_list(address)[..] else { return None };
     let (sheet, cells) = area(address)?;
     Some((wb.sheet_index(sheets.get(&sheet?)?)?, cells))

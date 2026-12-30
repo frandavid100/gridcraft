@@ -516,8 +516,9 @@ fn write_sheet_notes_frag(
     out: &mut Out,
 ) -> (Option<String>, String) {
     let mut controls = String::new();
-    let legacy_rid = if !sheet.comments.is_empty() || !sheet.controls.is_empty() {
-        let shapes = (sheet.comments.len() as u64).saturating_add(sheet.controls.len() as u64);
+    let written = crate::controls::count(sheet);
+    let legacy_rid = if !sheet.comments.is_empty() || written > 0 {
+        let shapes = (sheet.comments.len() as u64).saturating_add(written as u64);
         let blocks = u32::try_from(shapes.saturating_add(1).div_ceil(1024)).unwrap_or(u32::MAX).max(1);
         let first = out.kept.notes_block(out.vml_block.saturating_add(1));
         out.vml_block = out.vml_block.saturating_add(blocks);
@@ -525,7 +526,7 @@ fn write_sheet_notes_frag(
         let base = kept.shape_base().unwrap_or(u64::from(first) * 1024);
         let notes = sheet.comments.len() as u64;
         let mut control_shapes = String::new();
-        if !sheet.controls.is_empty() {
+        if written > 0 {
             let w = crate::controls::write(out, rels, sheet, |i| base + 1 + notes + i as u64);
             controls = w.entries;
             control_shapes = format!("{}{}", crate::controls::SHAPETYPE, w.vml);

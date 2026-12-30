@@ -16,7 +16,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, CONTROL_MAX, ControlAction, ControlKind, FormControl, MacroInput, Sheet};
+use gridcraft_model::{
+    Anchor, AnchorMode, CONTROL_MAX, Color, ControlAction, ControlKind, FormControl, KeptControl, KeptControlKind, KeptObject, MacroInput,
+    ShapeTextAlign, Sheet,
+};
 
 use crate::package::Rel;
 use crate::read::Ctx;
@@ -94,12 +97,42 @@ pub fn controls_element(entries: &str) -> String {
     )
 }
 
+/// A control as it is written, whichever part of the model it is in.
+struct Item<'a> {
+    object_type: &'static str,
+    anchor: &'a Anchor,
+    name: String,
+    print: bool,
+    locked: bool,
+    /// The macro it runs.
+    run: Option<String>,
+    /// The attributes of its properties part, after its type.
+    props: String,
+    /// What its VML says of it, after its anchor.
+    data: String,
+    /// Its text box in VML.
+    text: String,
+    /// More attributes of its VML shape.
+    shape: &'static str,
+}
+
+/// The controls of a sheet that no part of its file has, which are only shown.
+fn new_kept(sheet: &Sheet) -> impl Iterator<Item = (&KeptObject, &KeptControl)> {
+    sheet.kept_objects.iter().filter(|o| o.element == KeptObject::NEW).filter_map(|o| Some((o, o.control.as_deref()?)))
+}
+
+/// How many controls [`write`] writes.
+pub fn count(sheet: &Sheet) -> usize {
+    sheet.controls.len() + new_kept(sheet).count()
+}
+
 /// Writes the properties parts and relationships of the sheet's controls. `shape_id(i)` is
 /// control `i`'s VML shape id.
 pub fn write(out: &mut Out, rels: &mut Rels, sheet: &Sheet, shape_id: impl Fn(usize) -> u64) -> Written {
     let mut xml = String::new();
     let mut vml = String::new();
-    for (i, c) in sheet.controls.iter().enumerate() {
+    let kept = new_kept(sheet).enumerate().map(|(i, (o, c))| kept_item(o, c, i + 1));
+    for (i, c) in sheet.controls.iter().map(item).chain(kept).enumerate() {
         // Kept properties parts of another sheet may hold the next name.
         let n = loop {
             out.ctrl_props = out.ctrl_props.saturating_add(1);
@@ -108,10 +141,10 @@ pub fn write(out: &mut Out, rels: &mut Rels, sheet: &Sheet, shape_id: impl Fn(us
             }
         };
         let part = format!("xl/ctrlProps/ctrlProp{n}.xml");
-        out.part(&part, Some(CT_CTRL_PROP), ctrl_prop(c).into_bytes());
+        out.part(&part, Some(CT_CTRL_PROP), ctrl_prop(&c).into_bytes());
         let rid = rels.add_uri(REL_CTRL_PROP, &format!("../ctrlProps/ctrlProp{n}.xml"));
         let id = shape_id(i);
-        let ((from, fdx, fdy), (to, tdx, tdy)) = corners(sheet, &c.anchor);
+        let ((from, fdx, fdy), (to, tdx, tdy)) = corners(sheet, c.anchor);
         let emu = |v: f64| (v.max(0.0) * EMU_PER_PX).round() as i64;
         let marker = |tag: &str, cell: CellRef, dx: f64, dy: f64| {
             format!(
@@ -129,15 +162,15 @@ pub fn write(out: &mut Out, rels: &mut Rels, sheet: &Sheet, shape_id: impl Fn(us
         if !c.locked {
             pr.push_str(" locked=\"0\"");
         }
-        if let Some(m) = macro_ref(c) {
-            let _ = write!(pr, " macro=\"{}\"", esc_attr(&m));
+        if let Some(m) = &c.run {
+            let _ = write!(pr, " macro=\"{}\"", esc_attr(m));
         }
         let (move_cells, size_cells) = match c.anchor.mode {
             AnchorMode::MoveAndSize => (true, true),
             AnchorMode::MoveOnly => (true, false),
             AnchorMode::Absolute => (false, false),
         };
-        let name = esc_attr(&c.display_name());
+        let name = esc_attr(&c.name);
         let _ = write!(
             xml,
             "<mc:AlternateContent xmlns:mc=\"{NS_MC}\"><mc:Choice xmlns:x14=\"{NS_X14}\" Requires=\"x14\"><control shapeId=\"{id}\" r:id=\"{rid}\" name=\"{name}\"><controlPr{pr}><anchor{}{} xmlns:xdr=\"{NS_XDR}\">{}{}</anchor></controlPr></control></mc:Choice><mc:Fallback><control shapeId=\"{id}\" r:id=\"{rid}\" name=\"{name}\"/></mc:Fallback></mc:AlternateContent>",
@@ -146,46 +179,146 @@ pub fn write(out: &mut Out, rels: &mut Rels, sheet: &Sheet, shape_id: impl Fn(us
             marker("from", from, fdx, fdy),
             marker("to", to, tdx, tdy),
         );
-        vml.push_str(&vml_shape(sheet, c, id, i));
+        vml.push_str(&vml_shape(sheet, &c, id, i));
     }
     Written { entries: xml, vml }
 }
 
-/// The control properties part.
-fn ctrl_prop(c: &FormControl) -> String {
-    let mut s = format!("{}<formControlPr xmlns=\"{NS_X14}\" objectType=\"{}\"", crate::write::XML_DECL, object_type(c.kind));
+fn item(c: &FormControl) -> Item<'_> {
+    let (mut props, mut data) = (String::new(), String::new());
     match c.kind {
         ControlKind::Button => {
-            s.push_str(" lockText=\"1\"");
+            props.push_str(" lockText=\"1\"");
+            if let Some(m) = macro_ref(c) {
+                let _ = write!(data, "<x:FmlaMacro>{}</x:FmlaMacro>", esc(&m));
+            }
+            data.push_str("<x:TextHAlign>Center</x:TextHAlign><x:TextVAlign>Center</x:TextVAlign>");
         }
         ControlKind::Slider | ControlKind::Spin => {
-            s.push_str(" dx=\"22\"");
+            props.push_str(" dx=\"22\"");
             if let Some(l) = &c.link {
-                let _ = write!(s, " fmlaLink=\"{}\"", esc_attr(l));
+                let _ = write!(props, " fmlaLink=\"{}\"", esc_attr(l));
+                let _ = write!(data, "<x:FmlaLink>{}</x:FmlaLink>", esc(l));
             }
             if c.kind == ControlKind::Slider && c.horizontal {
-                s.push_str(" horiz=\"1\"");
+                props.push_str(" horiz=\"1\"");
             }
-            let _ = write!(s, " inc=\"{}\" max=\"{}\" min=\"{}\"", c.step, c.max, c.min);
+            let _ = write!(props, " inc=\"{}\" max=\"{}\" min=\"{}\"", c.step, c.max, c.min);
+            let _ = write!(data, "<x:Val>{}</x:Val><x:Min>{}</x:Min><x:Max>{}</x:Max><x:Inc>{}</x:Inc>", c.value, c.min, c.max, c.step);
             if c.kind == ControlKind::Slider {
-                let _ = write!(s, " page=\"{}\"", c.page);
+                let _ = write!(props, " page=\"{}\"", c.page);
+                let _ = write!(data, "<x:Page>{}</x:Page>", c.page);
+                if c.horizontal {
+                    data.push_str("<x:Horiz/>");
+                }
             }
-            let _ = write!(s, " val=\"{}\"", c.value);
+            let _ = write!(props, " val=\"{}\"", c.value);
+            data.push_str("<x:Dx>22</x:Dx>");
         }
     }
-    s.push_str("/>");
-    s
+    let button = c.kind == ControlKind::Button;
+    let text = if button {
+        format!(
+            "<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"><div style=\"text-align:center\"><font face=\"Calibri\" size=\"220\" color=\"#000000\">{}</font></div></v:textbox>",
+            esc(&c.text)
+        )
+    } else {
+        String::new()
+    };
+    Item {
+        object_type: object_type(c.kind),
+        anchor: &c.anchor,
+        name: c.display_name(),
+        print: c.print,
+        locked: c.locked,
+        run: macro_ref(c),
+        props,
+        data,
+        text,
+        shape: if button { " o:button=\"t\"" } else { " stroked=\"f\" filled=\"f\"" },
+    }
+}
+
+/// The `n`-th of the sheet's controls that are only shown.
+fn kept_item<'a>(o: &'a KeptObject, c: &KeptControl, n: usize) -> Item<'a> {
+    let (mut props, mut data) = (String::new(), String::new());
+    if let Some(l) = &c.link {
+        let _ = write!(props, " fmlaLink=\"{}\"", esc_attr(l));
+        let _ = write!(data, "<x:FmlaLink>{}</x:FmlaLink>", esc(l));
+    }
+    if let Some(l) = &c.items {
+        let _ = write!(props, " fmlaRange=\"{}\"", esc_attr(l));
+        let _ = write!(data, "<x:FmlaRange>{}</x:FmlaRange>", esc(l));
+    }
+    let (object_type, called) = match c.kind {
+        KeptControlKind::CheckBox => ("CheckBox", "Check Box"),
+        KeptControlKind::Radio => ("Radio", "Option Button"),
+        KeptControlKind::DropDown => ("Drop", "Drop Down"),
+        KeptControlKind::List => ("List", "List Box"),
+        KeptControlKind::GroupBox => ("GBox", "Group Box"),
+        KeptControlKind::Label => ("Label", "Label"),
+        KeptControlKind::Edit => ("EditBox", "Edit Box"),
+    };
+    match c.kind {
+        KeptControlKind::CheckBox | KeptControlKind::Radio => {
+            if let Some(state) = [None, Some("Checked"), Some("Mixed")].get(c.state as usize).copied().flatten() {
+                let _ = write!(props, " checked=\"{state}\"");
+                let _ = write!(data, "<x:Checked>{}</x:Checked>", c.state);
+            }
+            if c.first {
+                props.push_str(" firstButton=\"1\"");
+                data.push_str("<x:FirstButton/>");
+            }
+            props.push_str(" lockText=\"1\" noThreeD=\"1\"");
+            data.push_str("<x:TextVAlign>Center</x:TextVAlign><x:NoThreeD/>");
+        }
+        KeptControlKind::DropDown | KeptControlKind::List => {
+            let _ = write!(props, " dx=\"22\" sel=\"{}\" val=\"{}\"", c.state, c.top);
+            let _ = write!(data, "<x:Val>{}</x:Val><x:Sel>{}</x:Sel><x:Dx>22</x:Dx><x:SelType>Single</x:SelType>", c.top, c.state);
+            if c.kind == KeptControlKind::DropDown {
+                props.push_str(" dropStyle=\"combo\"");
+                data.push_str("<x:LCT>Normal</x:LCT><x:DropStyle>Combo</x:DropStyle><x:DropLines>8</x:DropLines>");
+            } else {
+                props.push_str(" seltype=\"single\"");
+            }
+        }
+        KeptControlKind::GroupBox | KeptControlKind::Label | KeptControlKind::Edit => props.push_str(" lockText=\"1\""),
+    }
+    let text = if c.text.is_empty() {
+        String::new()
+    } else {
+        let align = match c.align {
+            ShapeTextAlign::Center => "center",
+            ShapeTextAlign::Right => "right",
+            _ => "left",
+        };
+        let face = c.font.as_deref().map(|f| format!(" face=\"{}\"", esc_attr(f))).unwrap_or_default();
+        let color = if let Some(Color::Rgb(c)) = c.color { format!("#{c:06x}") } else { "#000000".into() };
+        format!(
+            "<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"><div style=\"text-align:{align}\"><font{face} size=\"{}\" color=\"{color}\">{}</font></div></v:textbox>",
+            (c.size * 20.0).round(),
+            esc(&c.text)
+        )
+    };
+    let shape = " stroked=\"f\" filled=\"f\"";
+    Item { object_type, anchor: &o.anchor, name: format!("{called} {n}"), print: o.print, locked: true, run: None, props, data, text, shape }
+}
+
+/// The control properties part.
+fn ctrl_prop(c: &Item<'_>) -> String {
+    format!("{}<formControlPr xmlns=\"{NS_X14}\" objectType=\"{}\"{}/>", crate::write::XML_DECL, c.object_type, c.props)
 }
 
 /// A control's legacy VML shape.
-fn vml_shape(sheet: &Sheet, c: &FormControl, id: u64, z: usize) -> String {
-    let ((from, fdx, fdy), (to, tdx, tdy)) = corners(sheet, &c.anchor);
+fn vml_shape(sheet: &Sheet, c: &Item<'_>, id: u64, z: usize) -> String {
+    let ((from, fdx, fdy), (to, tdx, tdy)) = corners(sheet, c.anchor);
     let pt = |px: f64| px * 0.75;
     let x = sheet.col_left(from.col) + fdx;
     let y = sheet.row_top(from.row) + fdy;
     let mut data = format!(
         "<x:ClientData ObjectType=\"{}\">{}{}<x:Anchor>{}, {}, {}, {}, {}, {}, {}, {}</x:Anchor>",
-        object_type(c.kind),
+        // The drawing spells this one its own way.
+        if c.object_type == "CheckBox" { "Checkbox" } else { c.object_type },
         // These two elements mean the object does *not* move (size) with its cells.
         if c.anchor.mode == AnchorMode::Absolute { "<x:MoveWithCells/>" } else { "" },
         if c.anchor.mode == AnchorMode::MoveAndSize { "" } else { "<x:SizeWithCells/>" },
@@ -205,41 +338,17 @@ fn vml_shape(sheet: &Sheet, c: &FormControl, id: u64, z: usize) -> String {
         data.push_str("<x:Locked>False</x:Locked>");
     }
     data.push_str("<x:AutoFill>False</x:AutoFill>");
-    match c.kind {
-        ControlKind::Button => {
-            if let Some(m) = macro_ref(c) {
-                let _ = write!(data, "<x:FmlaMacro>{}</x:FmlaMacro>", esc(&m));
-            }
-            data.push_str("<x:TextHAlign>Center</x:TextHAlign><x:TextVAlign>Center</x:TextVAlign>");
-        }
-        ControlKind::Slider | ControlKind::Spin => {
-            if let Some(l) = &c.link {
-                let _ = write!(data, "<x:FmlaLink>{}</x:FmlaLink>", esc(l));
-            }
-            let _ = write!(data, "<x:Val>{}</x:Val><x:Min>{}</x:Min><x:Max>{}</x:Max><x:Inc>{}</x:Inc>", c.value, c.min, c.max, c.step);
-            if c.kind == ControlKind::Slider {
-                let _ = write!(data, "<x:Page>{}</x:Page>", c.page);
-                if c.horizontal {
-                    data.push_str("<x:Horiz/>");
-                }
-            }
-            data.push_str("<x:Dx>22</x:Dx>");
-        }
-    }
+    data.push_str(&c.data);
     data.push_str("</x:ClientData>");
-    let text = if c.kind == ControlKind::Button {
-        format!("<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"><div style=\"text-align:center\">{}</div></v:textbox>", esc(&c.text))
-    } else {
-        String::new()
-    };
     format!(
-        "<v:shape id=\"_x0000_s{id}\" type=\"#_x0000_t201\" style=\"position:absolute;margin-left:{:.2}pt;margin-top:{:.2}pt;width:{:.2}pt;height:{:.2}pt;z-index:{}\"{} o:insetmode=\"auto\"><o:lock v:ext=\"edit\" rotation=\"t\"/>{text}{data}</v:shape>",
+        "<v:shape id=\"_x0000_s{id}\" type=\"#_x0000_t201\" style=\"position:absolute;margin-left:{:.2}pt;margin-top:{:.2}pt;width:{:.2}pt;height:{:.2}pt;z-index:{}\"{} o:insetmode=\"auto\"><o:lock v:ext=\"edit\" rotation=\"t\"/>{}{data}</v:shape>",
         pt(x),
         pt(y),
         pt(c.anchor.width.max(0.0) as f64),
         pt(c.anchor.height.max(0.0) as f64),
         z + 1,
-        if c.kind == ControlKind::Button { " o:button=\"t\"" } else { " stroked=\"f\" filled=\"f\"" },
+        c.shape,
+        c.text,
     )
 }
 

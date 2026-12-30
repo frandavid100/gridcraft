@@ -272,6 +272,9 @@ impl GroupPart {
 }
 
 impl KeptObject {
+    /// The `element` of a control that no part of the file has: it is saved from its `control`.
+    pub const NEW: usize = usize::MAX;
+
     /// The parts with their anchors where the group is now.
     pub fn placed(&self) -> impl Iterator<Item = Cow<'_, GroupPart>> {
         let (from, to) = (self.read, self.anchor);

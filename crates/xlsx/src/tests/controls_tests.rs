@@ -832,7 +832,7 @@ fn kept_vml_leaves_out_modelled_controls_by_the_readers_shape_number() {
     let mut out = write_xlsx(&wb).unwrap();
     for _ in 0..2 {
         let vml = only_vml(&out);
-        for caption in [">A</div>", ">B</div>", ">C</div>", ">Paid</div>"] {
+        for caption in [">A<", ">B<", ">C<", ">Paid<"] {
             assert_eq!(vml.matches(caption).count(), 1, "each control once, kept or written: {caption} {vml}");
         }
         assert_eq!(vml.matches("ObjectType=\"Checkbox\"").count(), 1, "the check box is kept: {vml}");
