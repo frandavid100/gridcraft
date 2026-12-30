@@ -39,6 +39,7 @@ mod pivot_tests;
 mod rich_text;
 mod richdata_tests;
 mod roundtrip;
+mod row_fit;
 mod shades;
 mod shape_outline;
 mod shape_text_rtl;

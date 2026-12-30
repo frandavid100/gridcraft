@@ -37,6 +37,8 @@ pub struct Ctx<'a> {
     pub styles: StyleTable,
     /// Threaded-comment person id → display name.
     pub persons: std::collections::HashMap<String, String>,
+    /// Excel wrote the workbook: a row that states no height has the default one.
+    pub saved_by_excel: bool,
     pub next_id: u32,
     /// Custom number formats from the styles part, by id.
     pub num_fmts: std::collections::HashMap<u32, String>,
@@ -467,6 +469,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         date_system: DateSystem::D1900,
         styles: StyleTable::default(),
         persons: Default::default(),
+        saved_by_excel: false,
         next_id: 1,
         num_fmts: Default::default(),
         cell_pictures: vec![],
@@ -493,6 +496,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     // declaration of a model the save still keeps.
     let data_model = crate::extlist::data_model_ext(&wb_bytes);
     drop(wb_bytes);
+    // Build 4505 is also what programs that write files from scratch state (XlsxWriter).
+    cx.saved_by_excel =
+        wb_xml.child("fileVersion").is_some_and(|v| v.attr("appName") == Some("xl") && v.attr("rupBuild").is_some_and(|b| b != "4505"));
     let wb_rels = cx.pkg.rels(&wb_part)?;
     let mut kept = crate::passthrough::KeptReader::new(&mut cx);
     cx.cell_pictures = match crate::richdata::read(&mut cx, &wb_rels) {

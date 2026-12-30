@@ -241,6 +241,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut bool) -
             sheet.cols.insert(u32::from(col), info);
         }
     }
+    sheet.rows_to_fit = Some(s.cells.keys().map(|c| c.row).filter(|r| !s.rows.contains_key(r)).collect());
     for (&r, row) in &s.rows {
         let px = pt_to_px(f64::from(row.height) / 20.0);
         let info = LineInfo {

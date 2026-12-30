@@ -3545,6 +3545,15 @@ fn open_restores_height_of_plain_rows_the_fit_removed() {
     assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(4), 60.0, "a tall plain row keeps its height after the fit removes its entry");
 }
 
+/// The height a file states is the one Excel shows, however the text would fit here.
+#[test]
+fn open_keeps_the_height_a_file_states() {
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "low.xlsx", "base64": crate::io::base64_encode(&big_font_workbook(Some((25.0, false, false)), true))}))
+        .unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(4), 25.0);
+}
+
 #[test] // D — Review Focus 5
 fn open_fitting_keeps_hidden_rows_hidden() {
     let mut s = Session::new();
@@ -3552,7 +3561,7 @@ fn open_fitting_keeps_hidden_rows_hidden() {
         .unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     let info = sh.rows.get(&4).unwrap();
-    assert!(info.size.is_some_and(|h| h >= 20.0), "hidden row grows or keeps its height, got {:?}", info.size);
+    assert_eq!(info.size.unwrap_or(sh.default_row_height), 20.0, "a hidden row keeps its height");
     assert!(info.hidden, "fitting a hidden row must not unhide it");
 }
 

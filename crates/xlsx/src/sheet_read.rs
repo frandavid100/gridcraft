@@ -283,6 +283,13 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
             sheet.hide_other_rows();
         }
     }
+    // Excel states the height of every row that isn't of the default one, and marks each row it
+    // writes with `dyDescent` (since 2010). The others were added by a program that left the
+    // height to whoever opens the file.
+    let marked = |row: &CraftRow| row.attrs.iter().any(|(name, _)| name.ends_with("dyDescent"));
+    let by_excel = cx.saved_by_excel && !rows.iter().any(marked);
+    let to_fit = rows.iter().filter(|row| row.height.is_none() && !by_excel && !(cx.saved_by_excel && marked(row)));
+    sheet.rows_to_fit = Some(to_fit.map(|row| row.index).collect());
     for row in &rows {
         read_craft_row(cx, &mut sheet, &mut st, row).map_err(craft_error)?;
     }
@@ -1458,6 +1465,7 @@ mod tests {
             date_system: DateSystem::D1900,
             styles: Default::default(),
             persons: Default::default(),
+            saved_by_excel: false,
             next_id: 1,
             num_fmts: Default::default(),
             cell_pictures: vec![],

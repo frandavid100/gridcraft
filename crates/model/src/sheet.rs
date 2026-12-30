@@ -167,6 +167,10 @@ pub struct Sheet {
     /// this is the height a row gets when it is shown again. See [`Sheet::hide_other_rows`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_row_height: Option<f32>,
+    /// The rows whose height a file just read leaves to its reader, `None` for all of them. Not
+    /// kept once they are fitted.
+    #[serde(skip)]
+    pub rows_to_fit: Option<Vec<u32>>,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
@@ -272,6 +276,7 @@ impl Sheet {
             xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
             hidden_row_height: None,
+            rows_to_fit: None,
             merges: vec![],
             freeze: None,
             split_pane: None,
