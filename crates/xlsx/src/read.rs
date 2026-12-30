@@ -731,6 +731,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let table_ids = std::mem::take(&mut cx.table_ids);
     kept.slicers(&mut cx, &mut wb, &wb_part, &sheet_parts, &table_ids);
     kept.groups(&mut cx, &mut wb, groups);
+    crate::kept_controls::show(&mut wb);
     crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
     remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));

@@ -213,16 +213,27 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             }
         }
     };
-    for part in sh.kept_objects.iter().flat_map(|o| o.placed()) {
-        match part.as_ref() {
-            GroupPart::Image(o) => draw(Object::Image(pictures.next().unwrap_or(0), o)),
-            GroupPart::Shape(o) => draw(Object::Shape(o)),
-            GroupPart::Chart(o) => draw(Object::Chart(charts.next().unwrap_or(0), o)),
+    let mut draw_kept = |o: &gridcraft_model::KeptObject, draw: &mut dyn FnMut(Object)| {
+        for part in o.placed() {
+            // Each has its number whether it prints or not.
+            let object = match part.as_ref() {
+                GroupPart::Image(o) => Object::Image(pictures.next().unwrap_or(0), o),
+                GroupPart::Shape(o) => Object::Shape(o),
+                GroupPart::Chart(o) => Object::Chart(charts.next().unwrap_or(0), o),
+            };
+            if o.print {
+                draw(object);
+            }
         }
-    }
+    };
+    sh.kept_objects.iter().filter(|o| !o.over).for_each(|o| draw_kept(o, &mut draw));
     sh.images.iter().enumerate().for_each(|(i, o)| draw(Object::Image(i, o)));
     sh.shapes.iter().for_each(|o| draw(Object::Shape(o)));
     sh.charts.iter().enumerate().for_each(|(i, o)| draw(Object::Chart(i, o)));
+    for control in sh.controls.iter().filter(|c| c.print) {
+        crate::control_look::shapes(control).iter().for_each(|o| draw(Object::Shape(o)));
+    }
+    sh.kept_objects.iter().filter(|o| o.over).for_each(|o| draw_kept(o, &mut draw));
     pg.restore();
 }
 

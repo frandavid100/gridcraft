@@ -689,7 +689,7 @@ fn vml_only_controls_survive_when_the_last_listed_control_is_modelled() {
     assert_eq!(sh.controls.len(), 1, "the button is modelled");
     assert_eq!(sh.controls[0].kind, ControlKind::Button);
     assert!(sh.preserved.as_ref().is_some_and(|p| p.vml.is_some()), "the drawing is kept: {:?}", report.warnings);
-    assert!(report.warnings.iter().any(|w| w.contains("form controls are not shown")), "{:?}", report.warnings);
+    assert!(report.warnings.iter().any(|w| w.contains("form controls are only shown")), "{:?}", report.warnings);
     let out = write_xlsx(&wb).unwrap();
     let vml = kept_vml_only_others(&out);
     assert_eq!(vml.matches("ObjectType=\"Button\"").count(), 1, "the button once, written from the model: {vml}");
@@ -716,7 +716,7 @@ fn a_sheet_whose_only_controls_are_vml_only_and_unmodelled_keeps_them() {
     let (back, _) = read_xlsx(&out).unwrap();
     let again = write_xlsx(&back).unwrap();
     kept_vml_only_others(&again);
-    assert!(report.warnings.iter().any(|w| w.contains("form controls are not shown")), "{:?}", report.warnings);
+    assert!(report.warnings.iter().any(|w| w.contains("form controls are only shown")), "{:?}", report.warnings);
 }
 
 /// The same with a note in the drawing (one VML drawing for one comments part) and a VML-only

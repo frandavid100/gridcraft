@@ -1226,7 +1226,15 @@ fn groups_and_diagrams_count_for_the_printed_range() {
     assert_eq!(print_range(&wb, &sh), None);
     let anchor = Anchor { cell: CellRef::new(2, 1), dx: 0.0, dy: 0.0, width: 100.0, height: 100.0, ..Default::default() };
     let image = Image { id: 0, anchor, data: Default::default(), mime: "image/png".into(), alt: String::new(), source: Default::default() };
-    sh.kept_objects.push(KeptObject { element: 0, anchor, read: anchor, parts: vec![GroupPart::Image(Box::new(image))] });
+    sh.kept_objects.push(KeptObject {
+        element: 0,
+        anchor,
+        read: anchor,
+        parts: vec![GroupPart::Image(Box::new(image))],
+        over: false,
+        print: true,
+        control: None,
+    });
     let range = print_range(&wb, &sh).unwrap();
     assert_eq!(range.start, CellRef::new(0, 0));
     assert!(range.end.row > 2, "{range:?}");

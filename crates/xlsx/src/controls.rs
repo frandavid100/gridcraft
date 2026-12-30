@@ -308,7 +308,7 @@ fn props_from_vml(shape: &El) -> Option<Props> {
 
 /// The text inside `e` and its descendants (a VML text box holds `<div>` and `<font>`), up to a
 /// caption's length; `<br>` is a line break.
-fn all_text(e: &El, depth: usize) -> String {
+pub(crate) fn all_text(e: &El, depth: usize) -> String {
     let mut s = e.text.clone();
     if depth < 16 {
         for k in &e.children {
@@ -374,7 +374,7 @@ fn controls_of_child(k: &El) -> Vec<&El> {
 
 /// The `<control>` elements under a `<controls>` element, looking through `mc:AlternateContent`
 /// (the Choice, else the Fallback).
-fn controls_in(e: &El) -> Vec<&El> {
+pub(crate) fn controls_in(e: &El) -> Vec<&El> {
     e.children.iter().flat_map(controls_of_child).collect()
 }
 
@@ -426,7 +426,7 @@ fn unlisted_kept(shape: &El) -> bool {
 }
 
 /// A VML shape's client data `ObjectType`, trimmed (`Note`, `Button`, `Checkbox`).
-fn object_type_of(shape: &El) -> Option<&str> {
+pub(crate) fn object_type_of(shape: &El) -> Option<&str> {
     shape.child("ClientData").and_then(|d| d.attr("ObjectType")).map(str::trim)
 }
 
@@ -538,7 +538,7 @@ pub fn read(cx: &mut Ctx<'_>, controls: Option<&El>, vml_rid: Option<&str>, rels
     ReadControls { modelled: read, vml_only_unmodelled }
 }
 
-fn anchor_from_markers(a: &El, sheet: &Sheet) -> Option<Anchor> {
+pub(crate) fn anchor_from_markers(a: &El, sheet: &Sheet) -> Option<Anchor> {
     let (cell, dx, dy) = crate::drawing::marker(a.child("from")?);
     let (to, tdx, tdy) = a.child("to").map(crate::drawing::marker).unwrap_or((cell, dx + 64.0, dy + 20.0));
     let x1 = sheet.col_left(cell.col) + dx as f64;
@@ -555,7 +555,7 @@ fn anchor_from_markers(a: &El, sheet: &Sheet) -> Option<Anchor> {
 
 /// A VML `x:Anchor` (`LeftColumn, LeftOffset, TopRow, TopOffset, RightColumn, RightOffset,
 /// BottomRow, BottomOffset`, offsets in pixels).
-fn vml_anchor(shape: &El, sheet: &Sheet) -> Option<Anchor> {
+pub(crate) fn vml_anchor(shape: &El, sheet: &Sheet) -> Option<Anchor> {
     let data = shape.child("ClientData")?;
     let nums: Vec<i64> = data.child("Anchor")?.text.split(',').filter_map(|t| t.trim().parse::<i64>().ok()).collect();
     let [c1, dx1, r1, dy1, c2, dx2, r2, dy2] = nums.as_slice() else { return None };

@@ -604,6 +604,7 @@ fn approval_key(id: &str, params: &Json) -> String {
 /// (clamped and snapped), so editing the cell moves the control. Sheets without such a control
 /// are left untouched.
 pub(crate) fn sync_linked_values(wb: &mut Workbook) {
+    crate::control_look::refresh(wb);
     for si in 0..wb.sheets.len() {
         let updates: Vec<(usize, u32)> = match wb.sheet(si) {
             Some(sh) if sh.controls.iter().any(|c| c.link.is_some()) => sh

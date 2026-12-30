@@ -212,8 +212,11 @@ pub fn print_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
     for s in &sh.shapes {
         grow(&s.anchor);
     }
-    for part in sh.kept_objects.iter().flat_map(|o| o.placed()) {
+    for part in sh.kept_objects.iter().filter(|o| o.print).flat_map(|o| o.placed()) {
         grow(part.anchor());
+    }
+    for c in sh.controls.iter().filter(|c| c.print) {
+        grow(&c.anchor);
     }
     r.map(from_a1)
 }

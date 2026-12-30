@@ -23,6 +23,7 @@ mod extlist;
 mod feature_bags;
 mod fmla;
 mod header_pictures;
+mod kept_controls;
 mod ods;
 mod omml;
 mod package;

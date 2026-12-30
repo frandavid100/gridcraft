@@ -203,6 +203,48 @@ pub struct KeptObject {
     pub read: Anchor,
     /// The objects of a group, in the order to paint them. Empty for what isn't shown.
     pub parts: Vec<GroupPart>,
+    /// It is a control or an embedded object, kept with the sheet and not in its drawing
+    /// (`element` says nothing then): it is painted over the other objects.
+    pub over: bool,
+    /// Whether it goes on paper.
+    pub print: bool,
+    /// The form control it is: its parts change with the cells it shows.
+    pub control: Option<Box<KeptControl>>,
+}
+
+/// The form controls that are only shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptControlKind {
+    CheckBox,
+    Radio,
+    DropDown,
+    List,
+    GroupBox,
+    Label,
+    Edit,
+}
+
+/// What a form control that is only shown shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptControl {
+    pub kind: KeptControlKind,
+    pub text: String,
+    pub font: Option<String>,
+    /// The size of its text in points.
+    pub size: f32,
+    pub color: Option<crate::Color>,
+    pub align: crate::ShapeTextAlign,
+    /// The cell with its state, as reference text.
+    pub link: Option<String>,
+    /// The cells with the entries of a list, as reference text.
+    pub items: Option<String>,
+    /// The state in the file: 0, 1 or 2 (mixed) for a check box or a radio button, and the number
+    /// of the entry selected, from 1, for a list.
+    pub state: u32,
+    /// The entries of a list scrolled out above.
+    pub top: u32,
+    /// The first radio button of its group.
+    pub first: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

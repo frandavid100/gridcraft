@@ -140,7 +140,7 @@ pub fn dml_color(e: &El) -> Option<Color> {
     None
 }
 
-const UNKNOWN_MIME: &str = "application/octet-stream";
+pub(crate) const UNKNOWN_MIME: &str = "application/octet-stream";
 
 pub(crate) fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -212,7 +212,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             Some(source::Hidden::Control) => continue,
             Some(source::Hidden::Object) if whole => {
                 hidden.push((child, n));
-                kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts: vec![] });
+                kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts: vec![], over: false, print: true, control: None });
                 continue;
             }
             _ => {}
@@ -238,7 +238,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 Some(group) => group::parts(cx, &rels, &mut keeper, group, &anchor)?,
                 None => vec![],
             };
-            kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts });
+            kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts, over: false, print: true, control: None });
         }
         for obj in objs {
             match obj.name.as_str() {
@@ -304,11 +304,19 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         }
                     } else if gd.child("slicer").is_some() || gd.child("timeslicer").is_some() {
                         slicers.push((child, n));
-                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts: vec![] });
+                        kept.entry(child).or_insert(KeptObject {
+                            element: 0,
+                            anchor,
+                            read: anchor,
+                            parts: vec![],
+                            over: false,
+                            print: true,
+                            control: None,
+                        });
                     } else if gd.child("relIds").is_some() && craft_a.object.name == "xdr:graphicFrame" {
                         groups.push((child, n));
                         let parts = group::diagram(cx, &rels, &craft_a.object, &anchor)?;
-                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts });
+                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts, over: false, print: true, control: None });
                     } else if uri.contains("chartex") || uri.contains("chartEx") {
                         cx.warn(format!("a histogram, waterfall, treemap… chart without its chart part was skipped ({part}, object {n})"));
                     } else {
@@ -330,7 +338,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     groups.push((child, n));
                     if craft_a.object.name == "xdr:grpSp" {
                         let parts = group::parts(cx, &rels, &mut keeper, &craft_a.object, &anchor)?;
-                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts });
+                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts, over: false, print: true, control: None });
                     }
                 }
                 _ => {}
@@ -1028,7 +1036,7 @@ fn run_props(f: &ShapeFormat, theme: &Theme) -> (String, String) {
 }
 
 /// File extension for an image MIME type.
-pub fn image_ext(mime: &str, data: &[u8]) -> &'static str {
+pub(crate) fn image_ext(mime: &str, data: &[u8]) -> &'static str {
     match mime.to_ascii_lowercase().as_str() {
         "image/png" => "png",
         "image/jpeg" | "image/jpg" => "jpeg",

@@ -847,7 +847,7 @@ impl KeptReader {
             }
         }
         if p.elements.iter().any(|e| e.slot == "oleObjects" || e.slot == "controls") || (controls.vml_only_unmodelled && p.vml.is_some()) {
-            cx.warn(format!("sheet \"{name}\": embedded objects and form controls are not shown; they are kept for saving"));
+            cx.warn(format!("sheet \"{name}\": embedded objects and some form controls are only shown; they are kept for saving"));
         } else {
             p.vml = None;
         }

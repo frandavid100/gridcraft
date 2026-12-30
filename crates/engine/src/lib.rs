@@ -13,6 +13,7 @@ mod chart_svg;
 mod clip_html;
 pub mod cmd;
 pub mod compare;
+pub mod control_look;
 pub mod display;
 pub mod file_access;
 pub mod fill;

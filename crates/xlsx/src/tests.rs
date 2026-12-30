@@ -47,6 +47,7 @@ mod shape_text_rtl;
 mod shared_media;
 mod sheet_data_pin;
 mod sheet_names;
+mod shown_controls;
 mod smooth_roundtrip;
 mod table_styles;
 mod tablefilter;

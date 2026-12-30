@@ -167,6 +167,7 @@ fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool, region: &'static grid
     wb.region = region;
     warnings.extend(crate::macros::load(&mut wb));
     crate::cmd::controls::load_action_names(&mut wb);
+    crate::control_look::refresh(&mut wb);
     warnings.extend(adopt_python(&mut wb));
     warnings.extend(enforce_python_limits(&mut wb));
     crate::cmd::data::migrate_loaded_autofilters(&mut wb);
