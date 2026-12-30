@@ -14,7 +14,14 @@ craft-pdf.workspace = true
 craft-stream-codecs.workspace = true
 harfrust = "=0.12.0"
 skrifa = { workspace = true }
+subsetter = "0.2.6"
 unicode-bidi = "=0.3.18"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fontdb = { version = "0.23", default-features = false, features = ["std"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fontdb = "0.23"
 
 [build-dependencies]
 sha2 = { workspace = true }

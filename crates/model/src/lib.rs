@@ -22,7 +22,7 @@ pub mod workbook;
 
 pub use cell::{Cell, CellPicture, Formula, RichText, TextRun};
 pub use custom_properties::CustomProperties;
-pub use digits::{DEFAULT_DIGIT_WIDTH, chars_to_px, digit_width, px_to_chars, standard_col_width};
+pub use digits::{DEFAULT_DIGIT_WIDTH, chars_to_px, digit_slack, digit_width, px_to_chars, standard_col_width};
 pub use features::*;
 pub use macros::*;
 pub use password::PasswordHash;

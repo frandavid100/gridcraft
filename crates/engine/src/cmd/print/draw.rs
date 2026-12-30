@@ -78,11 +78,13 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
 }
 
 /// PDF measurement for chart layout.
-pub(super) struct PdfMeasure;
+///
+/// Its text is in the font named.
+pub(super) struct PdfMeasure<'a>(pub(super) &'a str);
 
-impl gridcraft_chart::Measure for PdfMeasure {
+impl gridcraft_chart::Measure for PdfMeasure<'_> {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
-        gridcraft_pdf::text_width(if bold { Font::HelveticaBold } else { Font::Helvetica }, size, text)
+        gridcraft_pdf::text_width(Font::named(self.0, bold, false), size, text)
     }
 
     fn merge_subpixel_marks(&self) -> bool {
@@ -107,8 +109,8 @@ impl Xf {
     }
 }
 
-/// Draws chart primitives onto a page.
-pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf) {
+/// Draws chart primitives onto a page, their text in `family`.
+pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf, family: &str) {
     use gridcraft_chart::{HAlign as H, Prim, VAlign as V};
     let k = xf.k;
     for p in prims {
@@ -146,7 +148,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation } => {
-                let font = if *bold { Font::HelveticaBold } else { Font::Helvetica };
+                let font = Font::named(family, *bold, false);
                 let size = size * k;
                 let w = gridcraft_pdf::text_width(font, size, text);
                 let dx = match align {
@@ -436,7 +438,7 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             let ox = b.text_x(x + 2.0 * b.k, 12.0 * b.k);
             pg.save();
             pg.clip_rect(b.text_x(x, w), y, w, h);
-            draw_prims(pg, &crate::cf::icon(set, *idx), Xf { ox, oy: y + (h - 12.0 * b.k) / 2.0, k });
+            draw_prims(pg, &crate::cf::icon(set, *idx), Xf { ox, oy: y + (h - 12.0 * b.k) / 2.0, k }, &b.wb.theme.minor_font);
             pg.restore();
         }
     }

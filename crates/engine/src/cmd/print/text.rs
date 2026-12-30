@@ -149,7 +149,7 @@ fn break_measured_word(word: &str, fits: &impl Fn(&str) -> bool, direction: Text
 }
 
 pub(super) fn font_for(style: &Style) -> Font {
-    Font::styled(Font::family_for(&style.font.name), style.font.bold, style.font.italic)
+    Font::named(&style.font.name, style.font.bold, style.font.italic)
 }
 
 fn text_direction(order: ReadingOrder) -> TextDirection {
@@ -335,7 +335,7 @@ impl RunLook {
             VertAlign::Superscript => (full * 0.66, full * 0.33),
             VertAlign::Subscript => (full * 0.66, full * -0.14),
         };
-        let face = Font::styled(Font::family_for(&font.name), font.bold, font.italic);
+        let face = Font::named(&font.name, font.bold, font.italic);
         RunLook { font: face, size, rise, color, underline: font.underline, strike: font.strike }
     }
 
@@ -571,7 +571,12 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         size = (size * fit_width / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
-    if is_num && !wrap && tw > fit_width + 0.01 && !sh.show_formulas {
+    // What fits in Excel, whose letters are a whole number of pixels wide, is drawn as small as it takes.
+    let slack = fit_width * gridcraft_model::digit_slack(&st.font) + 1.5 * b.k;
+    if is_num && !wrap && tw > fit_width + 0.01 && tw <= slack && !sh.show_formulas {
+        size *= fit_width / tw;
+        tw = fit_width;
+    } else if is_num && !wrap && tw > fit_width + 0.01 && !sh.show_formulas {
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
         text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);

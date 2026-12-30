@@ -454,7 +454,7 @@ fn read_font_file(path: &Path) -> Result<Option<&'static [u8]>, Error> {
 }
 
 /// False for a face whose licence (OS/2 `fsType`) forbids embedding it the way this writer does.
-fn embedding_allowed(bytes: &[u8], index: u32) -> bool {
+pub(crate) fn embedding_allowed(bytes: &[u8], index: u32) -> bool {
     FontRef::from_index(bytes, index).is_ok_and(|font| font.os2().map_or(true, |os2| outline_subset_allowed(os2.version(), os2.fs_type())))
 }
 

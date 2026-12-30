@@ -201,10 +201,10 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                     // As for pictures, each page gets its own copy of the drawing commands.
                     let prims = pics.chart((si, i), || {
                         let data = gridcraft_chart::resolve(wb, si, ch);
-                        gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
+                        gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure(&wb.theme.minor_font))
                     });
                     if let Some(prims) = prims {
-                        draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
+                        draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k }, &wb.theme.minor_font);
                     }
                 }
             }
@@ -297,7 +297,7 @@ fn draw_metafile(pg: &mut Page, drawing: &gridcraft_xlsx::MetafileDrawing, (x, y
 }
 
 fn draw_metafile_text(pg: &mut Page, t: &gridcraft_xlsx::MetafileText) {
-    let font = Font::styled(Font::family_for(&t.family), t.bold, t.italic);
+    let font = Font::named(&t.family, t.bold, t.italic);
     let own = gridcraft_pdf::text_width_with_direction(font, t.size, &t.text, TextDirection::Auto);
     let width = t.width.unwrap_or(own);
     pg.transform(t.transform);
@@ -363,7 +363,7 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
                 }
             }
         }
-        draw_prims(pg, &prims, Xf { ox: x, oy: y, k: b.k });
+        draw_prims(pg, &prims, Xf { ox: x, oy: y, k: b.k }, &wb.theme.minor_font);
     }
 }
 
@@ -584,7 +584,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     let fm = &shp.format;
     let text_box = shp.kind == ShapeKind::TextBox;
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * b.scale;
-    let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+    let font = Font::named(fm.font.as_deref().unwrap_or(&wb.theme.minor_font), fm.bold, fm.italic);
     let color = fm.text_color.and_then(|c| rgb_of(c, wb)).unwrap_or([0, 0, 0]);
     let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
     let anchor = fm.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });

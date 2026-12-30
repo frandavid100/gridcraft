@@ -64,6 +64,16 @@ pub fn digit_width(font: &Font) -> u32 {
     ((em * known / 1000.0).round() as u32).max(1)
 }
 
+/// How much wider than Excel draws them a font's digits come out where letters take their exact
+/// width (1.06 is 6 %). A number up to that much wider than its cell fits in Excel: it is to be
+/// drawn a little smaller, not as `####`.
+pub fn digit_slack(font: &Font) -> f32 {
+    let name = font.name.trim().to_ascii_lowercase();
+    let known = DIGITS.iter().find(|(known, _)| *known == name).map_or(507.0, |(_, w)| *w);
+    let exact = f64::from(font.size) * 96.0 / 72.0 * known / 1000.0;
+    (exact / f64::from(digit_width(font))).clamp(1.0, 1.15) as f32
+}
+
 /// The room a column keeps beside its text: two pixels or more at each side, and one for the line.
 fn padding(digit: u32) -> u32 {
     2 * digit.div_ceil(4) + 1
@@ -128,6 +138,12 @@ mod tests {
         ] {
             assert_eq!(width(name, size), px, "{name} {size}");
         }
+    }
+
+    #[test]
+    fn digits_drawn_exactly_are_a_little_wider() {
+        assert_eq!((digit_slack(&Font::default()) * 100.0).round(), 106.0);
+        assert_eq!(digit_slack(&Font { name: "Verdana".into(), size: 11.0, ..Font::default() }), 1.0);
     }
 
     #[test]

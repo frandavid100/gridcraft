@@ -4,8 +4,8 @@
 //! split into bands of rows and columns that fit the printable area at the page scale, honouring
 //! manual breaks, repeated title rows/columns, headings, Fit To and centring, and the pages follow
 //! the sheet's page order ("down, then over" by default, or "over, then down"). Each page is
-//! drawn into a PDF with `gridcraft-pdf`: fills, gridlines, borders, formatted text (fonts mapped
-//! to the standard 14 PDF fonts), merged cells, wrapping, overflow into empty neighbours,
+//! drawn into a PDF with `gridcraft-pdf`: fills, gridlines, borders, formatted text (in the
+//! installed fonts once [`use_installed_fonts`] asks for them, or mapped to the standard 14 PDF fonts), merged cells, wrapping, overflow into empty neighbours,
 //! conditional formats, table styles, charts, images, shapes and sparklines. Headers and footers
 //! support `&L`/`&C`/`&R` sections and the `&P &N &D &T &A &F &Z` codes. A page range
 //! (`from`/`to`, File › Print's Pages … to …) prints some of the job's pages, each still numbered
@@ -18,6 +18,7 @@ use gridcraft_model::{
     Anchor, BorderLine, BorderStyle, Borders, Color, HAlign, Orientation, PageOrder, PatternType, PrintSettings, ReadingOrder, ShapeKind, Sheet,
     Style, StyleId, StyleTable, Underline, VAlign, Visibility, Workbook,
 };
+pub use gridcraft_pdf::use_installed_fonts;
 use gridcraft_pdf::{Baseline, Font, Page, PdfDoc, Point, Rect, Rgb, TextDirection};
 use serde_json::{Value as Json, json};
 

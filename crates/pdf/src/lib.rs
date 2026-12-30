@@ -1,5 +1,7 @@
 //! PDF 1.7 drawing for GridCraft print/export, with shared object and xref framing.
 //!
+//! - The fonts installed in the system, embedded as subsets, once [`use_installed_fonts`] asks
+//!   for them ([`Font::named`]).
 //! - The 14 standard fonts (no embedding) with WinAnsiEncoding, plus approximate width tables
 //!   ([`text_width`]) so callers can measure, align and wrap text. Latin Extended-A letters
 //!   WinAnsiEncoding lacks (ő, ű, ł, č, …) are set in the same face through a second resource with
@@ -20,10 +22,12 @@
 #![forbid(unsafe_code)]
 
 mod arabic;
+mod installed;
 mod metrics;
 mod path;
 mod symbol;
 
+pub use installed::{FaceId, use_installed_fonts};
 pub use path::{PathStep, PathStroke};
 pub use symbol::{symbol_code, symbol_width};
 
@@ -80,6 +84,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
 /// RGB colour, 0–255 per channel.
 pub type Rgb = [u8; 3];
@@ -119,7 +124,7 @@ impl Rect {
     }
 }
 
-/// The standard 14 fonts minus ZapfDingbats.
+/// The standard 14 fonts minus ZapfDingbats, or an installed one ([`Font::named`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Font {
     #[default]
@@ -137,6 +142,8 @@ pub enum Font {
     CourierBoldOblique,
     /// Greek letters and mathematical symbols, in the font's own encoding.
     Symbol,
+    /// A face installed in the system, embedded in the document.
+    Installed(FaceId),
 }
 
 /// How many fonts a document can use.
@@ -184,11 +191,28 @@ impl Font {
             Font::CourierOblique => "Courier-Oblique",
             Font::CourierBoldOblique => "Courier-BoldOblique",
             Font::Symbol => "Symbol",
+            Font::Installed(_) => self.standard().base_name(),
+        }
+    }
+
+    /// The face for text in the font `name`: the installed one, one with the same letter widths or
+    /// the closest there is. The standard font of its kind when there is none, or when
+    /// [`use_installed_fonts`] has not asked for them.
+    pub fn named(name: &str, bold: bool, italic: bool) -> Font {
+        installed::named(name, bold, italic).unwrap_or_else(|| Font::styled(Font::family_for(name), bold, italic))
+    }
+
+    /// This font, or the standard one of the same kind as an installed one.
+    fn standard(self) -> Font {
+        match self {
+            Font::Installed(id) => installed::standard(id),
+            standard => standard,
         }
     }
 
     fn index(self) -> usize {
-        Font::ALL.iter().position(|f| *f == self).unwrap_or(0)
+        let standard = self.standard();
+        Font::ALL.iter().position(|f| *f == standard).unwrap_or(0)
     }
 
     /// The face of `family` with the given weight and slant.
@@ -229,12 +253,20 @@ impl Font {
     pub fn can_encode(self, c: char) -> bool {
         match self {
             Font::Symbol => symbol_code(c).is_some(),
+            Font::Installed(id) => !matches!(installed::placed(id, c), installed::Placed::Standard),
             _ => c == '?' || win_ansi(c) != b'?',
         }
     }
 
     /// Advance width of a character in 1/1000 em.
     pub fn char_width(self, c: char) -> u16 {
+        if let Font::Installed(id) = self {
+            return match installed::placed(id, c) {
+                installed::Placed::Nothing => 0,
+                installed::Placed::Glyph { width, .. } => width,
+                installed::Placed::Standard => self.standard().char_width(c),
+            };
+        }
         if self == Font::Symbol {
             return symbol_code(c).and_then(symbol_width).unwrap_or(500);
         }
@@ -270,7 +302,7 @@ impl Font {
 /// not reordered right to left and holding no bidi controls. A prefix's width is then a running sum.
 pub fn width_is_char_sum(font: Font, text: &str, direction: TextDirection) -> bool {
     let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
-    !arabic::shaped(font, text) && arabic::is_logical_order(text, direction)
+    !arabic::shaped(font.standard(), text) && arabic::is_logical_order(text, direction)
 }
 
 /// Width of `text` in points when set in `font` at `size` points.
@@ -283,8 +315,8 @@ pub fn text_width(font: Font, size: f32, text: &str) -> f32 {
 /// Width measured with the same base direction as drawing.
 pub fn text_width_with_direction(font: Font, size: f32, text: &str, direction: TextDirection) -> f32 {
     let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
-    if arabic::shaped(font, text) {
-        return arabic::layout(font, text, direction).map(|layout| layout.width * size / 1000.0).unwrap_or(0.0);
+    if arabic::shaped(font.standard(), text) {
+        return arabic::layout(font.standard(), text, direction).map(|layout| layout.width * size / 1000.0).unwrap_or(0.0);
     }
     // u64: a u32 sum overflows for ~8 million characters.
     let Ok(visual) = arabic::latin_visual(text, direction) else { return 0.0 };
@@ -371,7 +403,7 @@ fn write_ext_font(out: &mut craft_pdf::classic::Writer, id: u32, face: Font) -> 
 /// its own widths.
 fn font_descriptor(face: Font) -> String {
     // (flags, bbox, italic angle, ascent, descent, cap height, StemV)
-    let (flags, bbox, italic, ascent, descent, cap, stem) = match face {
+    let (flags, bbox, italic, ascent, descent, cap, stem) = match face.standard() {
         Font::Helvetica => (32, "-166 -225 1000 931", 0.0, 718, -207, 718, 88),
         Font::HelveticaOblique => (96, "-170 -225 1116 931", -12.0, 718, -207, 718, 88),
         Font::HelveticaBold => (32, "-170 -228 1003 962", 0.0, 718, -207, 718, 140),
@@ -384,7 +416,7 @@ fn font_descriptor(face: Font) -> String {
         Font::CourierBold => (35, "-113 -250 749 801", 0.0, 629, -157, 562, 106),
         Font::CourierOblique => (99, "-27 -250 849 805", -12.0, 629, -157, 562, 51),
         Font::CourierBoldOblique => (99, "-57 -250 869 801", -12.0, 629, -157, 562, 106),
-        Font::Symbol => (4, "-180 -293 1090 1010", 0.0, 1010, -293, 1010, 85),
+        Font::Symbol | Font::Installed(_) => (4, "-180 -293 1090 1010", 0.0, 1010, -293, 1010, 85),
     };
     format!(
         "<< /Type /FontDescriptor /FontName /{} /Flags {flags} /FontBBox [{bbox}] /ItalicAngle {italic} /Ascent {ascent} /Descent {descent} /CapHeight {cap} /StemV {stem} >>",
@@ -416,9 +448,18 @@ fn ext_code(c: char) -> Option<u8> {
     ((0x100..=0x17F).contains(&u) && win_ansi(c) == b'?').then(|| (u - 0x80) as u8)
 }
 
+/// The text matrix `a b c d e f` leaning to the right by `slant`.
+fn lean(matrix: &str, slant: f32) -> String {
+    let v: Vec<f32> = matrix.split(' ').filter_map(|v| v.parse().ok()).collect();
+    let [a, b, c, d, e, f] = v[..] else { return matrix.to_string() };
+    format!("{} {} {} {} {} {}", n(a), n(b), n(c + a * slant), n(d + b * slant), n(e), n(f))
+}
+
 /// How a character is encoded in a text run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Run {
+    Nothing,
+    Installed(FaceId),
     Ansi,
     Ext,
     Cid,
@@ -637,6 +678,8 @@ pub struct Page {
     /// The opacities used, in percent.
     alphas: std::collections::BTreeSet<u8>,
     arabic: arabic::Subset,
+    /// The installed fonts' glyphs in use, shared by the whole document.
+    embedded: Arc<Mutex<installed::Embedded>>,
     error: Option<Error>,
     /// The scripts (an `arabic::Script` mask) some text on the page needed but had no face for.
     missing_scripts: u8,
@@ -928,6 +971,7 @@ impl Page {
 
     /// Arabic ink extents with an explicit paragraph base direction.
     pub fn text_vertical_extents_with_direction(&mut self, font: Font, size: f32, text: &str, direction: TextDirection) -> Option<(f32, f32)> {
+        let font = font.standard();
         if !arabic::shaped(font, text) {
             return None;
         }
@@ -967,12 +1011,12 @@ impl Page {
         // Clockwise in y-down = counter-clockwise negated in PDF's y-up space.
         let matrix = format!("{} {} {} {} {} {}", n(cs), n(-sn), n(sn), n(cs), n(origin.x), n(self.y(origin.y)));
         let size = size.min(10_000.0);
-        let shaping = arabic::shaping(font, text);
+        let shaping = arabic::shaping(font.standard(), text);
         self.missing_scripts |= shaping.missing;
         if shaping.shaped {
-            self.shaped_text(&matrix, size, font, color, text, direction);
+            self.shaped_text(&matrix, size, font.standard(), color, text, direction);
         } else {
-            self.standard_text(&matrix, size, font, color, text, direction);
+            self.unshaped_text(&matrix, size, font, color, text, direction);
         }
     }
 
@@ -1001,7 +1045,7 @@ impl Page {
         self.text_op(&s);
     }
 
-    fn standard_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+    fn unshaped_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
         let visual = match arabic::latin_visual(text, direction) {
             Ok(visual) => visual,
             Err(error) => {
@@ -1010,39 +1054,83 @@ impl Page {
             }
         };
         let fi = font.index();
+        let em = size;
         let size = n(size);
         let mut runs = String::new();
         // Runs of WinAnsi text use `font`; runs it cannot encode use the CID font. Each `Tj`
         // advances the text position, so the runs follow each other on the baseline.
         // Symbol text is one run in Symbol's own encoding (the CID font has no maths symbols).
         let symbol = font == Font::Symbol;
-        let kind_of = |c: char| if symbol { Run::Ansi } else { run_kind(c) };
+        let kind_of = |c: char| match font {
+            Font::Symbol => Run::Ansi,
+            Font::Installed(id) => match installed::placed(id, c) {
+                installed::Placed::Nothing => Run::Nothing,
+                installed::Placed::Glyph { face, .. } => Run::Installed(face),
+                installed::Placed::Standard => run_kind(c),
+            },
+            _ => run_kind(c),
+        };
+        let (slant, thick) = if let Font::Installed(id) = font { installed::synthetic(id) } else { (0.0, 0.0) };
+        // Letters with no italic of their own lean over the baseline.
+        let leaning = (slant != 0.0).then(|| lean(matrix, slant));
+        let matrix = leaning.as_deref().unwrap_or(matrix);
         let mut rest: &str = &visual;
         while let Some(first) = rest.chars().next() {
             let kind = kind_of(first);
             let end = rest.char_indices().find(|(_, c)| kind_of(*c) != kind).map_or(rest.len(), |(i, _)| i);
             let (run, tail) = rest.split_at(end);
-            let (slot, string) = match kind {
-                Run::Cid => (CID_FONT, pdf_utf16_string(run)),
-                Run::Ext => (EXT_FONT + fi, pdf_ext_string(run)),
-                Run::Ansi => (fi, pdf_string_in(run, symbol)),
+            rest = tail;
+            let (name, string) = match kind {
+                Run::Nothing => continue,
+                Run::Installed(face) => (format!("E{}", face.number()), self.installed_string(font, run)),
+                Run::Cid => (self.standard_font(CID_FONT), pdf_utf16_string(run)),
+                Run::Ext => (self.standard_font(EXT_FONT + fi), pdf_ext_string(run)),
+                Run::Ansi => (self.standard_font(fi), pdf_string_in(run, symbol)),
             };
-            if let Some(f) = self.fonts.get_mut(slot) {
-                *f = true;
-            }
             let first_run = runs.is_empty();
-            let _ = writeln!(runs, "/F{} {} Tf", slot + 1, size);
+            let _ = writeln!(runs, "/{name} {size} Tf");
             if first_run {
                 let _ = writeln!(runs, "{matrix} Tm");
             }
             let _ = writeln!(runs, "{string} Tj");
-            rest = tail;
+        }
+        if runs.is_empty() {
+            return;
         }
         let mut s = String::new();
         self.set_fill(&mut s, color);
-        let _ = write!(s, "BT\n{runs}ET");
+        if thick > 0.0 {
+            self.set_stroke(&mut s, color, em * thick / 1000.0, "", JOIN_ROUND);
+            let _ = write!(s, "BT\n2 Tr\n{runs}0 Tr\nET");
+        } else {
+            let _ = write!(s, "BT\n{runs}ET");
+        }
         let s = if visual != text { format!("/Span << /ActualText {} >> BDC\n{s}\nEMC", arabic::unicode_string(text, true)) } else { s };
         self.text_op(&s);
+    }
+
+    /// Marks the standard font at `slot` as used, and gives its resource name.
+    fn standard_font(&mut self, slot: usize) -> String {
+        if let Some(used) = self.fonts.get_mut(slot) {
+            *used = true;
+        }
+        format!("F{}", slot + 1)
+    }
+
+    /// A PDF hex string of a run whose characters are all in one installed face.
+    fn installed_string(&self, font: Font, run: &str) -> String {
+        let mut embedded = self.embedded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = String::with_capacity(run.len() * 4 + 2);
+        s.push('<');
+        for c in run.chars() {
+            if let Font::Installed(id) = font
+                && let installed::Placed::Glyph { face, glyph, width } = installed::placed(id, c)
+            {
+                let _ = write!(s, "{:04X}", embedded.number(face, glyph, width, c));
+            }
+        }
+        s.push('>');
+        s
     }
 
     fn text_op(&mut self, s: &str) {
@@ -1150,6 +1238,7 @@ pub struct PdfDoc {
     /// The page last handed out by [`PdfDoc::add_page`] or [`PdfDoc::page_mut`], whose images
     /// may have grown since; its bytes are folded into `image_used` when another page is handed out.
     open_page: Option<usize>,
+    embedded: Arc<Mutex<installed::Embedded>>,
 }
 
 /// PackBits-style run-length encoding (PDF `RunLengthDecode`).
@@ -1205,6 +1294,7 @@ impl PdfDoc {
             saved: Vec::new(),
             refused: 0,
             arabic: arabic::Subset::default(),
+            embedded: self.embedded.clone(),
             error: None,
             missing_scripts: 0,
         });
@@ -1346,6 +1436,8 @@ impl PdfDoc {
                 out.object(*id, &format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name}{enc} >>"))?;
             }
         }
+        let embedded = self.embedded.lock().unwrap_or_else(std::sync::PoisonError::into_inner).write_objects(&mut next, &mut out)?;
+        font_dict.push_str(&embedded);
         // Images already written, by content hash: (page, image, object id). A hash match is
         // confirmed by comparing the pixels before an object is shared.
         let mut written: HashMap<u64, Vec<(usize, usize, u32)>> = HashMap::new();
