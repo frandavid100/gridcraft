@@ -2,8 +2,8 @@ use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
 use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
 use super::{
-    Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
-    Visibility, Workbook, bad, bool_param, split_sheet, str_param,
+    Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PatternType, PrintSettings, RangeRef, Result,
+    Sheet, Value, Visibility, Workbook, bad, bool_param, split_sheet, str_param,
 };
 
 /// Cells in a page block above which only stored cells are visited (not every grid position).
@@ -147,15 +147,48 @@ fn split_areas(r: &str) -> Vec<&str> {
     parts
 }
 
-/// The range a sheet prints: its print area, else the used range grown to cover drawing
-/// objects that print. `None` when there is nothing to print.
-pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
-    if let Some(a) = sh.print.print_area {
-        return Some(trim_full(sh, a));
+/// The cells that leave a mark on paper: those with a value or formula, a fill or a border, and
+/// tables and sparklines. A cell with only a font or a number format does not.
+fn marked_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
+    let marks: Vec<bool> = wb
+        .styles
+        .iter()
+        .map(|(_, st)| {
+            let b = &st.borders;
+            st.fill.pattern != PatternType::None || [b.left, b.right, b.top, b.bottom, b.diag_down, b.diag_up].iter().any(|line| !line.is_none())
+        })
+        .collect();
+    let mut range: Option<(CellRef, CellRef)> = None;
+    let mut add = |a: CellRef, b: CellRef| {
+        let (from, to) = range.get_or_insert((a, b));
+        *from = CellRef::new(from.row.min(a.row), from.col.min(a.col));
+        *to = CellRef::new(to.row.max(b.row), to.col.max(b.col));
+    };
+    for (at, cell) in sh.cells.iter() {
+        if !cell.value.is_empty() || cell.formula.is_some() || marks.get(cell.style.0 as usize) == Some(&true) {
+            add(at, at);
+        }
     }
-    let mut r = sh.used_range();
+    for r in sh.spill_ranges.values().chain(sh.tables.iter().map(|t| &t.range)) {
+        add(r.start, r.end);
+    }
+    for spark in &sh.sparklines {
+        add(spark.cell, spark.cell);
+    }
+    range.map(|(a, b)| RangeRef::new(a, b))
+}
+
+/// The range a sheet prints: its print area, else from A1 to its last cell with something to see,
+/// grown to cover drawing objects that print. `None` when there is nothing to print.
+pub fn print_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
+    if let Some(a) = sh.print.print_area {
+        return Some(trim_full(wb, sh, a));
+    }
+    // Excel leaves the empty rows and columns before the first cell on the paper.
+    let from_a1 = |r: RangeRef| RangeRef::new(CellRef::new(0, 0), r.end);
+    let mut r = marked_range(wb, sh);
     if sh.print.draft {
-        return r;
+        return r.map(from_a1);
     }
     let mut grow = |a: &Anchor| {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
@@ -176,9 +209,7 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     for part in sh.kept_objects.iter().flat_map(|o| o.placed()) {
         grow(part.anchor());
     }
-    // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
-    // used cell; keep the used range as is.
-    r
+    r.map(from_a1)
 }
 
 /// Widens the used range to the right so that plain text overflowing past its last column is not clipped (#2333).
@@ -240,11 +271,11 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
 }
 
 /// Whole rows/columns are trimmed to the used range.
-fn trim_full(sh: &Sheet, r: RangeRef) -> RangeRef {
+fn trim_full(wb: &Workbook, sh: &Sheet, r: RangeRef) -> RangeRef {
     if !(r.is_full_cols() || r.is_full_rows()) {
         return r;
     }
-    match sh.used_range() {
+    match marked_range(wb, sh) {
         Some(u) => r.intersection(&RangeRef::new(CellRef::new(0, 0), u.end)).unwrap_or(RangeRef::cell(r.start)),
         None => RangeRef::cell(r.start),
     }
@@ -310,8 +341,8 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
         }
     }
     let area = match range_override {
-        Some(r) => trim_full(sh, r),
-        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        Some(r) => trim_full(wb, sh, r),
+        None => print_range(wb, sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
@@ -474,7 +505,7 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
         }
         let areas: Vec<Option<RangeRef>> =
             if si == wb.active_sheet() && !opts.ranges.is_empty() { opts.ranges.iter().copied().map(Some).collect() } else { vec![None] };
-        if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(s).is_none()) {
+        if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(wb, s).is_none()) {
             continue;
         }
         for ovr in areas {
