@@ -316,7 +316,7 @@ struct RichPiece {
 }
 
 /// How a run of formatted text is drawn, at the page's scale.
-struct RunLook {
+pub(super) struct RunLook {
     font: Font,
     size: f32,
     /// How far above the line's baseline it stands (superscript), or below (negative).
@@ -327,7 +327,7 @@ struct RunLook {
 }
 
 impl RunLook {
-    fn new(font: &gridcraft_model::Font, color: gridcraft_pdf::Rgb, scale: f32) -> RunLook {
+    pub(super) fn new(font: &gridcraft_model::Font, color: gridcraft_pdf::Rgb, scale: f32) -> RunLook {
         use gridcraft_model::VertAlign;
         let full = font.size.clamp(1.0, 409.0) * scale;
         let (size, rise) = match font.vert {
@@ -339,8 +339,24 @@ impl RunLook {
         RunLook { font: face, size, rise, color, underline: font.underline, strike: font.strike }
     }
 
-    fn width(&self, text: &str) -> f32 {
+    pub(super) fn width(&self, text: &str) -> f32 {
         gridcraft_pdf::text_width_with_direction(self.font, self.size, text, TextDirection::LeftToRight)
+    }
+
+    /// Draws `text`, `width` points wide, with its lines, on the baseline at `(x, y)`.
+    pub(super) fn draw(&self, pg: &mut Page, (x, y): (f32, f32), text: &str, width: f32) {
+        pg.text_with_direction(Point::new(x, y - self.rise), self.size, self.font, self.color, text, TextDirection::LeftToRight);
+        let thick = (self.size * 0.06).max(0.2);
+        let mut rule = |at: f32| pg.stroke_line(x, at, x + width, at, thick, self.color);
+        if self.underline != Underline::None {
+            rule(y + self.size * 0.12);
+            if matches!(self.underline, Underline::Double | Underline::DoubleAccounting) {
+                rule(y + self.size * 0.24);
+            }
+        }
+        if self.strike {
+            rule(y - self.rise - self.size * 0.3);
+        }
     }
 }
 
@@ -498,18 +514,7 @@ fn draw_rich(
         let mut lx = b.text_x(lx, lw);
         for p in line {
             let Some(k) = looks.get(p.look) else { continue };
-            pg.text_with_direction(Point::new(lx, baseline - k.rise), k.size, k.font, k.color, &p.text, TextDirection::LeftToRight);
-            let thick = (k.size * 0.06).max(0.2);
-            let mut rule = |at: f32| pg.stroke_line(lx, at, lx + p.width, at, thick, k.color);
-            if k.underline != Underline::None {
-                rule(baseline + k.size * 0.12);
-                if matches!(k.underline, Underline::Double | Underline::DoubleAccounting) {
-                    rule(baseline + k.size * 0.24);
-                }
-            }
-            if k.strike {
-                rule(baseline - k.rise - k.size * 0.3);
-            }
+            k.draw(pg, (lx, baseline), &p.text, p.width);
             lx += p.width;
         }
     }

@@ -924,13 +924,13 @@ fn headers_scale_with_the_sheet_and_align_with_its_margins_unless_turned_off() {
     s.execute("pageLayout.headerFooter", json!({"header": "&LLeft&C&14Middle"})).unwrap();
     // Both on (the default): the text prints at half size, from the 1.5-inch left margin.
     let (pdf, _) = pdf_of(&mut s, json!({}));
-    assert_eq!(text_at(&pdf, "Left"), Some((108.0, 5.0)));
+    assert_eq!(text_at(&pdf, "Left"), Some((108.0, 5.5)));
     assert_eq!(text_at(&pdf, "Middle").map(|t| t.1), Some(7.0));
     let r = s.execute("pageLayout.headerFooter", json!({"scaleWithDoc": false, "alignWithMargins": false})).unwrap();
     assert_eq!((&r["scaleWithDoc"], &r["alignWithMargins"]), (&json!(false), &json!(false)));
     // Both off: full size, 0.7 inch from the paper's left edge.
     let (pdf, _) = pdf_of(&mut s, json!({}));
-    assert_eq!(text_at(&pdf, "Left"), Some((50.4, 10.0)));
+    assert_eq!(text_at(&pdf, "Left"), Some((50.4, 11.0)));
     assert_eq!(text_at(&pdf, "Middle").map(|t| t.1), Some(14.0));
     s.execute("edit.undo", json!({})).unwrap();
     let pr = &s.doc().unwrap().wb.sheet(0).unwrap().print;
@@ -1093,6 +1093,13 @@ fn pdf_contains_text_and_header_codes_expand() {
     assert!(c.bold);
     assert_eq!(c.size, Some(14.0));
     assert_eq!(r.text, "P4/9 9:00 AM");
+    let [_, c, _] = expand_header_footer("&\"Verdana,Bold\"&12Annual &\"-,Regular\"&K01+049report&UX&U&KFF0000Y", &cx);
+    assert_eq!(c.text, "Annual reportXY");
+    let look = |at: usize| c.looks.iter().rev().find(|(from, _)| *from <= at).map(|(_, look)| look.clone()).unwrap();
+    assert_eq!((look(0).font.as_deref(), look(0).bold, look(0).size), (Some("Verdana"), true, Some(12.0)));
+    assert_eq!((look(7).font, look(7).bold, look(7).color), (None, false, Color::Theme(1, 490)));
+    assert_eq!((look(13).underline, look(14).underline), (Underline::Single, Underline::None));
+    assert_eq!(look(14).color, Color::Rgb(0xFF0000));
     assert_eq!(expand_header_footer("plain", &cx)[1].text, "plain");
     assert_eq!(expand_header_footer("&", &cx)[1].text, "");
     // A megabyte sheet name repeated by 5,000 `&A` codes stops at the section's 64 KiB.
