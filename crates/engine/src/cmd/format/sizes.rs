@@ -95,7 +95,7 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
             if !(0.0..=255.0).contains(&c) {
                 return Err(EngineError::Other("Column width must be between 0 and 255 characters.".into()));
             }
-            chars_to_points(c)
+            s.active().map_or_else(|| chars_to_points(c), |d| gridcraft_model::chars_to_px(c, d.wb.digit_width()))
         }
         _ => return Err(bad("home.columnWidth", "missing `width` (pixels) or `chars`")),
     };
@@ -114,15 +114,9 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// Excel column width in characters (of the default font's digit width, 7 px) → pixels.
+/// Excel column width in characters of Calibri 11 → pixels.
 pub fn chars_to_points(c: f64) -> f64 {
-    if c <= 0.0 {
-        0.0
-    } else if c < 1.0 {
-        (c * 12.0).round()
-    } else {
-        (c * 7.0 + 5.0).round()
-    }
+    gridcraft_model::chars_to_px(c, gridcraft_model::DEFAULT_DIGIT_WIDTH)
 }
 
 /// Approximate text width in points for autofit (no font metrics in the engine: average glyph

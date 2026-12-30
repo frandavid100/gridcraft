@@ -127,6 +127,11 @@ impl SheetNames {
 }
 
 impl Ctx<'_> {
+    /// Pixels of a digit of the Normal font, the unit of column widths.
+    pub fn digit_width(&self) -> u32 {
+        gridcraft_model::digit_width(&self.styles.get(StyleId::DEFAULT).font)
+    }
+
     pub fn warn(&mut self, m: impl Into<String>) {
         self.report.warn(m);
     }

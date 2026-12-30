@@ -318,18 +318,20 @@ fn apply_craft_sheet_part(
     for r in rels {
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
+    // Widths are stored in digits of the Normal font.
+    let digit = cx.digit_width();
+    sheet.default_col_width = gridcraft_model::standard_col_width(8, digit);
     if let Some(fmt) = &sp.features.format {
         if let Some(w) = fmt.default_col_width {
-            let px = col_width_to_px(w);
+            let px = col_width_to_px(w, digit);
             if w.is_finite() && (px > 0.0 || w == 0.0) {
                 sheet.default_col_width = px;
-                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
+                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::standard_col_width(8, digit) || px_to_col_width(px, digit) != w) {
                     sheet.xlsx_default_col_width = Some(w);
                 }
             }
         } else if let Some(b) = fmt.base_col_width {
-            let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
-            sheet.default_col_width = px as f32;
+            sheet.default_col_width = gridcraft_model::standard_col_width(b, digit);
         }
     }
     let cols_blocks = sp.root.children.iter().filter(|n| matches!(n, craft_xml::Node::El(e) if e.name == "cols")).count();
@@ -483,14 +485,15 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
     }
     let mut info = LineInfo::default();
     if let Some(w) = c.width {
-        let px = col_width_to_px(w);
+        let digit = cx.digit_width();
+        let px = col_width_to_px(w, digit);
         // Excel writes customWidth for every width it stores, and bestFit as well for one that
         // AutoFit or a number format sized: only customWidth without bestFit was set by hand.
         info.custom = c.custom_width && !c.best_fit;
         if c.custom_width || px != sheet.default_col_width {
             info.size = Some(px);
             // Canonical widths need no extra metadata: the existing conversion already retains them.
-            if (0.0..=255.0).contains(&w) && px_to_col_width(px) != w {
+            if (0.0..=255.0).contains(&w) && px_to_col_width(px, digit) != w {
                 info.xlsx_width = Some(w);
             }
         }

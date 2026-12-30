@@ -249,10 +249,10 @@ fn yes() -> bool {
 pub const DEFAULT_COL_WIDTH: f32 = 64.0;
 pub const DEFAULT_ROW_HEIGHT: f32 = 20.0;
 
-/// Column width (points) → characters of the default font's digit width (7 px), without the
-/// cell padding: the value the Column Width dialog shows.
+/// Column width (pixels) → characters of Calibri 11, without the cell padding. [`crate::px_to_chars`]
+/// takes the workbook's own digit width.
 pub fn points_to_chars(px: f64) -> f64 {
-    if px <= 12.0 { (px / 12.0 * 100.0).round() / 100.0 } else { ((px - 5.0) / 7.0 * 100.0 + 0.5).trunc() / 100.0 }
+    crate::px_to_chars(px, crate::DEFAULT_DIGIT_WIDTH)
 }
 
 impl Sheet {

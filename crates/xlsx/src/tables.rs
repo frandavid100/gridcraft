@@ -306,26 +306,30 @@ pub fn file_function_name(name: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- units
 
-/// Column width as stored in a file (characters including padding) → model width (px).
-pub fn col_width_to_px(w: f64) -> f32 {
+/// Column width as stored in a file (characters including padding) → model width (px), for digits
+/// `digit` pixels wide ([`gridcraft_model::digit_width`]).
+pub fn col_width_to_px(w: f64, digit: u32) -> f32 {
     if !w.is_finite() || w <= 0.0 {
         return 0.0;
     }
-    let w = w.min(255.0);
-    (((256.0 * w + (128.0f64 / 7.0).trunc()) / 256.0) * 7.0).trunc() as f32
+    let (w, d) = (w.min(255.0), f64::from(digit));
+    (((256.0 * w + (128.0 / d).trunc()) / 256.0) * d).trunc() as f32
 }
 
 /// Model width (px) → stored column width.
-pub fn px_to_col_width(px: f32) -> f64 {
-    let px = (px.max(0.0) as f64).round().min(1790.0);
-    let back = |w: f64| col_width_to_px(w) as f64;
-    let chars = if px > 12.0 { ((px - 5.0) / 7.0 * 100.0 + 0.5).trunc() / 100.0 } else { px / 12.0 };
-    let w = ((chars * 7.0 + 5.0) / 7.0 * 256.0).trunc() / 256.0;
+pub fn px_to_col_width(px: f32, digit: u32) -> f64 {
+    let d = f64::from(digit);
+    // One digit of width besides the padding: what a column narrower than that is scaled by.
+    let (one, pad) = (gridcraft_model::chars_to_px(1.0, digit), gridcraft_model::chars_to_px(1.0, digit) - d);
+    let px = (px.max(0.0) as f64).round().min(255.0 * d + pad);
+    let back = |w: f64| col_width_to_px(w, digit) as f64;
+    let chars = if px > one { ((px - pad) / d * 100.0 + 0.5).trunc() / 100.0 } else { px / one };
+    let w = ((chars * d + pad) / d * 256.0).trunc() / 256.0;
     if back(w) == px {
         return w;
     }
     // Smallest stored width that reads back as `px`.
-    let s = (px * 256.0 / 7.0 - 18.0).ceil().max(0.0);
+    let s = (px * 256.0 / d - (128.0 / d).trunc()).ceil().max(0.0);
     s / 256.0
 }
 
@@ -362,10 +366,12 @@ mod tests {
 
     #[test]
     fn widths() {
-        assert_eq!(col_width_to_px(9.140625), 64.0);
-        assert_eq!(px_to_col_width(64.0), 9.140625);
+        assert_eq!(col_width_to_px(9.140625, 7), 64.0);
+        assert_eq!(px_to_col_width(64.0, 7), 9.140625);
         for px in 0..400 {
-            assert_eq!(col_width_to_px(px_to_col_width(px as f32)), px as f32, "px {px}");
+            for digit in 5..15 {
+                assert_eq!(col_width_to_px(px_to_col_width(px as f32, digit), digit), px as f32, "{px} px with digits of {digit}");
+            }
         }
         assert_eq!(pt_to_px(15.0), 20.0);
         assert_eq!(px_to_pt(20.0), 15.0);
