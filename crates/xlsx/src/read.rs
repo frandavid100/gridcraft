@@ -171,6 +171,10 @@ impl Ctx<'_> {
         self.next_id = self.next_id.saturating_add(1);
         id
     }
+    /// The id that [`Ctx::next_object_id`] gives next.
+    pub fn object_ids(&self) -> u32 {
+        self.next_id
+    }
     pub fn style(&self, xf: Option<u32>) -> StyleId {
         xf.and_then(|i| self.xf_map.get(i as usize).copied()).unwrap_or_default()
     }

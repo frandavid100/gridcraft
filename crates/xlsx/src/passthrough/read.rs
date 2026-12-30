@@ -1,5 +1,5 @@
 use super::*;
-use gridcraft_model::KeptObject;
+use gridcraft_model::{KeptObject, Stacked};
 
 use crate::document_properties::{CONTENT_TYPE as CUSTOM_PROPERTIES_CONTENT_TYPE, PropertyRoots, SourceProperties};
 
@@ -565,7 +565,7 @@ impl KeptReader {
             }
             let (mut d, mut seen) = (Preserved::default(), HashSet::new());
             let slicers = wb.sheet(sheet).map(super::slicers::kept_names).unwrap_or_default();
-            let mut objects = vec![];
+            let (mut objects, mut elements) = (vec![], HashMap::new());
             for (n, kind, xml, object) in found {
                 let slicer = kind == KeptKind::Slicer;
                 // A slicer without its parts is only a frame.
@@ -573,6 +573,7 @@ impl KeptReader {
                 let slot = if slicer { "slicer" } else { "group" };
                 let kept = self.on && xml.filter(whole).is_some_and(|x| self.group(cx, &mut d, slot, &x, &decls, &by_id, &mut seen).is_ok());
                 if let Some(object) = object.filter(|_| kept) {
+                    elements.insert(n, d.elements.len().saturating_sub(1));
                     objects.push(KeptObject { element: d.elements.len().saturating_sub(1), ..object });
                 }
                 if slicer {
@@ -586,6 +587,16 @@ impl KeptReader {
                 } else if !kept {
                     cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
                 }
+            }
+            // The drawing gave the number of each object, whether it could be kept or not.
+            if let Some(sheet) = wb.sheet_mut(sheet) {
+                sheet.stacking = std::mem::take(&mut sheet.stacking)
+                    .into_iter()
+                    .filter_map(|s| match s {
+                        Stacked::Kept(n) => elements.get(&n).map(|e| Stacked::Kept(*e)),
+                        object => Some(object),
+                    })
+                    .collect();
             }
             if !d.is_empty()
                 && let Some(sheet) = wb.sheet_mut(sheet)

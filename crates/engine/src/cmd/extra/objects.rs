@@ -80,12 +80,10 @@ pub(super) fn arrange(s: &mut Session, p: &Json, forward: bool) -> Result<Json> 
         // An id that is not an object of this kind is an error, so a stale id, or a shape's id
         // given as an equation, never reorders something else or succeeds silently.
         let found = match kind {
-            ObjKind::Chart => sh.charts.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.charts, i, forward, extreme)),
-            ObjKind::Image => sh.images.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.images, i, forward, extreme)),
+            ObjKind::Chart => sh.charts.iter().any(|c| c.id == id).then(|| sh.restack(id, forward, extreme)),
+            ObjKind::Image => sh.images.iter().any(|c| c.id == id).then(|| sh.restack(id, forward, extreme)),
             ObjKind::Slicer => sh.slicers.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.slicers, i, forward, extreme)),
-            ObjKind::Shape | ObjKind::Equation => {
-                sh.shapes.iter().position(|c| c.id == id && shape_is(kind, c)).map(|i| reorder(&mut sh.shapes, i, forward, extreme))
-            }
+            ObjKind::Shape | ObjKind::Equation => sh.shapes.iter().any(|c| c.id == id && shape_is(kind, c)).then(|| sh.restack(id, forward, extreme)),
             ObjKind::Control => sh.controls.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.controls, i, forward, extreme)),
         };
         found.ok_or_else(|| bad("arrange", "no such object"))?;

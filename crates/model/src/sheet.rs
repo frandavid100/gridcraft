@@ -243,6 +243,29 @@ pub struct Sheet {
     /// show. Not in JSON.
     #[serde(skip)]
     pub kept_objects: Vec<crate::KeptObject>,
+    /// The pictures, shapes, charts and kept objects from the lowest to the topmost, where that is
+    /// not the order in which they were added. See [`Sheet::stacked`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stacking: Vec<Stacked>,
+}
+
+/// An object in [`Sheet::stacking`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Stacked {
+    /// The id of a picture, a shape or a chart.
+    Object(u32),
+    /// [`KeptObject::element`](crate::KeptObject::element) of an object that isn't `over` the others.
+    Kept(usize),
+}
+
+/// The index of an object in its collection, as [`Sheet::stacked`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StackedAt {
+    Image(usize),
+    Shape(usize),
+    Chart(usize),
+    Kept(usize),
 }
 
 fn yes() -> bool {
@@ -314,6 +337,7 @@ impl Sheet {
             view_zooms: SheetViewZooms::default(),
             preserved: None,
             kept_objects: vec![],
+            stacking: vec![],
         }
     }
 
@@ -429,6 +453,78 @@ impl Sheet {
             ObjKind::Slicer => take(&mut self.slicers, |c| c.id == o.id),
             ObjKind::Equation => take(&mut self.shapes, |c| c.id == o.id && c.kind == ShapeKind::Equation),
             ObjKind::Control => take(&mut self.controls, |c| c.id == o.id),
+        }
+    }
+
+    /// The pictures, shapes, charts and kept objects from the lowest to the topmost, as they are
+    /// painted and saved. Those that [`Sheet::stacking`] doesn't name are the kept ones, below, and
+    /// the ones added since, above, in the order of their ids. Slicers, controls and the kept
+    /// objects that are `over` the others are not in it: they are above all of these.
+    pub fn stacked(&self) -> Vec<StackedAt> {
+        let ranks: std::collections::HashMap<Stacked, usize> = self.stacking.iter().enumerate().map(|(i, s)| (*s, i)).collect();
+        let place = |s: Stacked, (below, id): (bool, usize)| match ranks.get(&s) {
+            Some(rank) => (1, *rank),
+            None => (if below { 0 } else { 2 }, id),
+        };
+        let object = |id: u32| place(Stacked::Object(id), (false, id as usize));
+        let kept = self.kept_objects.iter().enumerate().filter(|(_, o)| !o.over);
+        let mut all: Vec<((u8, usize), StackedAt)> = kept.map(|(i, o)| (place(Stacked::Kept(o.element), (true, i)), StackedAt::Kept(i))).collect();
+        all.extend(self.images.iter().enumerate().map(|(i, o)| (object(o.id), StackedAt::Image(i))));
+        all.extend(self.shapes.iter().enumerate().map(|(i, o)| (object(o.id), StackedAt::Shape(i))));
+        all.extend(self.charts.iter().enumerate().map(|(i, o)| (object(o.id), StackedAt::Chart(i))));
+        all.sort_by_key(|(place, _)| *place);
+        all.into_iter().map(|(_, at)| at).collect()
+    }
+
+    /// Moves the picture, shape or chart `id` one place up or down among all the objects it is
+    /// stacked with, or to the top or the bottom (`extreme`). The collections follow the new order.
+    pub fn restack(&mut self, id: u32, forward: bool, extreme: bool) {
+        let mut order: Vec<Stacked> = self.stacked().into_iter().filter_map(|at| self.stacked_name(at)).collect();
+        let Some(i) = order.iter().position(|s| *s == Stacked::Object(id)) else { return };
+        let item = order.remove(i);
+        let to = match (forward, extreme) {
+            (true, true) => order.len(),
+            (false, true) => 0,
+            (true, false) => (i + 1).min(order.len()),
+            (false, false) => i.saturating_sub(1),
+        };
+        order.insert(to, item);
+        let ranks: std::collections::HashMap<Stacked, usize> = order.iter().enumerate().map(|(i, s)| (*s, i)).collect();
+        let rank = |id: u32| ranks.get(&Stacked::Object(id)).copied();
+        self.images.sort_by_key(|o| rank(o.id));
+        self.shapes.sort_by_key(|o| rank(o.id));
+        self.charts.sort_by_key(|o| rank(o.id));
+        self.stacking = order;
+    }
+
+    fn stacked_name(&self, at: StackedAt) -> Option<Stacked> {
+        Some(match at {
+            StackedAt::Image(i) => Stacked::Object(self.images.get(i)?.id),
+            StackedAt::Shape(i) => Stacked::Object(self.shapes.get(i)?.id),
+            StackedAt::Chart(i) => Stacked::Object(self.charts.get(i)?.id),
+            StackedAt::Kept(i) => Stacked::Kept(self.kept_objects.get(i)?.element),
+        })
+    }
+
+    /// Gives every object a new id, for a copy of the sheet.
+    pub fn renumber_objects(&mut self, mut fresh: impl FnMut() -> u32) {
+        // The order of the copy is written down, since new ids say nothing of it.
+        self.stacking = self.stacked().into_iter().filter_map(|at| self.stacked_name(at)).collect();
+        let mut new = std::collections::HashMap::new();
+        let mut number = |id: &mut u32| {
+            let n = fresh();
+            new.insert(*id, n);
+            *id = n;
+        };
+        self.charts.iter_mut().for_each(|o| number(&mut o.id));
+        self.images.iter_mut().for_each(|o| number(&mut o.id));
+        self.shapes.iter_mut().for_each(|o| number(&mut o.id));
+        self.slicers.iter_mut().for_each(|o| number(&mut o.id));
+        self.controls.iter_mut().for_each(|o| number(&mut o.id));
+        for s in &mut self.stacking {
+            if let Stacked::Object(id) = s {
+                *id = new.get(id).copied().unwrap_or(*id);
+            }
         }
     }
 

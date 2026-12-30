@@ -249,6 +249,47 @@ fn no_object_gets_an_id_that_a_connector_of_a_group_names() {
     assert_eq!(attrs(&saved_drawing(&saved).0, "cNvPr", "id"), ["2", "3", "7", "4", "8"]);
 }
 
+/// What covers what is as the file has it: a box over a chart, a chart over a group. It stays so
+/// when saved, and in the copy of a sheet, and what is added later is on top.
+#[test]
+fn objects_keep_their_order() {
+    use gridcraft_model::StackedAt::{Chart, Image, Kept, Shape};
+    let objects = [picture(7, "rId7"), frame(8), shape(5, "Females"), group(2, &shape(3, "In")), picture(9, "rId7"), shape(6, "Top")];
+    let anchors: String = objects.iter().map(|object| anchor(2, object)).collect();
+    let bytes = package("officeDocument", &drawing("", &anchors), &[LOGO, PLOT]);
+    let (mut wb, _) = read_xlsx(&bytes).unwrap();
+    let order = [Image(0), Chart(0), Shape(0), Kept(0), Image(1), Shape(1)];
+    assert_eq!(wb.sheet(0).unwrap().stacked(), order);
+    let (saved, _) = resaved(&bytes);
+    let (again, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(again.sheet(0).unwrap().stacked(), order);
+    let children = |bytes: &[u8]| {
+        let kinds = ["pic", "graphicFrame", "sp", "grpSp"];
+        let (tree, _) = saved_drawing(bytes);
+        tree.children.iter().map(|a| kinds.into_iter().find(|k| a.child(k).is_some()).unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(children(&saved), ["pic", "graphicFrame", "sp", "grpSp", "pic", "sp"]);
+
+    let sheet = wb.sheet_mut(0).unwrap();
+    let mut id = 100;
+    sheet.renumber_objects(|| {
+        id -= 1;
+        id
+    });
+    assert_eq!(sheet.stacked(), order);
+    let mut added = sheet.images[0].clone();
+    added.id = 200;
+    sheet.images.push(added);
+    assert_eq!(sheet.stacked().last(), Some(&Image(2)));
+    // The first picture passes the chart, then goes above everything.
+    let first = sheet.images[0].id;
+    sheet.restack(first, true, false);
+    assert_eq!(sheet.stacked()[..2], [Chart(0), Image(0)]);
+    sheet.restack(first, true, true);
+    assert_eq!((sheet.stacked().last(), sheet.images[2].id), (Some(&Image(2)), first));
+    assert_eq!(children(&write_xlsx(&wb).unwrap()), ["graphicFrame", "sp", "grpSp", "pic", "sp", "pic", "pic"]);
+}
+
 #[test]
 fn a_group_that_cannot_be_kept_whole_is_skipped() {
     let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";

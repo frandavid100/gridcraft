@@ -11,6 +11,7 @@ use craft_xlsx::{
     SheetFormat as CraftSheetFormat, SheetPart as CraftSheetPart, SheetView as CraftSheetView,
 };
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
+use gridcraft_model::StackedAt;
 use gridcraft_model::{
     Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, DataBarAxis, DataBarDirection, ErrorStyle, FilterCriterion, Formula, Hyperlink,
     LineInfo, NoteBox, NoteCorner, Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn,
@@ -604,7 +605,8 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
     for sh in &sheet.shapes {
         objs.push(Obj::Shape(sh));
     }
-    let groups = groups.map(|d| crate::passthrough::write_groups(sheet, d, &mut drels, out)).unwrap_or_default();
+    let written = groups.map(|d| crate::passthrough::write_groups(sheet, d, &mut drels, out)).unwrap_or_default();
+    let (objs, groups) = stack(sheet, objs, written);
     let kept = objs
         .iter()
         .map(|o| match o {
@@ -613,12 +615,42 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
             Obj::Chart(..) => None,
         })
         .collect();
-    let xml = crate::drawing::write_drawing(sheet, &wb.theme, &objs, kept, &groups);
+    let xml = crate::drawing::write_drawing(sheet, &wb.theme, &objs, kept, groups);
     out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), xml.into_bytes());
     if !drels.is_empty() {
         out.part(&format!("xl/drawings/_rels/drawing{dn}.xml.rels"), None, drels.xml().into_bytes());
     }
     Some(rels.add("drawing", &format!("../drawings/drawing{dn}.xml")))
+}
+
+/// The objects of a drawing from the lowest to the topmost, and the groups, by their element, with
+/// the number of objects below each.
+fn stack<'a>(sheet: &Sheet, objs: Vec<Obj<'a>>, mut groups: Vec<(usize, String)>) -> (Vec<Obj<'a>>, Vec<(usize, String)>) {
+    let id = |o: &Obj<'_>| match o {
+        Obj::Shape(o) => o.id,
+        Obj::Image(o, _) => o.id,
+        Obj::Chart(o, _) => o.id,
+    };
+    let mut ranks = std::collections::HashMap::new();
+    let mut elements = std::collections::HashMap::new();
+    for (rank, at) in sheet.stacked().into_iter().enumerate() {
+        let id = match at {
+            StackedAt::Image(i) => sheet.images.get(i).map(|o| o.id),
+            StackedAt::Shape(i) => sheet.shapes.get(i).map(|o| o.id),
+            StackedAt::Chart(i) => sheet.charts.get(i).map(|o| o.id),
+            StackedAt::Kept(i) => {
+                elements.extend(sheet.kept_objects.get(i).map(|o| (o.element, rank)));
+                None
+            }
+        };
+        ranks.extend(id.map(|id| (id, rank)));
+    }
+    let mut objs: Vec<(usize, Obj<'a>)> = objs.into_iter().map(|o| (ranks.get(&id(&o)).copied().unwrap_or(usize::MAX), o)).collect();
+    objs.sort_by_key(|(rank, _)| *rank);
+    let place = |element: &usize| elements.get(element).copied().unwrap_or(0);
+    groups.sort_by_key(|(element, _)| place(element));
+    let groups = groups.into_iter().map(|(element, xml)| (objs.partition_point(|(rank, _)| *rank < place(&element)), xml)).collect();
+    (objs.into_iter().map(|(_, o)| o).collect(), groups)
 }
 
 fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut Rels, out: &mut Out) -> crate::passthrough::SheetKept<'a> {

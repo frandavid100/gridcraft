@@ -411,11 +411,7 @@ fn bring_sheet(cx: &mut Ctx, c: &View, name: &str, at: usize) -> Result<()> {
     }
     let mut ids = ids.into_iter();
     let mut fresh = || ids.next().unwrap_or(u32::MAX);
-    sh.charts.iter_mut().for_each(|o| o.id = fresh());
-    sh.images.iter_mut().for_each(|o| o.id = fresh());
-    sh.shapes.iter_mut().for_each(|o| o.id = fresh());
-    sh.slicers.iter_mut().for_each(|o| o.id = fresh());
-    sh.controls.iter_mut().for_each(|o| o.id = fresh());
+    sh.renumber_objects(&mut fresh);
     let mut table = cx.wb.sheets.iter().flat_map(|s| s.tables.iter().map(|t| t.id)).max().unwrap_or(0);
     for t in &mut sh.tables {
         table = table.saturating_add(1);

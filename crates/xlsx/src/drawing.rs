@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
+use gridcraft_model::Stacked;
 use gridcraft_model::{
     Anchor, AnchorMode, Color, Image, KeptObject, ReadObject, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme,
 };
@@ -204,9 +205,11 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     let mut shown: HashSet<usize> = HashSet::new();
     let mut keeper = source::Keeper::new(crate::passthrough::link_rels(cx, part));
     let direct = anchors.len();
+    let mut stacking: Vec<(usize, Stacked)> = vec![];
     for (n, (child, craft_a)) in anchors.into_iter().chain(alt_anchors.iter().map(|(i, a)| (*i, a))).enumerate() {
         let whole = n < direct && craft_a.object.name != "mc:AlternateContent";
         let before = object_count(sheet);
+        let (ids, was_kept) = (cx.object_ids(), kept.contains_key(&child));
         let anchor = placement_to_anchor(&craft_a.placement, sheet);
         let n = n + 1;
         match source::hidden(&craft_a.object) {
@@ -214,6 +217,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             Some(source::Hidden::Object) if whole => {
                 hidden.push((child, n));
                 kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts: vec![], over: false, print: true, control: None });
+                stacking.push((child, Stacked::Kept(n)));
                 continue;
             }
             _ => {}
@@ -346,6 +350,15 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             }
         }
         shown.extend((object_count(sheet) > before).then_some(child));
+        stacking.extend((!was_kept && kept.contains_key(&child)).then_some((child, Stacked::Kept(n))));
+        stacking.extend((ids..cx.object_ids()).map(|id| (child, Stacked::Object(id))));
+    }
+    stacking.sort_by_key(|(child, _)| *child);
+    // The ids alone say the order of objects that are read in it.
+    if !stacking.is_sorted_by_key(|(_, s)| if let Stacked::Object(id) = s { *id } else { 0 })
+        || stacking.iter().any(|(_, s)| matches!(s, Stacked::Kept(_)))
+    {
+        sheet.stacking = stacking.into_iter().map(|(_, s)| s).collect();
     }
     note_groups(cx, part, &bytes, groups, [slicers, hidden], &shown, kept);
     Ok(())
@@ -784,8 +797,8 @@ pub enum Obj<'a> {
 /// The drawing part for a sheet's objects and the anchors of its kept groups (relationship ids
 /// already assigned), `kept` those of `objs` to write as their file had them. The groups go behind the objects: they are not shown here, so nothing tells
 /// the user that one covers an object. They keep their object ids and the objects take the others.
-pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], kept: Vec<Option<Kept<'_>>>, groups: &[String]) -> String {
-    let mut used: HashSet<usize> = groups.iter().flat_map(|x| crate::passthrough::object_ids(x)).collect();
+pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], kept: Vec<Option<Kept<'_>>>, groups: Vec<(usize, String)>) -> String {
+    let mut used: HashSet<usize> = groups.iter().flat_map(|(_, x)| crate::passthrough::object_ids(x)).collect();
     // A connector names the shapes it joins by their ids, so the kept objects have theirs.
     let mut kept: Vec<_> = objs
         .iter()
@@ -798,7 +811,12 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], kept: Vec<O
     used.extend(kept.iter().filter_map(|(k, _)| k.as_ref()).flat_map(Kept::ids));
     let mut free = (2usize..).filter(|id| !used.contains(id));
     let mut items = Vec::with_capacity(objs.len());
-    for (o, (kept, id)) in objs.iter().zip(&mut kept) {
+    // The groups by the number of written items below them.
+    let (mut groups, mut places) = (groups.into_iter().peekable(), vec![]);
+    for (i, (o, (kept, id))) in objs.iter().zip(&mut kept).enumerate() {
+        while let Some((_, group)) = groups.next_if(|(at, _)| *at <= i) {
+            places.push((items.len(), group));
+        }
         let Some(id) = id.or_else(|| free.next()) else { continue };
         if let Some(k) = kept.take() {
             let (anchor, (object, client_data)) = match o {
@@ -866,8 +884,8 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], kept: Vec<O
             }
         }
     }
-    let dr = CraftDrawing { items, attrs: Vec::new() };
-    with_groups(String::from_utf8_lossy(&dr.to_xml()).into_owned(), groups)
+    places.extend(groups.map(|(_, group)| (items.len(), group)));
+    with_groups(items, &places)
 }
 
 /// The anchor `xml` of a kept object, put at `anchor`.
@@ -901,16 +919,34 @@ pub(crate) fn move_anchor(mut xml: String, sheet: &Sheet, anchor: &Anchor) -> St
 }
 
 /// `drawing` with `groups` before its other anchors.
-fn with_groups(drawing: String, groups: &[String]) -> String {
-    let start_tag = drawing.find("<xdr:wsDr").and_then(|i| drawing.get(i..)?.find('>').map(|j| i + j));
-    let Some((head, rest)) = start_tag.filter(|_| !groups.is_empty()).and_then(|end| Some((drawing.get(..end)?, drawing.get(end..)?))) else {
-        return drawing;
-    };
-    let groups = groups.concat();
-    match head.strip_suffix('/') {
-        Some(head) => format!("{head}>{groups}</xdr:wsDr>"),
-        None => format!("{head}>{groups}{}", rest.strip_prefix('>').unwrap_or(rest)),
+/// The drawing `items`, with each group before the item at its place.
+fn with_groups(items: Vec<CraftItem>, groups: &[(usize, String)]) -> String {
+    let xml = |items| String::from_utf8_lossy(&CraftDrawing { items, attrs: Vec::new() }.to_xml()).into_owned();
+    if groups.is_empty() {
+        return xml(items);
     }
+    // The start tag declares what is used anywhere in the drawing.
+    let whole = xml(items.clone());
+    let start_tag = whole.find("<xdr:wsDr").and_then(|i| whole.get(i..)?.find('>').map(|j| i + j));
+    let Some(head) = start_tag.and_then(|end| whole.get(..end)) else {
+        return whole;
+    };
+    let mut out = format!("{}>", head.trim_end_matches('/'));
+    let (mut groups, mut items) = (groups.iter().peekable(), items.into_iter().enumerate().peekable());
+    while groups.peek().is_some() || items.peek().is_some() {
+        let next = items.peek().map_or(usize::MAX, |(i, _)| *i);
+        while let Some((_, group)) = groups.next_if(|(at, _)| *at <= next) {
+            out.push_str(group);
+        }
+        let until = groups.peek().map_or(usize::MAX, |(at, _)| *at);
+        let run: Vec<CraftItem> = std::iter::from_fn(|| items.next_if(|(i, _)| *i < until)).map(|(_, item)| item).collect();
+        if !run.is_empty() {
+            let run = xml(run);
+            let body = run.find("<xdr:wsDr").and_then(|i| run.get(i..)?.split_once('>')?.1.strip_suffix("</xdr:wsDr>"));
+            out.push_str(body.unwrap_or_default());
+        }
+    }
+    out + "</xdr:wsDr>"
 }
 
 fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {

@@ -560,7 +560,7 @@ pub fn write_kept_pivot(part: PreservedPart, sheet_rels: &mut Rels, out: &mut Ou
 
 /// Writes the parts of a sheet's kept groups ([`Preserved::drawing`]) and the drawing's
 /// relationships to them. Returns the groups' anchors, for the drawing part.
-pub fn write_groups(sheet: &Sheet, d: &Preserved, drawing_rels: &mut Rels, out: &mut Out) -> Vec<String> {
+pub fn write_groups(sheet: &Sheet, d: &Preserved, drawing_rels: &mut Rels, out: &mut Out) -> Vec<(usize, String)> {
     let names = write_parts(out, &d.parts);
     let mut ids = attach(drawing_rels, &d.rels, &names);
     ids.insert(String::new(), String::new());
@@ -578,7 +578,7 @@ pub fn write_groups(sheet: &Sheet, d: &Preserved, drawing_rels: &mut Rels, out: 
         None => xml,
     };
     let written = d.elements.iter().enumerate().filter(|(_, e)| super::slicers::frames_written(sheet, &e.xml, &out.kept));
-    written.filter_map(|(i, e)| Some(moved(i, remap(&e.xml, &ids)?))).collect()
+    written.filter_map(|(i, e)| Some((i, moved(i, remap(&e.xml, &ids)?)))).collect()
 }
 
 /// The ids of the drawing objects in a kept group (`cNvPr id`), and of those its connectors join

@@ -1,7 +1,7 @@
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
 use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
-use gridcraft_model::{AnchorMode, GroupPart};
+use gridcraft_model::{AnchorMode, GroupPart, StackedAt};
 use gridcraft_pdf::{PathStep, PathStroke, Rgb};
 use gridcraft_xlsx::{FigureGradientShape, FigurePaint, MetafileShape, PictureFrame, Segment};
 use std::borrow::Cow;
@@ -185,8 +185,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.save();
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     draw_sparklines(pg, wb, si, sh, b, block);
-    // Groups first: they are saved behind the other objects. Their pictures and charts are
-    // remembered after those of the sheet.
+    // The pictures and charts of groups are remembered after those of the sheet.
     let (mut pictures, mut charts) = (sh.images.len()..usize::MAX, sh.charts.len()..usize::MAX);
     let mut draw = |object: Object| {
         let r = anchor_rect(sh, object.anchor());
@@ -236,10 +235,14 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             }
         }
     };
-    sh.kept_objects.iter().filter(|o| !o.over).for_each(|o| draw_kept(o, &mut draw));
-    sh.images.iter().enumerate().for_each(|(i, o)| draw(Object::Image(i, o)));
-    sh.shapes.iter().for_each(|o| draw(Object::Shape(o)));
-    sh.charts.iter().enumerate().for_each(|(i, o)| draw(Object::Chart(i, o)));
+    for at in sh.stacked() {
+        match at {
+            StackedAt::Image(i) => sh.images.get(i).into_iter().for_each(|o| draw(Object::Image(i, o))),
+            StackedAt::Shape(i) => sh.shapes.get(i).into_iter().for_each(|o| draw(Object::Shape(o))),
+            StackedAt::Chart(i) => sh.charts.get(i).into_iter().for_each(|o| draw(Object::Chart(i, o))),
+            StackedAt::Kept(i) => sh.kept_objects.get(i).into_iter().for_each(|o| draw_kept(o, &mut draw)),
+        }
+    }
     for control in sh.controls.iter().filter(|c| c.print) {
         crate::control_look::shapes(control).iter().for_each(|o| draw(Object::Shape(o)));
     }
