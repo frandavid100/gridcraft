@@ -133,10 +133,16 @@ pub enum LeftOut {
     /// Embedded documents.
     Objects,
     Sparklines,
+    /// Records of a text file past a sheet's last row.
+    Rows,
+    /// Records of a text file with fields past a sheet's last column.
+    Columns,
+    /// Fields of a text file longer than a cell holds, which keeps their start.
+    LongTexts,
 }
 
 impl LeftOut {
-    const ALL: [LeftOut; 18] = [
+    const ALL: [LeftOut; 21] = [
         LeftOut::Formulas,
         LeftOut::PivotFormulas,
         LeftOut::Names,
@@ -155,6 +161,9 @@ impl LeftOut {
         LeftOut::Controls,
         LeftOut::Objects,
         LeftOut::Sparklines,
+        LeftOut::Rows,
+        LeftOut::Columns,
+        LeftOut::LongTexts,
     ];
 
     /// The counts among `warnings`: [`ReadReport::left_out`] for a caller that has only the words.
@@ -191,6 +200,9 @@ impl LeftOut {
             LeftOut::Controls => "form controls were not imported.",
             LeftOut::Objects => "embedded objects were not imported.",
             LeftOut::Sparklines => "sparklines were not imported.",
+            LeftOut::Rows => "rows are past the last one a sheet has and were left out.",
+            LeftOut::Columns => "rows are wider than a sheet; what is past its last column was left out.",
+            LeftOut::LongTexts => "texts are longer than a cell holds and were cut.",
         }
     }
 }
@@ -200,7 +212,7 @@ impl LeftOut {
 pub struct ReadReport {
     pub warnings: Vec<String>,
     /// How many of each thing the file has that were left out: the same that `warnings` says in
-    /// words, for an app to say in its own. Only the ODS reader counts so far.
+    /// words, for an app to say in its own. The ODS and the CSV readers count.
     pub left_out: std::collections::BTreeMap<LeftOut, u32>,
     /// A CSV read: how many records the text has and the most fields one of them has, blank ones
     /// included, which a paste covers. The sheet's used range holds only the non-empty cells.

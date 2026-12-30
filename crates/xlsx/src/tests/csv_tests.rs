@@ -622,3 +622,19 @@ fn sep_line_without_a_free_stand_in_is_refused() {
     let opts = CsvOptions { delimiter: 0, parse_values: false, ..Default::default() };
     assert!(matches!(read_csv(text.as_bytes(), &opts), Err(IoError::Format(_))));
 }
+
+#[test]
+fn what_a_sheet_cannot_hold_is_counted() {
+    use crate::LeftOut;
+    let counts = |src: String| {
+        let (_, report) = read_csv_with_report(src.as_bytes(), &CsvOptions::default()).unwrap();
+        assert_eq!(LeftOut::counts(&report.warnings), report.left_out);
+        (report.truncated, report.left_out.into_iter().collect::<Vec<_>>())
+    };
+    assert_eq!(counts("1\n".repeat(1_048_576)), (false, vec![]));
+    assert_eq!(counts("1\n".repeat(1_048_579)), (true, vec![(LeftOut::Rows, 3)]));
+    assert_eq!(counts(format!("1{}\n", ",1".repeat(16_383))), (false, vec![]));
+    assert_eq!(counts(format!("1{}\n2\n", ",1".repeat(16_390))), (true, vec![(LeftOut::Columns, 1)]));
+    assert_eq!(counts("ñ".repeat(32_767)), (false, vec![]));
+    assert_eq!(counts(format!("a,{}\n", "ñ".repeat(32_768))), (false, vec![(LeftOut::LongTexts, 1)]));
+}

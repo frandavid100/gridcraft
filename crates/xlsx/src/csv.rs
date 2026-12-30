@@ -7,10 +7,10 @@ use std::sync::Arc;
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
 use gridcraft_core::parse::{Parsed, parse_input, parse_input_in};
 use gridcraft_core::region::{DateOrder, EN_US};
-use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Region, Value, col_to_letters};
+use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, MAX_TEXT_CHARS, Region, Value, col_to_letters};
 use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
-use crate::{CsvOptions, IoError, ReadReport};
+use crate::{CsvOptions, IoError, LeftOut, ReadReport};
 
 /// The largest CSV or tab-separated file written (bytes).
 pub const MAX_CSV_BYTES: usize = 512 << 20;
@@ -460,11 +460,14 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
     let mut widest = 0;
     parse_records(body, delim, quote, |rec| {
         if row >= MAX_ROWS {
+            // Read on, only to say how many there are.
             report.truncated = true;
-            return false;
+            report.leave(LeftOut::Rows, 1);
+            return true;
         }
         if rec.len() > MAX_COLS as usize {
             report.truncated = true;
+            report.leave(LeftOut::Columns, 1);
         }
         widest = widest.max(rec.len().min(MAX_COLS as usize));
         // A blank line is an empty row.
@@ -474,6 +477,9 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             }
             if f.is_empty() {
                 continue;
+            }
+            if f.len() > MAX_TEXT_CHARS && f.encode_utf16().count() > MAX_TEXT_CHARS {
+                report.leave(LeftOut::LongTexts, 1);
             }
             let pos = CellRef::new(row, col as u32);
             let (r0, c0, c1) = used.map_or((row, col as u32, col as u32), |(r0, c0, _, c1)| (r0, c0.min(col as u32), c1.max(col as u32)));
@@ -514,6 +520,7 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
     wb.styles = styles;
     wb.sheets = vec![Arc::new(sheet)];
     report.records = row;
+    report.count_warnings();
     report.fields = u32::try_from(widest).unwrap_or(MAX_COLS);
     Ok((wb, report))
 }
