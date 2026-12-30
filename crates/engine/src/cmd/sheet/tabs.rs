@@ -133,7 +133,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         if copy {
             let mut sh = (*src).clone();
             // The copy is a sheet of its own, not the one it was copied from.
-            sh.uid = gridcraft_model::SheetUid::fresh();
+            (sh.uid, sh.file_id) = (gridcraft_model::SheetUid::fresh(), 0);
             let base = sh.name.clone();
             // `Name (2)`: the name is shortened so the suffix fits in Excel's 31 characters.
             let name = (2..)
@@ -150,14 +150,16 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             // Text that names no other sheet is kept as written (a leading `=` included).
             let copy = sh.name.clone();
             let fix = |t: &mut String| {
-                let Ok(e) = gridcraft_formula::parse(t.trim_start_matches('=')) else { return };
+                let Ok(e) = gridcraft_formula::parse(t.trim_start_matches('=')) else { return false };
                 let before = gridcraft_formula::print(&e);
                 let after = gridcraft_formula::print(&gridcraft_formula::adjust::rename_sheet(e, &base, &copy));
-                if after != before {
+                let changed = after != before;
+                if changed {
                     *t = if t.starts_with('=') { format!("={after}") } else { after };
                 }
+                changed
             };
-            for ch in &mut sh.charts {
+            let fix_chart = |ch: &mut gridcraft_model::Chart| {
                 for se in &mut ch.series {
                     fix(&mut se.values);
                     for t in [&mut se.categories, &mut se.name, &mut se.bubble_sizes].into_iter().flatten() {
@@ -167,10 +169,15 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 if let Some(t) = ch.source.as_mut() {
                     fix(t);
                 }
-            }
+            };
+            sh.charts.iter_mut().for_each(fix_chart);
             sh.tables.clear(); // table names must be unique
-            sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
-            sh.kept_objects.clear();
+            sh.preserved = sh.preserved.and_then(|p| p.for_copy(&fix_chart, &fix)).map(Arc::new);
+            for part in sh.kept_objects.iter_mut().flat_map(|o| &mut o.parts) {
+                if let gridcraft_model::GroupPart::Chart(ch) = part {
+                    fix_chart(ch);
+                }
+            }
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands
             // rely on it), so the copied objects get fresh ones (free ones, even when a file used
             // the largest id).

@@ -374,15 +374,15 @@ fn table_conflict(wb: &Workbook, other: &Workbook, name: &str) -> Option<String>
 /// Adds the file's sheet `name` at `at`, with its formats, tables, charts and pictures, its own
 /// names and those its formulas use that the open workbook doesn't have. Formulas linked to other
 /// workbooks come as their saved results unless both have the same links. What the file holds that
-/// GridCraft only keeps for saving (ActiveX controls, embedded objects…) stays behind, as when a
-/// sheet is copied.
+/// GridCraft only keeps for saving comes as when a sheet is copied.
 fn bring_sheet(cx: &mut Ctx, c: &View, name: &str, at: usize) -> Result<()> {
     let Some(source) = sheet_named(&c.other, name) else { return Ok(()) };
     if let Some(t) = table_conflict(&cx.wb, &c.other, name) {
         return Err(EngineError::Other(format!("The sheet has a table named {t}, and the open workbook uses that name.")));
     }
     let mut sh = (**source).clone();
-    (sh.uid, sh.file_id, sh.preserved) = (gridcraft_model::SheetUid::fresh(), 0, None);
+    (sh.uid, sh.file_id) = (gridcraft_model::SheetUid::fresh(), 0);
+    sh.preserved = sh.preserved.and_then(|p| p.for_copy(&|_| {}, &|_| false)).map(Arc::new);
     let same_links = same_links(&cx.wb, &c.other);
     let mut styles = Styles::default();
     let mut used: HashSet<String> = HashSet::new();

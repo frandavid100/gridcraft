@@ -539,6 +539,32 @@ fn the_objects_of_a_group_are_shown_where_they_are_and_move_with_the_cells() {
     assert_eq!(kept.parts.len(), 3);
 }
 
+/// A copy of a sheet has its groups and the look of its charts.
+#[test]
+fn a_copy_of_a_sheet_keeps_what_the_sheet_keeps() {
+    let objects = [group(2, &[shape(3, "In"), picture(4, "rId7")].concat()), frame(8)];
+    let anchors: String = objects.iter().map(|object| anchor(2, object)).collect();
+    let (mut wb, _) = read_xlsx(&package("officeDocument", &drawing("", &anchors), &[LOGO, PLOT])).unwrap();
+    let mut copy = wb.sheet(0).unwrap().clone();
+    (copy.name, copy.file_id) = ("Copy".into(), 0);
+    copy.preserved = copy.preserved.and_then(|p| p.for_copy(&|_| {}, &|_| false)).map(std::sync::Arc::new);
+    let mut id = 50;
+    copy.renumber_objects(|| {
+        id += 1;
+        id
+    });
+    wb.sheets.push(std::sync::Arc::new(copy));
+    let shown = |wb: &gridcraft_model::Workbook, i: usize| {
+        let sheet = wb.sheet(i).unwrap();
+        assert!(crate::chart_look(wb, sheet, &sheet.charts[0]).is_some(), "sheet {i}");
+        (sheet.kept_objects.len(), sheet.preserved.as_ref().unwrap().drawing.as_ref().unwrap().parts.len())
+    };
+    assert_eq!((shown(&wb, 0), shown(&wb, 1)), ((1, 1), (1, 1)));
+    let (wb, report) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!((shown(&wb, 0), shown(&wb, 1)), ((1, 1), (1, 1)));
+}
+
 /// Some addresses end in a space or a `#`.
 #[test]
 fn links_are_saved_as_they_are() {

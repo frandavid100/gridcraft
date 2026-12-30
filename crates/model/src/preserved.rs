@@ -467,6 +467,38 @@ impl Preserved {
     }
 }
 
+/// Relationship kinds of what can't be on two sheets: it has a name in the workbook, or it is a
+/// table's, which a copy has as its own.
+const NOT_COPIED: &[&str] = &["querytable", "tablesinglecells", "pivottable"];
+
+impl Preserved {
+    /// What a copy of the sheet keeps: its groups, controls, embedded objects, header pictures and
+    /// the originals of its charts, whose references are rewritten as in [`Self::rewrite_charts`].
+    /// PivotTables and slicers stay with the sheet.
+    pub fn for_copy(&self, rewrite_chart: &dyn Fn(&mut Chart), rewrite: &dyn Fn(&mut String) -> bool) -> Option<Preserved> {
+        let mut out = self.rewrite_charts(&|_| true, rewrite_chart, rewrite).unwrap_or_else(|| self.clone());
+        out.pivots.clear();
+        out.slicers.clear();
+        let shared = |r: &PreservedRel| r.rel_type.rsplit('/').next().is_some_and(|k| NOT_COPIED.contains(&k.to_ascii_lowercase().as_str()));
+        if out.rels.iter().any(shared) {
+            out.rels.retain(|r| !shared(r));
+            // The parts that nothing else leads to.
+            let name = |n: &str| n.trim_start_matches('/').to_ascii_lowercase();
+            let mut reached = std::collections::HashSet::new();
+            let mut next: Vec<String> =
+                out.rels.iter().chain(out.vml.iter().flat_map(|v| &v.rels)).filter(|r| !r.external).map(|r| name(&r.target)).collect();
+            while let Some(part) = next.pop() {
+                if reached.insert(part.clone()) {
+                    let of = out.parts.iter().filter(|p| name(&p.name) == part);
+                    next.extend(of.flat_map(|p| &p.rels).filter(|r| !r.external).map(|r| name(&r.target)));
+                }
+            }
+            out.parts.retain(|p| reached.contains(&name(&p.name)));
+        }
+        (!out.is_empty()).then_some(out)
+    }
+}
+
 /// A chart part with `rewrite` applied to the text of its formulas (`c:f`, and `c15:f` and
 /// `c15:sqref` in its extensions), the rest byte for byte. `None` when nothing changes, or when
 /// the part isn't UTF-8.

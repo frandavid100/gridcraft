@@ -526,6 +526,9 @@ impl Sheet {
                 *id = new.get(id).copied().unwrap_or(*id);
             }
         }
+        if let Some(p) = self.preserved.as_mut().filter(|p| !p.charts.is_empty()).map(Arc::make_mut) {
+            p.charts.iter_mut().for_each(|k| k.id = new.get(&k.id).copied().unwrap_or(k.id));
+        }
     }
 
     /// Every floating object's anchor in a fixed order (charts, images, shapes, slicers, controls,
