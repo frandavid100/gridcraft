@@ -2459,6 +2459,8 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
     for (col, code) in codes.iter().enumerate() {
         let v = wb.active().unwrap().value(CellRef::new(0, col as u32));
         let shown = crate::display::value_text_as(wb, &v, code);
+        // The part a repeated character is drawn apart from.
+        let shown = if code.contains('*') { shown.trim() } else { &shown };
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
 }
@@ -2516,4 +2518,18 @@ fn rich_text_prints_each_run_in_its_font() {
     assert!(!page.contains("(Plain red2)") && page.contains("1 0 0 rg"), "{page}");
     let x = |t: &str| exported_text_x(page.as_bytes(), t);
     assert!(x("Plain ") < x("red") && x("red") < x("2"));
+}
+
+/// The currency sign of an accounting format stands at the left edge of the cell and the amount at
+/// the right one, whatever its length.
+#[test]
+fn accounting_formats_fill_the_cell() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[5], [123456]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:A2", "code": "\"$\"* #,##0"})).unwrap();
+    s.execute("home.columnWidth", json!({"range": "A1", "width": 100})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let (sign, short, long) = (text_at(&pdf, "$").unwrap(), text_at(&pdf, "5").unwrap(), text_at(&pdf, "123,456").unwrap());
+    assert!(sign.0 < long.0 && long.0 < short.0, "{sign:?} {long:?} {short:?}");
+    assert!(sign.0 < 54.0, "at the left edge of a cell that starts at 50.4 points: {sign:?}");
 }

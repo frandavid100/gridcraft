@@ -544,6 +544,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let upright_avail = (h - 2.0 * pad).max(0.0);
     let code = st.num_fmt.as_str();
     let formatted = format_for_print(&v, code, wb);
+    let filled = formatted.fill.map(|(c, at)| (c, at, formatted.text.clone()));
     let mut color = formatted.color.and_then(gridcraft_numfmt::FormatColor::rgb).or_else(|| rgb_of(st.font.color, wb)).unwrap_or([0, 0, 0]);
     if l.cf.as_ref().and_then(|x| x.style.as_ref()).is_some_and(|s| s.font.color != Color::Auto) {
         color = rgb_of(st.font.color, wb).unwrap_or(color);
@@ -585,6 +586,37 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
         text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
+    }
+    // A character repeated to fill the cell (`*` in a format): what is before it goes to the left
+    // edge and what is after to the right one, as the currency sign and the amount of accounting formats.
+    if let Some((c, at, whole)) = filled
+        && !wrap
+        && rot == 0
+        && direction != TextDirection::RightToLeft
+        && text == with_fill_space(whole.clone(), Some((c, at)))
+        && let Some((before, after)) = whole.split_at_checked(at)
+    {
+        let width = |t: &str| gridcraft_pdf::text_width_with_direction(font, size, t, direction);
+        let room = (avail - width(before) - width(after)).max(0.0);
+        let one = width(c.encode_utf8(&mut [0; 4]));
+        let fill = if c.is_whitespace() || one <= 0.0 { String::new() } else { c.to_string().repeat(((room / one) as usize).min(500)) };
+        let look = RunLook { font, size, rise: 0.0, color, underline: st.font.underline, strike: st.font.strike };
+        let baseline = match st.align.v {
+            VAlign::Top => y + pad + size * 0.8,
+            VAlign::Center | VAlign::Justify | VAlign::Distributed => y + h / 2.0 + size * 0.33,
+            VAlign::Bottom => y + h - pad - size * 0.22,
+        };
+        pg.save();
+        pg.clip_rect(b.text_x(x.max(limits.0), w), y, w, h);
+        let end = x + w - pad - width(after);
+        for (left, part) in [(x + pad, before), (end - width(&fill), fill.as_str()), (end, after)] {
+            let w = width(part);
+            if !part.trim().is_empty() {
+                look.draw(pg, (b.text_x(left, w), baseline), part, w);
+            }
+        }
+        pg.restore();
+        return;
     }
     let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
     let rotated = rot != 0 && rot != 255;

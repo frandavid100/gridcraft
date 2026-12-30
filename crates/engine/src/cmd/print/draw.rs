@@ -442,7 +442,11 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             pg.restore();
         }
     }
-    // Borders.
+    // Borders, whose outer half stands past the edge of the block.
+    pg.restore();
+    pg.save();
+    let edge = 2.0 * b.k;
+    pg.clip_rect(b.text_x(bx - edge, bw + 2.0 * edge), by - edge, bw + 2.0 * edge, bh + 2.0 * edge);
     for (c, l) in &looks {
         let (x, y, w, h, merged) = rect_of(*c);
         if w <= 0.0 || h <= 0.0 {
@@ -463,6 +467,9 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
         draw_border(pg, &bd.diag_down, b.wb, Point::new(b.point_x(x), y), Point::new(b.point_x(x + w), y + h), b.k);
         draw_border(pg, &bd.diag_up, b.wb, Point::new(b.point_x(x), y + h), Point::new(b.point_x(x + w), y), b.k);
     }
+    pg.restore();
+    pg.save();
+    pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     // Text.
     for (c, l) in &looks {
         let (x, y, w, h, merged) = rect_of(*c);
