@@ -538,3 +538,17 @@ fn the_objects_of_a_group_are_shown_where_they_are_and_move_with_the_cells() {
     assert_eq!((kept.anchor.cell, kept.anchor.dx, kept.anchor.width, kept.anchor.height), (anchor.cell, anchor.dx, anchor.width, anchor.height));
     assert_eq!(kept.parts.len(), 3);
 }
+
+/// Some addresses end in a space or a `#`.
+#[test]
+fn links_are_saved_as_they_are() {
+    use gridcraft_model::Hyperlink;
+    let links = ["http://a.example/x\u{a0}", "http://a.example/x#part ", "mailto:a@a.example#", "http://a.example/#/deep#er"];
+    let mut wb = gridcraft_model::Workbook::new();
+    for (row, target) in links.iter().enumerate() {
+        let link = Hyperlink { target: target.to_string(), tooltip: None, external: true, auto_pasted: false };
+        wb.sheet_mut(0).unwrap().hyperlinks.insert(gridcraft_core::CellRef::new(row as u32, 0), link);
+    }
+    let (read, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(read.sheet(0).unwrap().hyperlinks, wb.sheet(0).unwrap().hyperlinks);
+}

@@ -814,8 +814,10 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             || t.starts_with("\\\\")
             || t.to_ascii_lowercase().starts_with("file:");
         let (rel_id, location, display, url) = if external {
+            // As it is, with the space or the lone `#` that some end in.
+            let t = h.target.as_str();
             let (u, loc) = match t.split_once('#') {
-                Some((u, l)) if !u.is_empty() => (u, Some(l.to_string())),
+                Some((u, l)) if !u.is_empty() && !l.is_empty() => (u, Some(l.to_string())),
                 _ => (t, None),
             };
             let id = rels.add_external("hyperlink", u);
