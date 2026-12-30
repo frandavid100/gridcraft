@@ -18,6 +18,7 @@ pub mod python;
 pub mod sheet;
 pub mod store;
 pub mod style;
+mod symbols;
 pub mod workbook;
 
 pub use cell::{Cell, CellPicture, Formula, RichText, TextRun};
@@ -37,6 +38,7 @@ pub use style::{
     Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, StyleId, StyleTable, Theme,
     Underline, VAlign, VertAlign,
 };
+pub use symbols::symbol_text;
 pub use workbook::{
     CalcMode, CalcSettings, CsvEncoding, DefinedName, DefinedNames, DocProps, EQUATION_BUDGET_MESSAGE, IndirectReferenceSyntax,
     MAX_EQUATION_LAYOUT_BYTES, NamesMut, PhoneticProps, PhoneticRun, PhoneticString, RefHost, ScriptDefault, ShowObjects, TextDefaults, Workbook,

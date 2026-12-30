@@ -466,8 +466,12 @@ fn draw_rich(
         };
         rich.spans().into_iter().map(look).collect()
     };
-    let spans: Vec<(String, usize)> =
-        rich.spans().into_iter().enumerate().map(|(i, (t, _))| (if wrap { t.replace('\r', "") } else { t.replace(['\n', '\r'], " ") }, i)).collect();
+    let drawn = |(i, (t, run)): (usize, (&str, &gridcraft_model::TextRun))| {
+        let text = if wrap { t.replace('\r', "") } else { t.replace(['\n', '\r'], " ") };
+        let font = run.font.as_ref().map_or(&st.font.name, |f| &f.name);
+        (gridcraft_model::symbol_text(font, &text).unwrap_or(text), i)
+    };
+    let spans: Vec<(String, usize)> = rich.spans().into_iter().enumerate().map(drawn).collect();
     let mut looks = looks_at(b.scale);
     let mut lines = rich_lines(&spans, &looks, wrap.then_some(avail.max(1.0)));
     let line_width = |line: &[RichPiece]| line.iter().map(|p| p.width).sum::<f32>();
@@ -571,6 +575,9 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         let recolored = l.cf.as_ref().and_then(|x| x.style.as_ref()).is_some_and(|s| s.font.color != Color::Auto);
         let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
         return draw_rich(pg, b, &TextPlacement { cell: c, look: l, rect, merged, merges, limits }, rich, (color, recolored), wrap, h_align);
+    }
+    if let Some(drawn) = gridcraft_model::symbol_text(&st.font.name, &text) {
+        text = drawn;
     }
     let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {

@@ -2533,3 +2533,16 @@ fn accounting_formats_fill_the_cell() {
     assert!(sign.0 < long.0 && long.0 < short.0, "{sign:?} {long:?} {short:?}");
     assert!(sign.0 < 54.0, "at the left edge of a cell that starts at 50.4 points: {sign:?}");
 }
+
+/// A mark typed as a letter of a font of symbols prints as the mark.
+#[test]
+fn letters_of_symbol_fonts_print_as_what_they_draw() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "a > b"})).unwrap();
+    s.execute("home.fontName", json!({"range": "A1", "name": "Symbol"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let sh = wb.active().unwrap();
+    assert_eq!(wb.styles.get(sh.style_id(CellRef::new(0, 0))).font.name, "Symbol");
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(!contains(&pdf, "(a > b) Tj"));
+}
