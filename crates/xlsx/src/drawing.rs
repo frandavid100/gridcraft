@@ -26,6 +26,7 @@ mod group;
 mod ink;
 pub mod metafile;
 mod outline;
+pub mod shape_text;
 mod source;
 
 pub(crate) use outline::OutlineTheme;
@@ -476,7 +477,7 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
         _ => ShapeTextAlign::Left,
     });
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
-    let rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"));
+    let rpr = body.kids("p").flat_map(|p| p.children.iter().filter(|e| matches!(e.name.as_str(), "r" | "fld"))).find_map(|r| r.child("rPr"));
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
         f.font_size = r.attr_f64("sz").filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(1.0, 4000.0) as f32);
@@ -647,9 +648,15 @@ fn plain_paragraphs(text: &str, rpr: &str) -> String {
     text.split('\n').map(|line| format!("<a:p><a:pPr algn=\"ctr\"/><a:r>{rpr}<a:t>{}</a:t></a:r></a:p>", esc(line))).collect()
 }
 
-/// The text of a text body: the runs of each paragraph, paragraphs joined with newlines.
+/// The text of a text body: the runs, line breaks and fields (the text of a linked cell) of each
+/// paragraph, paragraphs joined with newlines.
 fn body_text(tb: &El) -> String {
-    tb.kids("p").map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    let piece = |e: &El| match e.name.as_str() {
+        "r" | "fld" => e.child("t").map(|t| t.text.clone()),
+        "br" => Some("\n".into()),
+        _ => None,
+    };
+    tb.kids("p").map(|p| p.children.iter().filter_map(piece).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
 /// A rejected Office Math box still needs its visible run text. Do not reinterpret

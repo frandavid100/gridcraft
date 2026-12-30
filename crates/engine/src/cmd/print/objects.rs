@@ -584,6 +584,11 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     }
     use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
     let (x, y, w, h) = figure.map_or((x, y, w, h), |f| (x + f.text[0] * b.k, y + f.text[1] * b.k, f.text[2] * b.k, f.text[3] * b.k));
+    if angle == 0.0
+        && let Some(text) = gridcraft_xlsx::shape_text(shp)
+    {
+        return super::text::draw_shape_text(pg, b, &text, (x, y, w, h));
+    }
     let fm = &shp.format;
     let text_box = shp.kind == ShapeKind::TextBox;
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * b.scale;

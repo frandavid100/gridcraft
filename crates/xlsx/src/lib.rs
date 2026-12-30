@@ -59,6 +59,7 @@ pub use csv::{
 };
 pub use drawing::figure::{Figure, FigureGradient, FigureGradientShape, FigurePaint, FigurePart, PictureFrame, Segment, figure, picture_frame};
 pub use drawing::metafile::{MetafileDrawing, MetafileItem, MetafileShape, MetafileText, metafile};
+pub use drawing::shape_text::{LineSpacing, ShapeFont, ShapeParagraph, ShapeRun, ShapeText, shape_text};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use header_pictures::{HeaderPicture, header_pictures};
 pub use ods::{read_ods, read_ods_with};

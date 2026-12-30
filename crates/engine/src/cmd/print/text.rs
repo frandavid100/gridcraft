@@ -339,6 +339,25 @@ impl RunLook {
         RunLook { font: face, size, rise, color, underline: font.underline, strike: font.strike }
     }
 
+    /// The look of a run of a shape's text.
+    pub(super) fn of_shape(run: &gridcraft_xlsx::ShapeRun, wb: &Workbook, scale: f32) -> RunLook {
+        use gridcraft_xlsx::ShapeFont;
+        let name = match &run.font {
+            ShapeFont::Minor => &wb.theme.minor_font,
+            ShapeFont::Major => &wb.theme.major_font,
+            ShapeFont::Named(name) => name,
+        };
+        let full = run.size * scale;
+        RunLook {
+            font: Font::named(name, run.bold, run.italic),
+            size: if run.rise == 0.0 { full } else { full * 0.66 },
+            rise: full * run.rise,
+            color: run.color.and_then(|c| rgb_of(c, wb)).unwrap_or([0, 0, 0]),
+            underline: if run.underline { Underline::Single } else { Underline::None },
+            strike: run.strike,
+        }
+    }
+
     pub(super) fn width(&self, text: &str) -> f32 {
         gridcraft_pdf::text_width_with_direction(self.font, self.size, text, TextDirection::LeftToRight)
     }
@@ -438,6 +457,86 @@ fn rich_lines(spans: &[(String, usize)], looks: &[RunLook], width: Option<f32>) 
         }
     }
     lines
+}
+
+/// Draws the text of a shape as its file has it, in `rect`.
+pub(super) fn draw_shape_text(pg: &mut Page, b: &Block, text: &gridcraft_xlsx::ShapeText, rect: (f32, f32, f32, f32)) {
+    use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
+    use gridcraft_xlsx::LineSpacing;
+    struct Line {
+        pieces: Vec<RichPiece>,
+        x: f32,
+        /// From the top of the text to the baseline.
+        baseline: f32,
+        /// The bullet, the place it goes to.
+        bullet: Option<f32>,
+        paragraph: usize,
+    }
+    let [left, top, right, bottom] = text.insets.map(|v| v * b.k);
+    let (x, y) = (rect.0 + left, rect.1 + top);
+    let (w, h) = ((rect.2 - left - right).max(1.0), (rect.3 - top - bottom).max(0.0));
+    let looks: Vec<(Vec<RunLook>, Option<RunLook>)> = text
+        .paragraphs
+        .iter()
+        .map(|p| {
+            (p.runs.iter().map(|r| RunLook::of_shape(r, b.wb, b.scale)).collect(), p.bullet.as_ref().map(|r| RunLook::of_shape(r, b.wb, b.scale)))
+        })
+        .collect();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut at = 0.0;
+    for (i, (p, (runs, bullet))) in text.paragraphs.iter().zip(&looks).enumerate() {
+        let margin = p.margin * b.k;
+        let first = (margin + p.indent * b.k).max(0.0);
+        let spans: Vec<(String, usize)> = p.runs.iter().enumerate().map(|(i, r)| (r.text.replace('\r', ""), i)).collect();
+        // The first line starts after its bullet, or with the paragraph's indent.
+        let mark = bullet.as_ref().zip(p.bullet.as_ref()).map_or(0.0, |(look, run)| look.width(&run.text));
+        let start = if bullet.is_some() { margin.max(first + mark) } else { first };
+        let broken = rich_lines(&spans, runs, text.wrap.then_some((w - margin).max(1.0)));
+        if i > 0 {
+            at += p.before * b.scale;
+        }
+        for (n, pieces) in broken.into_iter().enumerate() {
+            let own = p.runs.first().map_or(11.0, |r| r.size) * b.scale;
+            let size = pieces.iter().filter_map(|p| runs.get(p.look)).map(|k| k.size + k.rise.max(0.0)).reduce(f32::max).unwrap_or(own);
+            let height = match p.spacing {
+                LineSpacing::Times(v) => size * 1.2 * v,
+                LineSpacing::Points(v) => v * b.scale,
+            };
+            let from = if n == 0 { start } else { margin };
+            let lw: f32 = pieces.iter().map(|p| p.width).sum();
+            let lx = match p.align {
+                ShapeTextAlign::Left => from,
+                ShapeTextAlign::Center => from + (w - from - lw) / 2.0,
+                ShapeTextAlign::Right => w - lw,
+            };
+            let mark = (n == 0 && bullet.is_some()).then_some(lx - (from - first));
+            lines.push(Line { pieces, x: lx, baseline: at + height - size * 0.24, bullet: mark, paragraph: i });
+            at += height;
+            if lines.len() >= MAX_WRAP_LINES {
+                break;
+            }
+        }
+        at += p.after * b.scale;
+    }
+    let from = match text.anchor {
+        ShapeTextAnchor::Top => y,
+        ShapeTextAnchor::Middle => y + (h - at) / 2.0,
+        ShapeTextAnchor::Bottom => y + h - at,
+    };
+    for line in &lines {
+        let (Some((runs, bullet)), Some(p)) = (looks.get(line.paragraph), text.paragraphs.get(line.paragraph)) else { continue };
+        let baseline = from + line.baseline;
+        if let (Some(at), Some(look), Some(run)) = (line.bullet, bullet, &p.bullet) {
+            look.draw(pg, (x + at, baseline), &run.text, look.width(&run.text));
+        }
+        let mut lx = x + line.x;
+        for piece in &line.pieces {
+            if let Some(look) = runs.get(piece.look) {
+                look.draw(pg, (lx, baseline), &piece.text, piece.width);
+            }
+            lx += piece.width;
+        }
+    }
 }
 
 /// Draws text with several fonts in one cell, each run in its own. `cell_color` is the cell's text

@@ -92,8 +92,8 @@ pub struct PictureFrame {
 /// Most figures remembered between paints.
 const MAX_CACHED: usize = 1024;
 
-type Key = (*const PreservedObject, [u32; 3]);
-type Cached<T> = RefCell<HashMap<Key, (Weak<PreservedObject>, Option<T>)>>;
+pub(super) type Key = (*const PreservedObject, [u32; 3]);
+pub(super) type Cached<T> = RefCell<HashMap<Key, (Weak<PreservedObject>, Option<T>)>>;
 
 thread_local! {
     static FIGURES: Cached<Rc<Figure>> = RefCell::new(HashMap::new());
@@ -101,7 +101,7 @@ thread_local! {
 }
 
 /// What `make` gives for the object, made once while the object is alive and `sizes` are the same.
-fn cached<T: Clone>(cache: &Cached<T>, from: &Arc<PreservedObject>, sizes: [f32; 3], make: impl FnOnce() -> Option<T>) -> Option<T> {
+pub(super) fn cached<T: Clone>(cache: &Cached<T>, from: &Arc<PreservedObject>, sizes: [f32; 3], make: impl FnOnce() -> Option<T>) -> Option<T> {
     let key = (Arc::as_ptr(from), sizes.map(f32::to_bits));
     if let Some((alive, made)) = cache.borrow().get(&key)
         && alive.strong_count() > 0
