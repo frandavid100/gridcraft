@@ -164,7 +164,7 @@ fn category_labels(ctx: &Ctx, cats: &Cats, look: &AxisLook, beside: Option<f32>,
     if let Some(beside) = beside {
         let skip = look.label_skip.unwrap_or_else(|| skip_for(line * 0.95));
         let turn = look.text.turn.unwrap_or(0.0);
-        let most = ((apart * skip as f32 / line) as usize).clamp(2, 4);
+        let most = ((apart * skip as f32 / line + 0.1) as usize).clamp(1, 4);
         let room = if turn.abs() > 60.0 { apart * skip as f32 } else { beside.max(t.size) };
         let lines = |s: &str| wrap(ctx, s, t, room, most);
         return (pick(skip).map(|(at, s)| (cats.at(*at), lines(s))).collect(), turn);

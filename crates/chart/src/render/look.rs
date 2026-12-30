@@ -36,7 +36,9 @@ pub fn render_look(chart: &Chart, data: &ChartData, look: &ChartLook, more: &Loo
     let pad = (w.min(h) * 0.03).clamp(1.0, 8.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     let mut head = Vec::new();
-    if let Some(t) = chart_title(chart, data) {
+    // A series that has no name gives none to the chart.
+    let named = chart.title.is_some() || chart.series.first().is_some_and(|s| s.name.is_some());
+    if let Some(t) = chart_title(chart, data).filter(|_| named) {
         let used = title(&mut ctx, &t, &look.title, whole, pad);
         if !look.title.overlay {
             area.y += used;

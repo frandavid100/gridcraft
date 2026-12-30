@@ -62,6 +62,29 @@ fn chart_style_series_color(theme: &Theme, style: u32, index: usize, count: usiz
 
     shades.get(index).map_or_else(|| series_color(theme, index), |shade| [*shade, *shade, *shade, 0xFF])
 }
+/// The automatic colour of the series numbered `index` of the `count` of a chart as its file has it.
+///
+/// The styles of a chart go in eights: greys, the six accents, and then each accent on its own.
+/// Beyond the colours of a style they start again, and all are shaded and tinted by turns.
+fn file_series_color(theme: &Theme, style: u32, index: usize, count: usize) -> Rgba {
+    let family = style.max(1).wrapping_sub(1) % 8;
+    if family == 0 {
+        return chart_style_series_color(theme, 1, index, count);
+    }
+    let (first, colors) = if family == 1 { (0, 6) } else { (family as usize - 2, 1) };
+    let base = theme.colors.get(4 + first + index % colors).copied().unwrap_or(0x156082);
+    let rounds = count.max(index + 1).saturating_sub(1) / colors;
+    let turn = (index / colors + 1) as f64 / (rounds + 2) as f64 * 1.4 - 0.7;
+    let part = |shift: u32| {
+        let c = f64::from((base >> shift) as u8) / 255.0;
+        let linear = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let linear = if turn < 0.0 { linear * (1.0 + turn) } else { 1.0 - (1.0 - linear) * (1.0 - turn) };
+        let c = if linear <= 0.0031308 { linear * 12.92 } else { 1.055 * linear.powf(1.0 / 2.4) - 0.055 };
+        (c * 255.0).round() as u8
+    };
+    [part(16), part(8), part(0), 0xFF]
+}
+
 /// The first `n` series colours for `theme`.
 pub fn default_palette(theme: &Theme, n: usize) -> Vec<Rgba> {
     (0..n.min(4096)).map(|i| series_color(theme, i)).collect()
@@ -705,6 +728,20 @@ pub fn resolve_look(wb: &Workbook, sheet: usize, chart: &Chart, look: &ChartLook
             d.x = Some(x).filter(|xs| !xs.iter().any(Value::is_text)).map(|xs| xs.iter().map(to_num).collect());
         }
     }
+    let color = |i, count| file_series_color(&wb.theme, chart.style, i, count);
+    let count = look.series.iter().map(|l| l.index + 1).max().unwrap_or(0).max(chart.series.len());
+    for ((s, d), l) in chart.series.iter().zip(&mut data.series).zip(&look.series) {
+        if s.color.is_none() {
+            d.color = color(l.index, count);
+            for t in d.trendlines.iter_mut().filter(|t| t.spec.color.is_none()) {
+                t.color = d.color;
+            }
+        }
+    }
+    let n = data.palette.len();
+    for (i, c) in data.palette.iter_mut().enumerate() {
+        *c = color(i, n);
+    }
     let categories = chart.series.iter().find_map(|s| s.categories.as_deref());
     let each = |amount: &Option<ErrorAmount>| match amount {
         Some(ErrorAmount::Each(f)) => nums(wb, sheet, f, limit),
@@ -720,6 +757,20 @@ pub fn resolve_look(wb: &Workbook, sheet: usize, chart: &Chart, look: &ChartLook
 #[cfg(test)]
 mod explicit_style_palette_tests {
     use super::*;
+
+    #[test]
+    fn automatic_colors_of_a_file() {
+        let theme = Workbook::default().theme;
+        // Up to six series have the accents as they are, whichever they are of the chart.
+        assert_eq!(file_series_color(&theme, 2, 5, 6), series_color(&theme, 5));
+        // With more, the first round is darker and the second lighter.
+        let light = |c: Rgba| c.iter().take(3).map(|v| u32::from(*v)).sum::<u32>();
+        assert!(light(file_series_color(&theme, 2, 0, 8)) < light(series_color(&theme, 0)));
+        assert!(light(file_series_color(&theme, 2, 6, 8)) > light(series_color(&theme, 0)));
+        // The fifth style has the third accent only.
+        assert_eq!(file_series_color(&theme, 5, 0, 1), series_color(&theme, 2));
+        assert!(light(file_series_color(&theme, 5, 0, 2)) < light(file_series_color(&theme, 5, 1, 2)));
+    }
 
     /// Verifies grayscale palette selection and fallback boundaries for explicit styles 1 and 9.
     #[test]

@@ -363,6 +363,7 @@ impl Reader<'_> {
             })
             .collect();
         SeriesLook {
+            index,
             area: self.area(s.child("spPr")),
             marker: if marked { self.marker(s.child("marker"), index) } else { None },
             points: s

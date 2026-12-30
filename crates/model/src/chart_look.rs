@@ -281,6 +281,8 @@ pub struct PointLook {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeriesLook {
+    /// Which of the automatic colours is its own.
+    pub index: usize,
     pub area: BoxLook,
     /// `None` is no marker.
     pub marker: Option<MarkerLook>,
