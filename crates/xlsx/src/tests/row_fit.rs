@@ -35,3 +35,32 @@ fn rows_excel_wrote_are_of_the_height_they_state_or_the_default_one() {
     assert_eq!(to_fit(excel, &(cell(1, "") + &cell(2, r#"ht="30""#))), Some(vec![]), "Excel 2007 marks no row");
     assert_eq!(to_fit(other, &rows), Some(vec![0, 2]));
 }
+
+/// Who opens the file fits a row that states no height to its text, so a saved row states the one
+/// it shows, unless it still waits to be fitted.
+#[test]
+fn a_row_with_cells_states_the_height_it_shows() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).unwrap();
+    for row in 0..2 {
+        sheet.set_value(CellRef::new(row, 0), Value::text("x"));
+    }
+    sheet.rows_to_fit = Some(vec![1]);
+    let read = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    assert_eq!(read.sheets[0].rows_to_fit, Some(vec![1]));
+    assert!(!read.sheets[0].rows.contains_key(&0), "it is of the default height");
+}
+
+/// `zeroHeight` hides the rows the file doesn't write: one that is written says it is hidden.
+#[test]
+fn a_cell_in_a_row_hidden_by_default_does_not_show_it() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.set_value(CellRef::new(0, 0), Value::text("x"));
+    sheet.rows.entry(0).or_default().size = Some(30.0);
+    sheet.hide_other_rows();
+    sheet.set_value(CellRef::new(5, 0), Value::text("y"));
+    let hidden = |wb: &Workbook| [0, 5, 9].map(|r| wb.sheets[0].row_height(r) == 0.0);
+    assert_eq!(hidden(&wb), [false, true, true]);
+    assert_eq!(hidden(&read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0), [false, true, true]);
+}

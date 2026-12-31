@@ -903,6 +903,7 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
         keys = all.into_iter().map(|c| (c, sheet.cells.get(c))).collect();
     }
     let mut rows = Vec::new();
+    let to_fit: BTreeSet<u32> = sheet.rows_to_fit.iter().flatten().copied().collect();
     let mut row_infos = sheet.rows.iter().peekable();
     let mut next = 0;
     loop {
@@ -961,11 +962,16 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
                 out,
             ));
         }
+        // Where the sheet hides the rows that say nothing, so is this one unless it has a height.
+        let hidden = info.hidden || sheet.hidden_row_height.is_some() && info.size.is_none();
+        // A row with cells and no height is fitted to its text by whoever opens the file. This one
+        // has the height it shows, unless it still waits to be fitted here.
+        let shown = !cells.is_empty() && !hidden && !to_fit.contains(&row);
         rows.push(CraftRow {
             index: row,
-            height: info.size.map(px_to_pt),
+            height: info.size.or(shown.then_some(sheet.default_row_height)).map(px_to_pt),
             custom_height: info.size.is_some() && info.custom,
-            hidden: info.hidden,
+            hidden,
             outline_level: info.outline.min(7),
             collapsed: info.collapsed,
             style: info.style.map(sid),
