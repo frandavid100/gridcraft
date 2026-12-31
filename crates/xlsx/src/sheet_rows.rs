@@ -3,14 +3,26 @@
 //! only what programs write, spelled the ordinary way, and gives up on anything else (a comment, an
 //! entity of its own, an element it doesn't expect, a damaged row): [`split`] then says `None` and
 //! the part goes through `craft-xlsx` whole, so that there is one answer to every oddity.
+//!
+//! The rows are read in stretches, several at once: a row says nothing about another but, when it
+//! has no number of its own, that it goes after it.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::sync_channel;
 
 use craft_xlsx::{Cell, CellError, CellFormula, CellRef, CellValue, FormulaKind, Range, Row, StringItem, decode_xstring};
 use gridcraft_core::{MAX_COLS, MAX_ROWS};
 
+use crate::fmla::FileFormula;
+
 /// A row element with more cells than this (it repeats columns) is left to `craft-xlsx`.
 const MAX_ROW_CELLS: usize = 2 * MAX_COLS as usize;
-/// Most attributes read on one tag.
-const MAX_ATTRS: usize = 32;
+/// Most attributes read on the tag of a row, of a cell and of a formula.
+const ROW_ATTRS: usize = 32;
+const CELL_ATTRS: usize = 8;
+const FORMULA_ATTRS: usize = 16;
+/// About how long a stretch of rows is.
+const STRETCH: usize = 64 * 1024;
 /// The attributes this reader gives a meaning.
 const READ: &[&str] = &["r", "ht", "customHeight", "hidden", "outlineLevel", "collapsed", "s", "customFormat", "t", "vm", "cm", "ph", "si", "ref"];
 
@@ -18,8 +30,8 @@ const READ: &[&str] = &["r", "ht", "customHeight", "hidden", "outlineLevel", "co
 pub struct Split<'a> {
     /// The part with an empty `sheetData`.
     pub shell: Vec<u8>,
-    /// What `sheetData` holds.
-    data: &'a str,
+    /// What `sheetData` holds, in stretches of whole rows.
+    stretches: Vec<&'a str>,
     /// The namespace prefix of the part's elements with its colon, mostly none.
     prefix: &'a str,
     /// Cells in all the rows.
@@ -56,25 +68,149 @@ pub fn split(part: &[u8]) -> Option<Split<'_>> {
     let data = rest.get(..end)?.strip_suffix(prefix)?.strip_suffix("</")?;
     // The root is spelled with the same prefix, so in the same namespace.
     head.get(..head.find("worksheet")?)?.strip_suffix(prefix)?.strip_suffix('<')?;
-    let mut found = Split { shell: vec![], data, prefix, cells: 0, unsized_rows: vec![], marked: false };
-    let mut rows = found.rows();
-    let mut row = Row::default();
-    while rows.next(&mut row)? {
-        found.cells += row.cells.len() as u64;
-        let marked = marked(&row);
-        found.marked |= marked;
-        if row.height.is_none() {
-            found.unsized_rows.push((row.index, marked));
-        }
-    }
+    // A row that goes after one of another stretch: all of them as one.
+    let mut found = checked(cut(data, prefix), prefix).or_else(|| checked(vec![data], prefix))?;
     let after = rest.get(end + "sheetData>".len()..)?;
     found.shell = [head.get(..open)?, "<", prefix, "sheetData/>", after].concat().into_bytes();
     Some(found)
 }
 
+/// `data` cut before some of its rows. A `<` is always a tag's here: [`attrs`] takes none.
+fn cut<'a>(data: &'a str, prefix: &str) -> Vec<&'a str> {
+    let open = format!("<{prefix}row");
+    let (mut found, mut rest) = (vec![], data);
+    while rest.len() > 2 * STRETCH {
+        let from = (STRETCH..STRETCH + 4).find(|i| rest.is_char_boundary(*i)).unwrap_or(STRETCH);
+        let next = rest.get(from..).and_then(|r| {
+            r.match_indices(&open)
+                .map(|(i, _)| from + i)
+                .find(|i| rest.as_bytes().get(i + open.len()).is_some_and(|b| space(*b) || matches!(b, b'>' | b'/')))
+        });
+        let Some((stretch, after)) = next.and_then(|at| rest.split_at_checked(at)) else { break };
+        found.push(stretch);
+        rest = after;
+    }
+    found.push(rest);
+    found
+}
+
+/// The stretches once every row in them is read, `None` when one is for `craft-xlsx`.
+fn checked<'a>(stretches: Vec<&'a str>, prefix: &'a str) -> Option<Split<'a>> {
+    let mut found = Split { shell: vec![], stretches, prefix, cells: 0, unsized_rows: vec![], marked: false };
+    let next = AtomicUsize::new(0);
+    // Those a thread takes, with their places, until none is left.
+    let some = || {
+        let mut out = vec![];
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(mut rows) = found.rows(i) else { return Some(out) };
+            rows.check = true;
+            let (mut cells, mut unsized_rows, mut any_marked, mut row) = (0, vec![], false, Row::default());
+            while rows.next(&mut row).or_else(|| {
+                next.store(found.stretches.len(), Ordering::Relaxed);
+                None
+            })? {
+                cells += row.cells.len() as u64;
+                let marked = marked(&row);
+                any_marked |= marked;
+                if row.height.is_none() {
+                    unsized_rows.push((row.index, marked));
+                }
+            }
+            out.push((i, cells, unsized_rows, any_marked));
+        }
+    };
+    let mut parts = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads().min(found.stretches.len())).filter_map(|_| spawn(scope, some)).collect();
+        let mine = some();
+        // Joined all, whatever the first says.
+        let others: Vec<_> = others.into_iter().map(|t| t.join().unwrap_or(None)).collect();
+        let mut parts = mine?;
+        for other in others {
+            parts.extend(other?);
+        }
+        Some(parts)
+    })?;
+    parts.sort_unstable_by_key(|(i, ..)| *i);
+    // One that a thread left when another gave up.
+    if parts.len() != found.stretches.len() {
+        return None;
+    }
+    for (_, cells, unsized_rows, marked) in parts {
+        found.cells += cells;
+        found.unsized_rows.extend(unsized_rows);
+        found.marked |= marked;
+    }
+    Some(found)
+}
+
+/// How many threads read a sheet.
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// A thread with the stack of the first one: formulas nest. `None` when the system gives no more.
+fn spawn<'s, T: Send + 's>(
+    scope: &'s std::thread::Scope<'s, '_>,
+    run: impl FnOnce() -> T + Send + 's,
+) -> Option<std::thread::ScopedJoinHandle<'s, T>> {
+    std::thread::Builder::new().name("rows".into()).stack_size(8 * 1024 * 1024).spawn_scoped(scope, run).ok()
+}
+
+/// The text of the formula a cell has, when it has any.
+pub fn formula_text(cell: &Cell) -> Option<&str> {
+    cell.formula.as_ref().map(|f| f.text.trim()).filter(|text| !text.is_empty())
+}
+
+/// A stretch read: its rows, and what the formulas in them say, in order.
+type Read = (Vec<Row>, Vec<FileFormula>);
+
 impl<'a> Split<'a> {
-    pub fn rows(&self) -> Rows<'a> {
-        Rows { rest: self.data, prefix: self.prefix, next_row: 0 }
+    fn rows(&self, stretch: usize) -> Option<Rows<'a>> {
+        // Only the first one knows which row it starts at.
+        let rest = *self.stretches.get(stretch)?;
+        Some(Rows { rest, prefix: self.prefix, next_row: (stretch == 0).then_some(0), check: false })
+    }
+
+    fn read(&self, stretch: usize) -> Read {
+        let (mut read, mut formulas, mut row) = (vec![], vec![], Row::default());
+        if let Some(mut rows) = self.rows(stretch) {
+            while rows.next(&mut row) == Some(true) {
+                formulas.extend(row.cells.iter().filter_map(formula_text).map(FileFormula::read));
+                // The next one likely has as many cells.
+                let next = Row { cells: Vec::with_capacity(row.cells.len()), ..Row::default() };
+                read.push(std::mem::replace(&mut row, next));
+            }
+        }
+        (read, formulas)
+    }
+
+    /// Gives every row, in order, with what the formulas of its stretch that are still to come say.
+    pub fn each<E>(&self, mut each: impl FnMut(&Row, &mut std::vec::IntoIter<FileFormula>) -> Result<(), E>) -> Result<(), E> {
+        let mut take = |(rows, formulas): Read| {
+            let mut formulas = formulas.into_iter();
+            rows.iter().try_for_each(|row| each(row, &mut formulas))
+        };
+        // One thread takes what the others read.
+        let count = (threads() - 1).min(self.stretches.len());
+        if self.stretches.len() < 3 || count == 0 {
+            return (0..self.stretches.len()).try_for_each(|i| take(self.read(i)));
+        }
+        std::thread::scope(|scope| {
+            // Each reads one in `count`, and waits when it is ahead.
+            let readers: Vec<_> = (0..count)
+                .map(|first| {
+                    let (send, receive) = sync_channel(1);
+                    let run = move || (first..self.stretches.len()).step_by(count).try_for_each(|i| send.send(self.read(i)));
+                    spawn(scope, run).map(|_| receive)
+                })
+                .collect();
+            for i in 0..self.stretches.len() {
+                let read = readers.get(i % count).and_then(Option::as_ref).and_then(|r| r.recv().ok());
+                take(read.unwrap_or_else(|| self.read(i)))?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -82,11 +218,14 @@ impl<'a> Split<'a> {
 pub struct Rows<'a> {
     rest: &'a str,
     prefix: &'a str,
-    next_row: u32,
+    /// Where a row without a number goes, when that is known.
+    next_row: Option<u32>,
+    /// Only to know that they can be read: leaves out the texts.
+    check: bool,
 }
 
 /// The attributes of a tag, with those in a namespace of their own by their whole name.
-type Attrs<'a> = ([(&'a str, &'a str); MAX_ATTRS], usize);
+type Attrs<'a, const MAX: usize> = ([(&'a str, &'a str); MAX], usize);
 
 struct Tag<'a> {
     name: &'a str,
@@ -99,8 +238,8 @@ fn space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-fn attrs(text: &str) -> Option<Attrs<'_>> {
-    let mut found = ([("", ""); MAX_ATTRS], 0);
+fn attrs<const MAX: usize>(text: &str) -> Option<Attrs<'_, MAX>> {
+    let mut found = ([("", ""); MAX], 0);
     let mut rest = text.trim_ascii_start();
     while !rest.is_empty() {
         let (name, after) = rest.split_once('=')?;
@@ -180,7 +319,7 @@ impl<'a> Rows<'a> {
         let mut cells = std::mem::take(&mut row.cells);
         cells.clear();
         *row = Row { cells, ..Row::default() };
-        let (list, n) = attrs(tag.attrs)?;
+        let (list, n) = attrs::<ROW_ATTRS>(tag.attrs)?;
         let mut index = None;
         let (mut style, mut formatted) = (None, false);
         for &(name, value) in list.iter().take(n) {
@@ -201,12 +340,12 @@ impl<'a> Rows<'a> {
         row.style = style.filter(|_| formatted);
         row.index = match index {
             Some(r) => r.checked_sub(1)?,
-            None => self.next_row,
+            None => self.next_row?,
         };
         if row.index >= MAX_ROWS {
             return None;
         }
-        self.next_row = row.index + 1;
+        self.next_row = Some(row.index + 1);
         if tag.empty {
             return Some(true);
         }
@@ -229,7 +368,7 @@ impl<'a> Rows<'a> {
         let mut cell = Cell::default();
         let mut at = None;
         let mut kind = "n";
-        let (list, n) = attrs(tag.attrs)?;
+        let (list, n) = attrs::<CELL_ATTRS>(tag.attrs)?;
         for &(name, value) in list.iter().take(n) {
             match name {
                 "r" => at = Some(address(value).or_else(|| CellRef::parse(value.trim()))?),
@@ -279,6 +418,10 @@ impl<'a> Rows<'a> {
             ("inlineStr", _) if inline.is_some() => CellValue::Inline(inline?),
             (_, None) => CellValue::Empty,
             ("s", Some(v)) => CellValue::Shared(number(v)?),
+            ("str" | "inlineStr", Some(v)) if self.check => {
+                unescape(v)?;
+                CellValue::Empty
+            }
             ("str" | "inlineStr", Some(v)) => CellValue::Text(decode_xstring(&unescape(v)?).into()),
             ("b", Some(v)) => CellValue::Bool(matches!(v.trim(), "1" | "true" | "TRUE")),
             ("e", Some(v)) => CellValue::Error(CellError::parse(v.trim()).unwrap_or(CellError::Value)),
@@ -299,7 +442,7 @@ impl<'a> Rows<'a> {
     }
 
     fn formula(&mut self, tag: &Tag<'_>) -> Option<CellFormula> {
-        let (list, n) = attrs(tag.attrs)?;
+        let (list, n) = attrs::<FORMULA_ATTRS>(tag.attrs)?;
         let mut f = CellFormula::default();
         for &(name, value) in list.iter().take(n) {
             match name {
@@ -317,7 +460,10 @@ impl<'a> Rows<'a> {
                 _ => {}
             }
         }
-        f.text = unescape(self.text(tag, "f")?)?.trim().to_string();
+        let text = unescape(self.text(tag, "f")?)?;
+        if !self.check {
+            f.text = text.trim().to_string();
+        }
         Some(f)
     }
 }
@@ -394,10 +540,12 @@ mod tests {
 
     fn fast(xml: &str) -> Option<Vec<Row>> {
         let split = split(xml.as_bytes())?;
-        let (mut rows, mut row, mut out) = (split.rows(), Row::default(), vec![]);
-        while rows.next(&mut row)? {
+        let mut out = vec![];
+        let each = split.each(|row, _| {
             out.push(row.clone());
-        }
+            Ok::<_, ()>(())
+        });
+        each.unwrap();
         assert_eq!(out.iter().map(|r| r.cells.len() as u64).sum::<u64>(), split.cells);
         assert_eq!(out.iter().filter(|r| r.height.is_none()).map(|r| (r.index, marked(r))).collect::<Vec<_>>(), split.unsized_rows);
         Some(out)

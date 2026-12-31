@@ -1,6 +1,8 @@
 //! Formula text conversion between the model (canonical text, no `=`) and files (`_xlfn.`
 //! prefixes for newer functions).
 
+use std::sync::Arc;
+
 use gridcraft_core::quote_sheet;
 use gridcraft_formula::{BinOp, Expr, MAX_FORMULA_LEN, SheetSel, UnOp};
 use gridcraft_model::{Formula, Sheet};
@@ -181,6 +183,30 @@ pub(crate) fn parsed_from_file(text: &str) -> (String, Option<Expr>) {
     }
 }
 
+/// A formula as a file spells it, read.
+pub(crate) struct FileFormula {
+    /// [`from_file`] of its text, when the formula's own is another one.
+    model: Option<String>,
+    formula: Formula,
+}
+
+impl FileFormula {
+    pub fn read(text: &str) -> FileFormula {
+        match parsed_from_file(text) {
+            (text, Some(e)) => FileFormula { model: None, formula: Formula { text, expr: Some(Arc::new(e)), array: None, dynamic: false } },
+            (text, None) => {
+                let formula = Formula::new(&text);
+                FileFormula { model: Some(text).filter(|t| *t != formula.text), formula }
+            }
+        }
+    }
+
+    /// The text for the model, and what it parses to.
+    pub fn into_parts(self) -> (Option<String>, Formula) {
+        (self.model, self.formula)
+    }
+}
+
 /// Whether the text of `e`, which the parser gave, certainly parses to `e`: it is made only of
 /// what the printer writes as it was. Names, structured references, constants in arrays and
 /// numbers with more digits than Excel's are left to the parser.
@@ -188,7 +214,9 @@ fn reads_back(e: &Expr) -> bool {
     let mut plain = true;
     e.walk(&mut |x| {
         plain &= match x {
-            Expr::Number(n) => n.fract() == 0.0 && (0.0..1e15).contains(n),
+            Expr::Number(n) => {
+                *n == 0.0 && n.is_sign_positive() || (1e-5..1e15).contains(n) && gridcraft_core::value::number_to_text(*n).parse() == Ok(*n)
+            }
             Expr::Text(_) | Expr::Bool(_) | Expr::Paren(_) | Expr::Missing => true,
             Expr::Ref(r) => matches!(r.sheet, SheetSel::Current | SheetSel::Named(_)),
             Expr::Unary(op, _) => matches!(op, UnOp::Neg | UnOp::Plus | UnOp::Percent),

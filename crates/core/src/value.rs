@@ -489,6 +489,20 @@ pub fn number_to_text(n: f64) -> String {
     if n == 0.0 || !n.is_finite() {
         return "0".into();
     }
+    // The shortest digits that say `n`, when they are 15 at most, are its first 15: a decimal of
+    // that many survives a double.
+    if (1e-5..1e15).contains(&n.abs()) {
+        let short = n.to_string();
+        let digits = short.trim_start_matches(['-', '0', '.']).bytes().filter(u8::is_ascii_digit).count();
+        if digits <= 15 {
+            return short;
+        }
+    }
+    rounded_text(n)
+}
+
+/// [`number_to_text`] of any number that isn't zero.
+fn rounded_text(n: f64) -> String {
     // Round to 15 significant digits first, then pick decimal or scientific from the rounded
     // magnitude, so 999999999999999.5 reads `1E+15`, never a 16-digit integer.
     let sci = format!("{:.14e}", n);
@@ -599,6 +613,23 @@ mod tests {
         let back = loaded(&serde_json::to_string(&ok).unwrap());
         assert_eq!(back, ok, "what is saved loads back unchanged");
         assert!(back.is_well_formed() && number(1.0).is_well_formed() && Value::Empty.is_well_formed());
+    }
+
+    #[test]
+    fn short_numbers_are_written_as_the_rounded_ones() {
+        let mut x = 0x2545_F491_4F6C_DD1D_u64;
+        for i in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let digits = 10u64.pow(1 + i % 17);
+            let n = (x % digits) as f64 / 10f64.powi((x >> 58) as i32 % 21);
+            for n in [n, -n, n.next_up(), f64::from_bits(x)] {
+                if n != 0.0 && n.is_finite() {
+                    assert_eq!(number_to_text(n), rounded_text(n), "{n:e}");
+                }
+            }
+        }
     }
 
     #[test]

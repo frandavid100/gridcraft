@@ -352,7 +352,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, LexError> {
 
 /// Tokenizes UI syntax while retaining byte spans in the original text.
 pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<Token>, LexError> {
-    let chars: Vec<(usize, char)> = src.char_indices().collect();
+    let mut chars: Vec<(usize, char)> = Vec::with_capacity(src.len());
+    chars.extend(src.char_indices());
     let n = chars.len();
     let pos_of = |i: usize| chars.get(i).map(|c| c.0).unwrap_or(src.len());
     let ch = |i: usize| chars.get(i).map(|c| c.1);

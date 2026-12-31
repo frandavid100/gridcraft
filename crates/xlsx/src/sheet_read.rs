@@ -18,10 +18,10 @@ use gridcraft_model::{
 };
 
 use crate::IoError;
-use crate::fmla::{mentions_dummy_function, parsed_from_file, unwrap_google_sheets};
+use crate::fmla::{FileFormula, mentions_dummy_function, unwrap_google_sheets};
 use crate::package::{Package, Rel, craft_error};
 use crate::read::Ctx;
-use crate::sheet_rows::marked;
+use crate::sheet_rows::{formula_text, marked};
 use crate::styles::read_color;
 use crate::tables::{col_width_to_px, paper_name, pt_to_px, px_to_col_width};
 use crate::xml::{self, El};
@@ -335,13 +335,11 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     let to_fit = unsized_rows.iter().filter(|(_, marked)| !by_excel && !(cx.saved_by_excel && *marked));
     sheet.rows_to_fit = Some(to_fit.map(|(row, _)| *row).collect());
     if let Some(s) = &split {
-        let (mut from, mut row) = (s.rows(), CraftRow::default());
-        while from.next(&mut row) == Some(true) {
-            read_craft_row(cx, &mut sheet, &mut st, &row).map_err(craft_error)?;
-        }
+        s.each(|row, formulas| read_craft_row(cx, &mut sheet, &mut st, row, formulas)).map_err(craft_error)?;
     }
     for row in &rows {
-        read_craft_row(cx, &mut sheet, &mut st, row).map_err(craft_error)?;
+        let formulas: Vec<_> = row.cells.iter().filter_map(formula_text).map(FileFormula::read).collect();
+        read_craft_row(cx, &mut sheet, &mut st, row, &mut formulas.into_iter()).map_err(craft_error)?;
     }
     drop((split, rows));
     drop(bytes);
@@ -912,7 +910,14 @@ fn charge_cells(cx: &mut Ctx<'_>, n: u64) -> Result<(), IoError> {
     Ok(())
 }
 
-fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &CraftRow) -> Result<(), craft_xlsx::Error> {
+/// `formulas`: what the formulas of the row's cells say, and maybe those of rows after it.
+fn read_craft_row(
+    cx: &mut Ctx<'_>,
+    sheet: &mut Sheet,
+    st: &mut RowState,
+    row: &CraftRow,
+    formulas: &mut std::vec::IntoIter<FileFormula>,
+) -> Result<(), craft_xlsx::Error> {
     let r = row.index;
     let mut info = LineInfo::default();
     if let Some(ht) = row.height {
@@ -990,7 +995,8 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
             st.furthest = Some(pos);
         }
         rightmost = rightmost.max(Some(pos.col));
-        read_craft_cell(cx, sheet, st, c, pos);
+        let formula = formula_text(c).and_then(|_| formulas.next());
+        read_craft_cell(cx, sheet, st, (c, formula), pos);
     }
     // The words up to the rightmost cell's hold every bit this element's cells set.
     if let Some(m) = rightmost {
@@ -999,7 +1005,7 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
     Ok(())
 }
 
-fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &craft_xlsx::Cell, pos: CellRef) {
+fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, (c, said): (&craft_xlsx::Cell, Option<FileFormula>), pos: CellRef) {
     let style = cx.style((c.style != 0).then_some(c.style));
     // Text longer than Excel allows is kept whole, since cutting it would lose the user's data at
     // the next save; it is counted for the warning as the cell is read (see below).
@@ -1069,7 +1075,7 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     }
     let dynamic = c.cell_metadata.is_some();
     st.shared_copy_refused = false;
-    let formula = c.formula.as_ref().and_then(|f| read_craft_formula(cx, st, f, pos, dynamic));
+    let formula = c.formula.as_ref().and_then(|f| read_craft_formula(cx, st, (f, said), pos, dynamic));
     let py = match (&formula, &c.formula) {
         (Some(fm), Some(f)) => crate::python_part::cell_code(&mut cx.python, fm, &f.text),
         _ => crate::python_part::PyFormula::Not,
@@ -1127,7 +1133,7 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     sheet.cells.set(pos, cell);
 }
 
-fn read_craft_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &CraftFormula, pos: CellRef, dynamic: bool) -> Option<Formula> {
+fn read_craft_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: (&CraftFormula, Option<FileFormula>), pos: CellRef, dynamic: bool) -> Option<Formula> {
     let mut unwrapped = false;
     let fm = read_craft_formula_text(cx, st, f, pos, dynamic, &mut unwrapped)?;
     let dynamic = dynamic || unwrapped;
@@ -1137,36 +1143,38 @@ fn read_craft_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &CraftFormula, pos
 fn read_craft_formula_text(
     cx: &mut Ctx<'_>,
     st: &mut RowState,
-    f: &CraftFormula,
+    (f, said): (&CraftFormula, Option<FileFormula>),
     pos: CellRef,
     dynamic: bool,
     unwrapped: &mut bool,
 ) -> Option<Formula> {
-    let (mut model, mut expr) = parsed_from_file(f.text.trim());
+    let (mut model, mut said) = said.map_or((None, None), |said| {
+        let (model, formula) = said.into_parts();
+        (model, Some(formula))
+    });
+    let text = model.as_deref().or(said.as_ref().map(|f| f.text.as_str())).unwrap_or_default();
     if let Some(known) = cx.known_function
-        && mentions_dummy_function(&model)
+        && mentions_dummy_function(text)
     {
-        if let Some(u) = unwrap_google_sheets(&model, known) {
-            model = u;
-            expr = None;
-            *unwrapped = true;
+        let inside = unwrap_google_sheets(text, known);
+        *unwrapped = inside.is_some();
+        st.may_keep_google_sheets_fallbacks |= inside.as_deref().is_none_or(mentions_dummy_function);
+        if inside.is_some() {
+            said = inside.as_deref().map(Formula::new);
+            model = inside;
         }
-        st.may_keep_google_sheets_fallbacks |= !*unwrapped || mentions_dummy_function(&model);
     }
-    let text = model.as_str();
-    let mut parsed = |text: &str| match expr.take() {
-        Some(e) => Formula { text: text.to_string(), expr: Some(Arc::new(e)), array: None, dynamic: false },
-        None => Formula::new(text),
-    };
+    // A `=` alone says nothing.
+    let said = said.filter(|f| !model.as_ref().unwrap_or(&f.text).is_empty());
     match f.kind {
         CraftFormulaKind::Shared => {
             let si = f.shared_index?;
-            if !text.is_empty() {
-                let fm = parsed(text);
+            if let Some(fm) = said {
                 // As the file has it: the formula's own is printed again.
+                let text = model.unwrap_or_else(|| fm.text.clone());
                 let expr = fm.expr();
-                let cost = shared_cost(text, expr.as_ref());
-                st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string(), unwrapped: *unwrapped, cost });
+                let cost = shared_cost(&text, expr.as_ref());
+                st.shared.insert(si, Shared { anchor: pos, expr, text, unwrapped: *unwrapped, cost });
                 Some(fm)
             } else {
                 let Some(sh) = st.shared.get(&si) else {
@@ -1201,10 +1209,7 @@ fn read_craft_formula_text(
             }
         }
         CraftFormulaKind::Array => {
-            if text.is_empty() {
-                return None;
-            }
-            let mut fm = parsed(text);
+            let mut fm = said?;
             let range = f.range.map(to_range_ref).unwrap_or(RangeRef::cell(pos));
             if !range.is_single() {
                 push_dynamic(st, range);
@@ -1218,13 +1223,7 @@ fn read_craft_formula_text(
             cx.warn("what-if data tables are not supported; kept their values");
             None
         }
-        CraftFormulaKind::Normal => {
-            if text.is_empty() {
-                None
-            } else {
-                Some(parsed(text))
-            }
-        }
+        CraftFormulaKind::Normal => said,
     }
 }
 
