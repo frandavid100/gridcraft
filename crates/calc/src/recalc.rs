@@ -425,10 +425,14 @@ impl Calc {
 
     /// [`Self::keep_saved_formulas`] for the formula at `key`.
     fn keep_saved_formula(&mut self, wb: &Workbook, key: Key, cell: &gridcraft_model::Cell) {
-        if self.loaded_formulas.is_empty() || self.saved_formulas.contains_key(&key) {
+        let saved = self.saved_formulas.get(&key);
+        if self.loaded_formulas.is_empty() || saved.is_some_and(|saved| saved.shows(cell)) {
             return;
         }
-        let loaded = self.loaded_formulas.get(&key).filter(|saved| saved.same_formula(wb, key)).cloned();
+        let loaded = self.loaded_formulas.get(&key).filter(|saved| saved.same_formula(wb, key) && saved.shows(cell)).cloned();
+        if saved.is_some() && loaded.is_none() {
+            return;
+        }
         if let Some(saved) = loaded.or_else(|| SavedFormula::capture(wb, key.0, key.1, cell).map(SavedFormula::unconfirmed)) {
             self.saved_formulas.insert(key, saved);
         }
@@ -813,7 +817,7 @@ impl Calc {
     /// Before a pass: finds the formulas that can't show the result their file had any more, as
     /// something they read changed or is volatile.
     fn find_stale(&mut self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)]) {
-        self.held.stale = self.held.any().then(|| {
+        self.held.stale = (self.held.any() || !self.saved_formulas.is_empty()).then(|| {
             let mut names = HashMap::default();
             let volatile = self.graph.dynamic.iter().copied().filter(|&k| held::is_volatile(wb, k, &mut names)).collect();
             self.closure(wb, seeds, areas, &volatile)
@@ -923,7 +927,7 @@ impl Calc {
             let tp = prof_now();
             let unconfirmed = self.saved_formulas.values().any(|saved| !saved.confirmed);
             let mut used = HashMap::default();
-            let kept;
+            let (kept, calculated);
             let (results, spills, cycles) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
                 if !self.saved_formulas.is_empty() {
@@ -943,9 +947,13 @@ impl Calc {
                     }
                 }
                 kept = std::mem::take(&mut host.kept);
+                calculated = std::mem::take(&mut host.calculated);
                 (host.results, host.spills, host.cycles)
             };
             self.held.keep(wb, &kept);
+            for k in calculated {
+                self.saved_formulas.remove(&k);
+            }
             self.rng = rng;
             if unconfirmed {
                 self.confirm_saved(&dirty, &used);

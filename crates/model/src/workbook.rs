@@ -575,6 +575,10 @@ pub struct Workbook {
     /// the links in memory are still written for the old one. Not in JSON.
     #[serde(skip)]
     pub source_path: Option<std::path::PathBuf>,
+    /// What the file keeps of the workbooks its formulas refer to as `[1]`, from the parts in
+    /// [`Self::preserved`].
+    #[serde(skip)]
+    pub external: crate::ExternalBooks,
     /// The file asks for a full calculation when opened (`fullCalcOnLoad`): the results in it
     /// may be placeholders of the program that wrote it. Not in JSON.
     #[serde(skip)]
@@ -948,6 +952,7 @@ impl Workbook {
             region: gridcraft_core::region::default_region(),
             unnamed_series: unnamed_series(),
             source_path: None,
+            external: crate::ExternalBooks::default(),
             recalc_on_open: false,
         }
     }
@@ -963,8 +968,9 @@ impl Workbook {
     pub fn names_revision(&self) -> u64 {
         self.names.revision
     }
+    /// Sheet number `i`, or the kept cells of one of another workbook ([`crate::EXTERNAL_SHEETS`]).
     pub fn sheet(&self, i: usize) -> Option<&Sheet> {
-        self.sheets.get(i).map(|s| s.as_ref())
+        self.sheets.get(i).map(|s| s.as_ref()).or_else(|| self.external.sheet(i))
     }
     pub fn sheet_mut(&mut self, i: usize) -> Option<&mut Sheet> {
         self.sheets.get_mut(i).map(Arc::make_mut)

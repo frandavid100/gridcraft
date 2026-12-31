@@ -72,6 +72,7 @@ pub(super) fn add(wb: &mut Workbook, documents: &[String], sheets: &[(usize, Str
     }
     list.push_str("</externalReferences>");
     p.elements.push(PreservedXml { slot: "externalReferences".into(), xml: list });
+    wb.external = crate::external::books(&p);
     wb.preserved = Some(Arc::new(p));
 }
 

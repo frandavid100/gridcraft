@@ -142,7 +142,7 @@ fn ods_references_to_other_documents_become_links() {
     "#);
     let (wb, report) = read_ods(&bytes).unwrap();
     assert_eq!(wb.sheets.len(), 1);
-    assert_eq!(wb.sheets[0].cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text, "'[1]Hoja1'!B1+1");
+    assert_eq!(wb.sheets[0].cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text, "[1]Hoja1!B1+1");
     assert!(report.warnings.iter().any(|w| w.contains("links to other documents")));
     let saved = write_xlsx(&wb).unwrap();
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
@@ -153,7 +153,7 @@ fn ods_references_to_other_documents_become_links() {
     let xml = part(link);
     assert!(xml.contains(r#"<sheetName val="Hoja1"/>"#) && xml.contains(r#"<cell r="B1"><v>7</v></cell>"#), "{xml}");
     let (reopened, _) = read_xlsx(&saved).unwrap();
-    assert_eq!(reopened.sheets[0].cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text, "'[1]Hoja1'!B1+1");
+    assert_eq!(reopened.sheets[0].cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text, "[1]Hoja1!B1+1");
 }
 
 #[test]

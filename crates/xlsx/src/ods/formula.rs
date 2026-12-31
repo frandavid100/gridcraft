@@ -718,10 +718,10 @@ mod tests {
         let sheets = HashMap::new();
         let mut t = Translator { sheets: &sheets, is_function: |_| true, documents: vec![], document_sheets: vec![] };
         let mut tr = |s: &str| t.formula(s).map(|f| f.text);
-        assert_eq!(tr("of:=['file:///C:/b.xlsx'#$Hoja1.$A$1]").as_deref(), Ok("'[1]Hoja1'!$A$1"));
+        assert_eq!(tr("of:=['file:///C:/b.xlsx'#$Hoja1.$A$1]").as_deref(), Ok("[1]Hoja1!$A$1"));
         assert_eq!(
             tr("of:=SUM(['file:///C:/c.ods'#$'a b'.A1:.B2])+['file:///C:/b.xlsx'#$Hoja2.A1]").as_deref(),
-            Ok("SUM('[2]a b'!A1:B2)+'[1]Hoja2'!A1")
+            Ok("SUM('[2]a b'!A1:B2)+[1]Hoja2!A1")
         );
         assert_eq!(t.documents, ["file:///C:/b.xlsx", "file:///C:/c.ods"]);
     }

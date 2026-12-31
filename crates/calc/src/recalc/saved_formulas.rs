@@ -51,6 +51,11 @@ impl SavedFormula {
         wb.sheet(sheet).and_then(|sh| sh.cell(at)).and_then(|cell| cell.formula.as_ref()).is_some_and(|f| Arc::ptr_eq(f, &self.formula))
     }
 
+    /// Whether the cell shows the saved result, and not one calculated since.
+    pub(super) fn shows(&self, cell: &Cell) -> bool {
+        self.value == cell.value
+    }
+
     /// The saved result when `value` lacks something. A formula that handles the error of a
     /// missing workbook (`IFERROR(VLOOKUP(A1,'[1]Rates'!A:B,2,0),0)`, or a COUNTIF, which counts
     /// nothing) would show what it shows when the workbook has no answer, so it counts too. One

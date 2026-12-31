@@ -267,6 +267,36 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
     }
 }
 
+/// A sheet of another workbook without quotes (`[1]Sheet1!`, `[1]Jan:Dec!`), or a name of one
+/// (`[1]!Rate`), and where it ends.
+fn external(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, open: usize) -> Option<(Tok, usize)> {
+    let mut close = open + 1;
+    while char_at(chars, close).is_some_and(|c| c.is_ascii_digit()) {
+        close += 1;
+    }
+    if close == open + 1 || char_at(chars, close) != Some(']') {
+        return None;
+    }
+    let text = |from: usize, to: usize| src.get(byte_pos(src, chars, from)..byte_pos(src, chars, to)).unwrap_or("").to_string();
+    let first = sheet_name_tail(chars, locale, array_depth, close + 1, false);
+    match char_at(chars, first)? {
+        '!' if first == close + 1 => {
+            char_at(chars, first + 1).filter(|c| c.is_alphabetic() || matches!(c, '_' | '\\'))?;
+            let mut end = first + 2;
+            while char_at(chars, end).is_some_and(is_word_char) {
+                end += 1;
+            }
+            Some((Tok::Word(text(open, end)), end))
+        }
+        '!' => Some((Tok::Sheet(text(open, first), None), first + 1)),
+        ':' if first > close + 1 => {
+            let last = sheet_name_tail(chars, locale, array_depth, first + 1, false);
+            (last > first + 1 && char_at(chars, last) == Some('!')).then(|| (Tok::Sheet(text(open, first), Some(text(first + 1, last))), last + 1))
+        }
+        _ => None,
+    }
+}
+
 /// A bracketed workbook prefix can precede either a sheet or a 3D range. A range whose
 /// second endpoint did not qualify on the first scan can reach the next word after the colon.
 fn after_workbook_prefix(tokens: &[Token], start: usize) -> bool {
@@ -360,6 +390,12 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                     end += 1;
                 }
                 push(&mut out, Tok::Word(src[start..pos_of(end)].to_string()), end);
+                i = end;
+            }
+            '[' if !matches!(out.last(), Some(Token { tok: Tok::Word(_), end, .. }) if *end == start)
+                && let Some((tok, end)) = external(src, &chars, locale, array_depth, i) =>
+            {
+                push(&mut out, tok, end);
                 i = end;
             }
             '[' => {

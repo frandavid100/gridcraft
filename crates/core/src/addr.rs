@@ -299,6 +299,9 @@ fn is_r1c1_token(name: &str) -> bool {
 /// `.`, holds anything but letters (any script), digits, `_` and `.`, reads as an A1 cell within
 /// the sheet or as an R1C1 reference, or is a boolean.
 pub fn sheet_needs_quotes(name: &str) -> bool {
+    // A sheet of another workbook, `[1]Sheet1`: no sheet name has brackets of its own.
+    let ordinal = name.strip_prefix('[').and_then(|n| n.split_once(']')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let name = ordinal.map_or(name, |(_, sheet)| sheet);
     let Some(first) = name.chars().next() else {
         return true;
     };

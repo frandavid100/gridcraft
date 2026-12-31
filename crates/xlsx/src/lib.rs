@@ -20,6 +20,7 @@ mod crypto;
 mod csv;
 mod document_properties;
 mod drawing;
+mod external;
 mod extlist;
 mod feature_bags;
 mod fmla;

@@ -226,11 +226,11 @@ pub trait Dialect {
     }
     /// A defined name, possibly sheet-qualified (`Sheet2!Total`).
     fn name(&self, s: &mut String, n: &str) {
-        if n.starts_with(crate::WORKBOOK_NAME_PREFIX) {
-            s.push_str(n);
-            return;
-        }
         match sheet_split(n) {
+            // A name of a workbook: this one (`[0]!Total`) or another (`[1]!Total`).
+            Some((book, _)) if book.strip_prefix('[').and_then(|b| b.strip_suffix(']')).is_some_and(|b| b.bytes().all(|b| b.is_ascii_digit())) => {
+                s.push_str(n);
+            }
             // A sheet-qualified name is stored with the bare sheet name (`My Sheet!Total`): quote
             // it so it parses back.
             Some((sheet, name)) => {

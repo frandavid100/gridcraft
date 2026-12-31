@@ -86,3 +86,71 @@ fn unavailable_saved_formulas_survive_headless_edit_and_xlsx_reopen() {
     assert_eq!(sheet.cell(addin).unwrap().formula.as_ref().unwrap().text, addin_formula);
     assert!(reopened.preserved.as_ref().unwrap().rels.iter().any(|relation| relation.rel_type.ends_with("/externalLink")));
 }
+
+/// A file keeps the cells its formulas read of other workbooks. A formula shows its saved result
+/// until something it reads changes, and then is calculated with those cells, as a new one is.
+#[test]
+fn formulas_calculate_with_the_kept_cells_of_other_workbooks() {
+    let at = |a: &str| CellRef::parse(a).unwrap();
+    let mut source = Workbook::new();
+    let sheet = source.sheet_mut(0).unwrap();
+    sheet.set_value(at("A1"), Value::Number(2.0));
+    // 41 is what the file says, though the kept cells give 40.
+    sheet.cells.set(at("B1"), Cell { value: Value::Number(41.0), ..Cell::formula(Formula::new("=A1*[1]Output!$A$1")) });
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const PART: &str = "xl/externalLinks/externalLink1.xml";
+    let part = r#"<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook><sheetNames><sheetName val="Gone"/><sheetName val="Output"/></sheetNames><definedNames><definedName name="Rate" refersTo="=Output!$A$2"/></definedNames><sheetDataSet><sheetData sheetId="0" refreshError="1"/><sheetData sheetId="1"><row r="1"><cell r="A1"><v>20</v></cell><cell r="B1" t="str"><v>a &amp; b</v></cell></row><row r="2"><cell r="A2"><v>0.5</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>"#;
+    source.preserved = Some(Arc::new(Preserved {
+        rels: vec![PreservedRel { id: "rId8".into(), rel_type: format!("{REL}/externalLink"), target: PART.into(), external: false }],
+        parts: vec![PreservedPart {
+            name: PART.into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml".into(),
+            data: Arc::from(part.as_bytes()),
+            ..PreservedPart::default()
+        }],
+        elements: vec![PreservedXml {
+            slot: "externalReferences".into(),
+            xml: format!(r#"<externalReferences xmlns:r="{REL}"><externalReference r:id="rId8"/></externalReferences>"#),
+        }],
+        ..Preserved::default()
+    }));
+    let bytes = write_xlsx(&source).unwrap();
+    let mut wb = read_xlsx(&bytes).unwrap().0;
+    let mut calc = Calc::new();
+    calc.recalc_opened(&mut wb);
+    let value = |wb: &Workbook, a: &str| wb.sheets[0].value(at(a));
+    assert_eq!(value(&wb, "B1"), Value::Number(41.0));
+    // Calculating everything again changes nothing it reads.
+    calc.recalc_all(&mut wb);
+    assert_eq!(value(&wb, "B1"), Value::Number(41.0));
+
+    let before = wb.clone();
+    wb.sheet_mut(0).unwrap().set_value(at("A1"), Value::Number(3.0));
+    calc.cells_changed(&mut wb, &[(0, at("A1"))]);
+    assert_eq!(value(&wb, "B1"), Value::Number(60.0));
+    // It stays calculated, also once the graph is built again.
+    calc.rebuild(&wb);
+    calc.recalc_all(&mut wb);
+    assert_eq!(value(&wb, "B1"), Value::Number(60.0));
+    // Undone, it shows what the file says again.
+    calc.rebuild_from(&wb, &before);
+    let mut wb = before;
+    calc.recalc_all(&mut wb);
+    assert_eq!(value(&wb, "B1"), Value::Number(41.0));
+
+    for (formula, expected) in [
+        ("=[1]Output!A1+1", Value::Number(21.0)),
+        ("='[1]Output'!B1", Value::text("a & b")),
+        ("=SUM([1]Output!A:A)", Value::Number(20.5)),
+        ("=[1]!Rate*2", Value::Number(1.0)),
+        ("=[1]Output!C9", Value::Number(0.0)),
+        ("=[1]Gone!A1", Value::Error(gridcraft_core::CellError::Ref)),
+        ("=[2]Output!A1", Value::Error(gridcraft_core::CellError::Ref)),
+    ] {
+        wb.sheet_mut(0).unwrap().cells.set(at("D1"), Cell::formula(Formula::new(formula)));
+        calc.cells_changed(&mut wb, &[(0, at("D1"))]);
+        assert_eq!(value(&wb, "D1"), expected, "{formula}");
+    }
+    let saved = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    assert_eq!(saved.sheets[0].cell(at("B1")).unwrap().formula.as_ref().unwrap().text, "A1*[1]Output!$A$1");
+}

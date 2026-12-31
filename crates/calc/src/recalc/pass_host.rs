@@ -42,6 +42,9 @@ pub(super) struct PassHost<'a> {
     /// The results from the file that formulas giving an error here show, and those this pass kept.
     pub(super) held: Option<&'a super::held::HeldResults>,
     pub(super) kept: Vec<Key>,
+    /// The formulas that no longer need their saved result: they calculated with what the file
+    /// keeps of other workbooks.
+    pub(super) calculated: Vec<Key>,
     pending: HashSet<Key>,
     in_progress: HashSet<Key>,
     /// New spills found during the pass: anchor → array.
@@ -136,6 +139,7 @@ impl<'a> PassHost<'a> {
             retained: None,
             held: None,
             kept: Vec::new(),
+            calculated: Vec::new(),
             pending: exprs.keys().copied().collect(),
             in_progress: HashSet::default(),
             spills: HashMap::default(),
@@ -411,13 +415,15 @@ impl PassHost<'_> {
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let saved = self.saved_formulas.and_then(|formulas| formulas.get(&k));
-        let (v, missed_workbook, missed_report) = {
+        // Until something it reads changes, the formula shows its saved result.
+        let changed = self.held.and_then(|held| held.stale.as_ref()).is_some_and(|stale| stale.contains(&k));
+        let (v, missed_workbook, read_external, missed_report) = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             if saved.is_some() {
-                ev.track_unavailable();
+                ev.track_unavailable(!changed);
             }
             let v = ev.value_root(&expr);
-            (v, ev.missed_workbook(), ev.missed_report)
+            (v, ev.missed_workbook(), ev.read_external(), ev.missed_report)
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
@@ -446,6 +452,9 @@ impl PassHost<'_> {
         // Resolve the fallback before storing the value or letting dependents read it.
         let v = if let Some(saved) = saved {
             let (value, reason) = saved.resolve(v, missed_workbook);
+            if reason.is_none() && read_external {
+                self.calculated.push(k);
+            }
             if let Some(retained) = &mut self.retained {
                 if let Some(reason) = reason {
                     retained.insert(k, reason);

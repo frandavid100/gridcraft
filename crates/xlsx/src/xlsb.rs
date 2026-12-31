@@ -198,6 +198,7 @@ pub fn read_xlsb(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     let external_links = package.external_links(&book).map_err(map_error)?;
     let (preserved, ordinal_map) = preserve_external_links(&external_links, &mut report);
     if let Some(preserved) = preserved {
+        wb.external = crate::external::books(&preserved);
         wb.preserved = Some(Arc::new(preserved));
     }
     if let Some(remap) = ordinal_map {
@@ -272,8 +273,7 @@ fn remap_workbook_external_ordinals(wb: &mut Workbook, remap: &[Option<usize>], 
             let Some(fm) = &cell.formula else { continue };
             match remap_external_formula(&fm.text, remap) {
                 Ok(Some(rewritten)) => {
-                    let mut updated = (**fm).clone();
-                    updated.text = rewritten;
+                    let updated = Formula { array: fm.array, dynamic: fm.dynamic, ..Formula::new(&rewritten) };
                     cell.formula = Some(Arc::new(updated));
                 }
                 Ok(None) => {}

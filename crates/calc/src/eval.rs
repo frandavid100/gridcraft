@@ -315,6 +315,10 @@ pub struct Evaluator<'h> {
     depth: usize,
     /// Mark unavailable inputs before ordinary error handling so a formula can catch them.
     track_unavailable: bool,
+    /// Leave out what the file keeps of other workbooks: the formula shows its saved result.
+    leave_external: bool,
+    /// What the file keeps of another workbook was read.
+    read_external: std::cell::Cell<bool>,
     /// A reference to a workbook that isn't available was read, whatever became of its error.
     missed_workbook: std::cell::Cell<bool>,
     /// A GETPIVOTDATA found nothing, whatever became of its error.
@@ -397,6 +401,8 @@ impl Ctx for FnCtx<'_, '_> {
             env,
             depth: self.ev.depth,
             track_unavailable: false,
+            leave_external: false,
+            read_external: std::cell::Cell::new(false),
             missed_workbook: std::cell::Cell::new(false),
             missed_report: false,
             calls: self.ev.calls,
@@ -444,6 +450,8 @@ impl<'h> Evaluator<'h> {
             env: Vec::new(),
             depth: 0,
             track_unavailable: false,
+            leave_external: false,
+            read_external: std::cell::Cell::new(false),
             missed_workbook: std::cell::Cell::new(false),
             missed_report: false,
             calls: 0,
@@ -455,8 +463,15 @@ impl<'h> Evaluator<'h> {
         }
     }
 
-    pub(crate) fn track_unavailable(&mut self) {
+    /// `leave_external` also makes unavailable the workbooks of which the file keeps the data.
+    pub(crate) fn track_unavailable(&mut self, leave_external: bool) {
         self.track_unavailable = true;
+        self.leave_external = leave_external;
+    }
+
+    /// Whether the formula used what the file keeps of another workbook.
+    pub(crate) fn read_external(&self) -> bool {
+        self.read_external.get()
     }
 
     /// Whether the formula read a workbook that isn't available, even if it handled the error.
@@ -539,6 +554,17 @@ impl<'h> Evaluator<'h> {
 
     pub fn reference_areas(&self, r: &Reference) -> Result<Vec<Area>, CellError> {
         let range = r.range();
+        let external = &self.host.workbook().external;
+        let kept = match &r.sheet {
+            _ if self.leave_external => None,
+            SheetSel::Named(name) if name.starts_with('[') => external.sheet_index(name).map(|i| vec![i]),
+            SheetSel::Span(first, last) if first.starts_with('[') => external.span(first, last),
+            _ => None,
+        };
+        if let Some(sheets) = kept {
+            self.read_external.set(true);
+            return Ok(sheets.into_iter().map(|sheet| Area { sheet, range }).collect());
+        }
         let sheets = self.resolve_sheet(&r.sheet).map_err(|error| {
             let external = gridcraft_formula::is_external_workbook_qualifier;
             if self.track_unavailable
@@ -741,7 +767,15 @@ impl<'h> Evaluator<'h> {
             None => match n.rsplit_once('!') {
                 Some((s, b)) => match self.host.workbook().sheet_index(s) {
                     Some(i) => (self.host.name_position(b, i), b),
-                    None => return err(self.missing_name_error(n, missing)),
+                    None => {
+                        if !self.leave_external
+                            && let Some((sheet, range)) = self.host.workbook().external.name(s, b)
+                        {
+                            self.read_external.set(true);
+                            return Ev::R(vec![Area { sheet, range }]);
+                        }
+                        return err(self.missing_name_error(n, missing));
+                    }
                 },
                 None => (self.host.name_position(n, self.sheet), n),
             },
