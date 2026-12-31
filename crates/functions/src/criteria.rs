@@ -24,8 +24,8 @@ enum Operand {
     Number(f64),
     Bool(bool),
     Error(CellError),
-    /// Text (lower-cased chars kept for wildcard matching).
-    Text(String),
+    /// Text, and its pattern: a criterion is matched against many cells.
+    Text(String, Pattern),
     /// A criterion cut to its first 255 UTF-16 units in the middle of a surrogate pair: the
     /// complete characters before the cut, followed (in Excel) by a lone high surrogate.
     ///
@@ -118,7 +118,7 @@ impl Criterion {
         } else if let Some(e) = CellError::parse(rest) {
             Operand::Error(e)
         } else {
-            Operand::Text(rest.to_string())
+            Operand::Text(rest.to_string(), Pattern::new(rest))
         };
         Criterion { op, operand, bare_empty: false }
     }
@@ -150,15 +150,11 @@ impl Criterion {
         }
     }
 
-    fn matches_text(&self, v: &Value, pat: &str) -> bool {
+    fn matches_text(&self, v: &Value, pat: &str, pattern: &Pattern) -> bool {
         match self.op {
             Op::Eq | Op::Ne => {
                 // Blank cells hold no text: `"*"` skips them and `"<>*"` counts them.
-                let cell_text = match v {
-                    Value::Text(t) => Some(t.to_string()),
-                    _ => None,
-                };
-                let m = cell_text.is_some_and(|t| wildcard_match(pat, &t));
+                let m = matches!(v, Value::Text(t) if pattern.matches(t));
                 if self.op == Op::Eq { m } else { !m }
             }
             _ => match v {
@@ -180,25 +176,25 @@ impl Criterion {
     /// Whether a cell value satisfies the criterion.
     pub(crate) fn matches(&self, v: &Value) -> bool {
         let v = match v {
-            Value::Array(a) => a.data.first().cloned().unwrap_or(Value::Empty),
-            other => other.clone(),
+            Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
+            other => other,
         };
         if self.bare_empty {
-            return matches!(&v, Value::Empty) || matches!(&v, Value::Text(t) if t.is_empty());
+            return matches!(v, Value::Empty) || matches!(v, Value::Text(t) if t.is_empty());
         }
         match &self.operand {
-            Operand::Blank => self.matches_blank(&v),
-            Operand::Number(n) => self.matches_number(&v, *n),
-            Operand::Bool(b) => match &v {
+            Operand::Blank => self.matches_blank(v),
+            Operand::Number(n) => self.matches_number(v, *n),
+            Operand::Bool(b) => match v {
                 Value::Bool(x) => cmp_op(self.op, x.cmp(b)),
                 _ => self.op == Op::Ne,
             },
-            Operand::Error(e) => match &v {
+            Operand::Error(e) => match v {
                 Value::Error(x) => cmp_op(self.op, x.code().cmp(&e.code())),
                 _ => self.op == Op::Ne,
             },
-            Operand::Text(pat) => self.matches_text(&v, pat),
-            Operand::CutText(kept) => self.matches_cut_text(&v, kept),
+            Operand::Text(pat, pattern) => self.matches_text(v, pat, pattern),
+            Operand::CutText(kept) => self.matches_cut_text(v, kept),
         }
     }
 }
@@ -260,6 +256,9 @@ fn tokenize(pattern: &str) -> Vec<Tok> {
 /// Lowercase one char to exactly one char, so positions in the lowered text match the original
 /// (U+0130 `İ` folds to `i`, like `fold` in text.rs).
 fn lower_char(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
     c.to_lowercase().next().unwrap_or(c)
 }
 
@@ -274,10 +273,39 @@ pub(crate) fn has_wildcards(pattern: &str) -> bool {
 
 /// Case-insensitive whole-text match with `*`, `?` and `~` escapes.
 pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
-    let p = tokenize(pattern);
-    let t = lower_chars(text);
-    let mut budget = MAX_STEPS;
-    match_from(&p, &t, true, &mut budget).is_some()
+    Pattern::new(pattern).matches(text)
+}
+
+/// A pattern to match whole texts with, read once.
+#[derive(Clone, Debug)]
+struct Pattern {
+    tokens: Vec<Tok>,
+    /// How many tokens there are before the first star.
+    fixed: usize,
+}
+
+impl Pattern {
+    fn new(pattern: &str) -> Pattern {
+        let tokens = tokenize(pattern);
+        let fixed = tokens.iter().position(|t| *t == Tok::Star).unwrap_or(tokens.len());
+        Pattern { tokens, fixed }
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        // Each token up to the first star takes one character, so most texts are told apart by
+        // their first ones, and without a star that is all there is to see.
+        let mut chars = text.chars();
+        let start = self.tokens.iter().take(self.fixed).all(|token| match (token, chars.next()) {
+            (Tok::Char(c), Some(x)) => *c == lower_char(x),
+            (Tok::Any, Some(_)) => true,
+            _ => false,
+        });
+        if !start || self.fixed == self.tokens.len() {
+            return start && chars.next().is_none();
+        }
+        let mut budget = MAX_STEPS;
+        match_from(self.tokens.get(self.fixed..).unwrap_or_default(), &lower_chars(chars.as_str()), true, &mut budget).is_some()
+    }
 }
 
 /// Steps one `match_from` call may take. An honest match against Excel's 32,767-character
@@ -451,6 +479,14 @@ mod tests {
         assert_eq!(wildcard_find("z", "abcd", 0), None);
         assert_eq!(wildcard_find("b", "a\u{130}bc", 0), Some(2));
         assert!(wildcard_match("i*", "\u{130}stanbul"));
+        // Every way a pattern can start and end, against the plain matcher.
+        let patterns = ["", "a", "A?", "?", "a*", "*a", "a*b", "?*b", "a?*", "**", "~*a", "a~", "\u{e9}*", "\u{130}", "ab*ab"];
+        for pattern in patterns {
+            for text in ["", "a", "A", "ab", "aB", "b", "*a", "a~", "\u{c9}a", "i", "abab", "ab", "aab", "aba", "\u{1F600}b"] {
+                let plain = match_from(&tokenize(pattern), &lower_chars(text), true, &mut MAX_STEPS.clone()).is_some();
+                assert_eq!(wildcard_match(pattern, text), plain, "{pattern:?} {text:?}");
+            }
+        }
         assert!(has_wildcards("a*"));
         assert!(!has_wildcards("abc"));
     }
