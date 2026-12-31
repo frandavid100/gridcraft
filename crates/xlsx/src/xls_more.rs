@@ -21,6 +21,8 @@ const MAX_RECORDS: usize = 50_000_000;
 /// Cells the links of a sheet cover at most, and bytes of the links, each cell with its copy.
 const MAX_LINK_CELLS: u64 = 65_530;
 const MAX_LINK_BYTES: usize = 16 << 20;
+/// Bytes of the drawing of a sheet that are looked at, about.
+const MAX_DRAWING: usize = 64 << 20;
 /// Formatted runs kept in a workbook, and characters of one text.
 const MAX_RUNS: usize = 4_000_000;
 const MAX_CHARS: usize = 1 << 20;
@@ -378,6 +380,8 @@ struct Found {
     /// The rules of each conditional format, by its number in the file.
     formats: Vec<(u16, Vec<Rule>)>,
     pictures: u32,
+    /// The records of the sheet's drawing, joined.
+    drawing: Vec<u8>,
 }
 
 fn worksheet(stream: &[u8], at: usize, g: &Globals, sheet: &mut Sheet, report: &mut ReadReport) {
@@ -419,6 +423,7 @@ fn shared_cell(d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet) -> Option<()> {
 fn record(id: u16, d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet, f: &mut Found, report: &mut ReadReport) -> Option<()> {
     let print = &mut sheet.print;
     match id {
+        0x00EC if f.drawing.len() < MAX_DRAWING => f.drawing.extend(d.parts.iter().copied().flatten()),
         // Page setup.
         0x0014 if d.left() > 2 => print.header = d.string()?.chars().take(255).collect(),
         0x0015 if d.left() > 2 => print.footer = d.string()?.chars().take(255).collect(),
@@ -798,6 +803,45 @@ fn object(d: &mut Data<'_>, f: &mut Found, report: &mut ReadReport) -> Option<()
     Some(())
 }
 
+/// The cropped pictures of a drawing: the column and row each starts at, and what is cut from its
+/// left, top, right and bottom, in thousandths of a percent. An Office drawing is a tree of
+/// records: version and instance, type, length and content.
+fn crops(records: &[u8], depth: usize, out: &mut Vec<([u16; 2], [i64; 4])>) {
+    let word = |b: &[u8], at: usize| Some(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]));
+    let mut rest = records;
+    let (mut crop, mut at) = ([0i64; 4], None);
+    while let (Some(kind), Some(id), Some(low), Some(high)) = (word(rest, 0), word(rest, 2), word(rest, 4), word(rest, 6)) {
+        let after = rest.get(8..).unwrap_or_default();
+        let (body, next) = after.split_at((usize::from(low) | usize::from(high) << 16).min(after.len()));
+        match id {
+            // Properties, of six bytes each: number and value.
+            0xF00B => {
+                for p in body.chunks_exact(6).take(usize::from(kind >> 4)) {
+                    let (Some(number), Some(low), Some(high)) = (word(p, 0), word(p, 2), word(p, 4)) else { continue };
+                    let side = match number & 0x3FFF {
+                        0x0100 => 1,
+                        0x0101 => 3,
+                        0x0102 => 0,
+                        0x0103 => 2,
+                        _ => continue,
+                    };
+                    let part = f64::from(i32::from(high as i16) << 16 | i32::from(low)) / 65536.0;
+                    if let Some(slot) = crop.get_mut(side) {
+                        *slot = (part * 100_000.0).round() as i64;
+                    }
+                }
+            }
+            0xF010 => at = word(body, 2).zip(word(body, 6)),
+            _ if kind & 0x0F == 0x0F && depth < 16 => crops(body, depth + 1, out),
+            _ => {}
+        }
+        rest = next;
+    }
+    if let Some((col, row)) = at.filter(|_| crop != [0; 4]) {
+        out.push(([col, row], crop));
+    }
+}
+
 /// Puts in the sheet what several records say together.
 fn finish(mut f: Found, sheet: &mut Sheet, report: &mut ReadReport) {
     if f.fit_on {
@@ -864,6 +908,14 @@ fn finish(mut f: Found, sheet: &mut Sheet, report: &mut ReadReport) {
         }
     }
     report.leave(LeftOut::Images, f.pictures.saturating_sub(sheet.images.len() as u32));
+    let mut cropped = vec![];
+    crops(&f.drawing, 0, &mut cropped);
+    for ([col, row], crop) in cropped {
+        let at = CellRef::new(row.into(), col.into());
+        if let Some(image) = sheet.images.iter_mut().find(|i| i.anchor.cell == at && i.source.0.is_none()) {
+            image.source = crate::drawing::Keeper::cropped(image, crop);
+        }
+    }
 }
 
 fn view(f: &Found, sheet: &mut Sheet) {
@@ -891,5 +943,47 @@ fn view(f: &Found, sheet: &mut Sheet) {
     }
     if let Some(at) = f.selected.get(&active).or_else(|| f.selected.values().next()) {
         sheet.view_active = *at;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crop_is_read_with_the_place_of_its_picture() {
+        let record =
+            |kind: u16, id: u16, body: &[u8]| [&kind.to_le_bytes()[..], &id.to_le_bytes(), &(body.len() as u32).to_le_bytes(), body].concat();
+        let property = |id: u16, value: i32| [&id.to_le_bytes()[..], &value.to_le_bytes()].concat();
+        let options = record(0x33, 0xF00B, &[property(0x0100, 0x4000), property(0x0103, -0x2000), property(0x4104, 1)].concat());
+        let anchor: Vec<u8> = [2u16, 3, 0, 7, 0, 5, 0, 9, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let shape = record(0x0F, 0xF004, &[options, record(0, 0xF010, &anchor)].concat());
+        let drawing = record(0x0F, 0xF002, &record(0x0F, 0xF003, &shape));
+        let mut found = vec![];
+        crops(&drawing, 0, &mut found);
+        assert_eq!(found, [([3, 7], [0, 25_000, -12_500, 0])]);
+        for damaged in [&[][..], &[0xFF; 9], &drawing[..40]] {
+            crops(damaged, 0, &mut vec![]);
+        }
+
+        let image = gridcraft_model::Image {
+            id: 1,
+            anchor: gridcraft_model::Anchor {
+                cell: CellRef::new(7, 3),
+                dx: 0.0,
+                dy: 0.0,
+                width: 100.0,
+                height: 50.0,
+                mode: gridcraft_model::AnchorMode::MoveAndSize,
+            },
+            data: Arc::new(vec![1]),
+            mime: "image/png".into(),
+            alt: String::new(),
+            source: Default::default(),
+        };
+        let source = crate::drawing::Keeper::cropped(&image, [0, 25_000, 0, 10]);
+        let xml = &source.0.as_ref().unwrap().xml;
+        assert!(xml.contains("<a:blip/><a:srcRect t=\"25000\" b=\"10\"/><a:stretch>"), "{xml}");
+        assert!(xml.contains("cx=\"952500\" cy=\"476250\""), "{xml}");
     }
 }

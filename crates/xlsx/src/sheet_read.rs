@@ -29,6 +29,7 @@ use crate::xml::{self, El};
 mod parts;
 mod rules;
 
+pub(crate) use parts::note_text;
 pub use parts::read_autofilter;
 use parts::read_threaded;
 use rules::{read_cf, read_validation, read_x14_cf};

@@ -38,6 +38,32 @@ impl Keeper {
         ObjectSource(self.keep_object(object, None, placed, read).map(Arc::new))
     }
 
+    /// What keeps the crop of `image`, which has it nowhere else: left, top, right and bottom, in
+    /// thousandths of a percent.
+    pub fn cropped(image: &Image, crop: [i64; 4]) -> ObjectSource {
+        let at = craft_xlsx::Placement::OneCell { from: Default::default(), cx: 0, cy: 0 };
+        let mut object = CraftAnchor::picture(at, 1, "Picture", &image.alt, "").object;
+        let emu = |v: f32| (f64::from(v) * EMU_PER_PX).round() as i64;
+        if let Some(ext) = object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")).and_then(|x| x.child_mut("a:ext")) {
+            ext.set_attr("cx", emu(image.anchor.width));
+            ext.set_attr("cy", emu(image.anchor.height));
+        }
+        if let Some(blip) = blip_mut(&mut object) {
+            blip.remove_attr("r:embed");
+        }
+        if let Some(fill) = object.child_mut("xdr:blipFill") {
+            let mut rect = El::new("a:srcRect");
+            for (side, cut) in ["l", "t", "r", "b"].into_iter().zip(crop).filter(|(_, cut)| *cut != 0) {
+                rect.set_attr(side, cut);
+            }
+            let after = fill.children.iter().position(|n| matches!(n, Node::El(e) if e.name == "a:blip")).map_or(0, |i| i + 1);
+            fill.children.insert(after, Node::El(rect));
+        }
+        let read = ReadObject::Picture { data: image.data.clone(), alt: image.alt.clone() };
+        let size = (image.anchor.width, image.anchor.height);
+        ObjectSource(Some(Arc::new(PreservedObject { xml: object.to_xml(), client_data: None, links: vec![], size, read })))
+    }
+
     fn object(&mut self, anchor: &CraftAnchor, placed: &Anchor, read: ReadObject) -> Option<PreservedObject> {
         self.keep_object(&anchor.object, anchor.client_data.as_ref(), placed, read)
     }

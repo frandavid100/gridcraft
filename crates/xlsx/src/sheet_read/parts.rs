@@ -76,16 +76,17 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
     }
 }
 
+/// A note's text without its author's name, which Excel writes above it.
+pub(crate) fn note_text<'a>(text: &'a str, author: &str) -> &'a str {
+    let rest = if author.is_empty() { None } else { text.strip_prefix(author).and_then(|t| t.strip_prefix(':')) };
+    rest.map_or(text, |rest| rest.strip_prefix('\n').unwrap_or(rest))
+}
+
 pub(super) fn apply_craft_comments(comments: &craft_xlsx::Comments, sheet: &mut Sheet) {
     for c in &comments.comments {
         let cell = CellRef::new(c.at.row, c.at.col);
         let author = comments.author(c).unwrap_or("").to_string();
-        let mut text = c.text.text.to_string();
-        if !author.is_empty()
-            && let Some(rest) = text.strip_prefix(&format!("{author}:"))
-        {
-            text = rest.strip_prefix('\n').unwrap_or(rest).to_string();
-        }
+        let text = note_text(&c.text.text, &author).to_string();
         let preserved_note_text = preserve_note_text(&c.text, &author, &text);
         sheet.comments.insert(
             cell,

@@ -33,6 +33,7 @@ pub mod shape_text;
 mod source;
 
 pub(crate) use outline::OutlineTheme;
+pub(crate) use source::Keeper;
 pub use source::Kept;
 
 // ---------------------------------------------------------------- reading

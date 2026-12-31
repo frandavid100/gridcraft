@@ -127,8 +127,15 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     crate::xls_more::complete(bytes, &mut wb, &mut report);
     wb.calc = calc_of(&book.calc, &mut report);
     wb.calc.precision_as_displayed = book.precision_as_displayed;
-    wb.names_mut().extend(book.names.iter().map(|n| DefinedName {
-        name: n.name.clone(),
+    // Some converters put control characters before a name, which no other format takes.
+    let mut taken = std::collections::HashSet::new();
+    let names = book.names.iter().map(|n| (n, n.name.chars().filter(|c| !c.is_control()).collect::<String>()));
+    let names: Vec<_> = names
+        .filter(|(n, name)| !name.is_empty() && (*name == n.name || !book.names.iter().any(|o| o.name == *name && o.scope == n.scope)))
+        .collect();
+    let names = names.into_iter().filter(|(n, name)| *name == n.name || taken.insert((n.scope, name.clone())));
+    wb.names_mut().extend(names.map(|(n, name)| DefinedName {
+        name,
         scope: n.scope,
         formula: n.formula.clone(),
         comment: String::new(),
@@ -270,7 +277,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut u32) ->
         let comment = Comment {
             uid: Default::default(),
             author: n.author.clone(),
-            text: n.text.clone(),
+            text: crate::sheet_read::note_text(&n.text, &n.author).to_string(),
             replies: vec![],
             other_threads: vec![],
             threaded: false,
