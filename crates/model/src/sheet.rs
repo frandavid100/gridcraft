@@ -167,8 +167,8 @@ pub struct Sheet {
     /// this is the height a row gets when it is shown again. See [`Sheet::hide_other_rows`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_row_height: Option<f32>,
-    /// The rows whose height a file just read leaves to its reader, `None` for all of them. Not
-    /// kept once they are fitted.
+    /// The rows whose height a file just read leaves to its reader, `None` for all of them.
+    /// Empty once they are fitted: a saved row then states the height it shows.
     #[serde(skip)]
     pub rows_to_fit: Option<Vec<u32>>,
     pub merges: Vec<RangeRef>,

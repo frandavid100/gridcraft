@@ -143,7 +143,7 @@ fn fit_imported_rows(wb: &mut Workbook) {
         }
         left = sweep.left();
         if let Some(sh) = wb.sheet_mut(si) {
-            sh.rows_to_fit = None;
+            sh.rows_to_fit = Some(Vec::new());
         }
     }
 }
