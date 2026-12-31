@@ -227,7 +227,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
     d.apply_region(region);
-    d.calc.rebuild(&d.wb);
+    d.calc.rebuild_from(&now, &d.wb);
     if let Some(rewrite) = list_kept {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
     }
@@ -256,7 +256,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
     d.apply_region(region);
-    d.calc.rebuild(&d.wb);
+    d.calc.rebuild_from(&now, &d.wb);
     if let Some(rewrite) = list_kept {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
     }

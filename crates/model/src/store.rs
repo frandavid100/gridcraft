@@ -224,6 +224,43 @@ impl CellStore {
         }
         out
     }
+    /// The cells whose value, formula or Python code is another one in `other`, those only one of
+    /// the two has included, in no order. The bands both share aren't looked at, so it costs what
+    /// the edits between two snapshots of a workbook changed.
+    pub fn calculated_otherwise(&self, other: &CellStore) -> Vec<CellRef> {
+        let same = |a: &Cell, b: &Cell| {
+            let formula = match (&a.formula, &b.formula) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            formula && a.value == b.value && a.py == b.py
+        };
+        let mut out = Vec::new();
+        let mut among = |from: &CellStore, to: &CellStore, alone: bool| {
+            for (key, band) in &from.bands {
+                let next = to.bands.get(key);
+                if next.is_some_and(|b| Arc::ptr_eq(b, band)) {
+                    continue;
+                }
+                for (row, cols) in &band.rows {
+                    let next_row = next.and_then(|b| b.rows.get(row));
+                    for (col, cell) in cols {
+                        let differs = match next_row.and_then(|r| r.get(col)) {
+                            Some(other) => !alone && !same(cell, other),
+                            None => true,
+                        };
+                        if differs {
+                            out.push(CellRef::new(*row, *col));
+                        }
+                    }
+                }
+            }
+        };
+        among(self, other, false);
+        among(other, self, true);
+        out
+    }
     /// Approximate heap storage kept alive by this snapshot's bands that `newer` no longer
     /// shares. This is for bounding Undo history, not for reporting process memory: BTreeMap
     /// nodes and allocator overhead vary by platform. Shared formulas and values are counted

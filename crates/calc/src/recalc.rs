@@ -343,6 +343,69 @@ impl Calc {
         self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
     }
 
+    /// [`Self::rebuild`] after `wb` took the place of `before`, the workbook the graph is of (undo
+    /// and redo): when only cells differ, only theirs are looked at.
+    pub fn rebuild_from(&mut self, before: &Workbook, wb: &Workbook) {
+        if !self.follow(before, wb) {
+            self.rebuild(wb);
+            return;
+        }
+        #[cfg(debug_assertions)]
+        {
+            let mut whole = self.clone();
+            whole.rebuild(wb);
+            assert!(whole.graph.nodes == self.graph.nodes, "the graph is the one of the workbook");
+            assert!(whole.graph.dynamic == self.graph.dynamic);
+            assert_eq!(whole.circular, self.circular);
+        }
+    }
+
+    /// The part of [`Self::rebuild_from`] that goes over the changed cells alone. False, with the
+    /// graph untouched, when more than cells changed, or too many of them.
+    fn follow(&mut self, before: &Workbook, wb: &Workbook) -> bool {
+        let same_sheets = before.sheets.len() == wb.sheets.len()
+            && before.sheets.iter().zip(&wb.sheets).all(|(a, b)| std::sync::Arc::ptr_eq(a, b) || a.name == b.name && a.pivots == b.pivots);
+        if !same_sheets || self.iterative != wb.calc.iterative || before.names != wb.names || !self.circular.is_empty() {
+            return false;
+        }
+        let mut changed: Vec<Key> = Vec::new();
+        for (i, (a, b)) in before.sheets.iter().zip(&wb.sheets).enumerate() {
+            if !std::sync::Arc::ptr_eq(a, b) {
+                changed.extend(a.cells.calculated_otherwise(&b.cells).into_iter().map(|c| (i, c)));
+            }
+        }
+        let cell = |k: &Key| wb.sheet(k.0).and_then(|s| s.cells.get(k.1));
+        // Loops are looked for among all the formulas.
+        let loops = changed.iter().any(|k| cell(k).is_some_and(|c| c.value == Value::Error(CellError::Circ)));
+        if loops || changed.len() > 1000 + self.graph.len() / 8 {
+            return false;
+        }
+        let mut names = NameCache::with_stored(self.name_areas);
+        self.give_back_charges(&mut names, &changed);
+        for &k in &changed {
+            let cell = cell(&k);
+            if cell.is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
+                self.spill_errors.insert(k);
+            } else {
+                self.spill_errors.remove(&k);
+            }
+            match self.resolve_charged(&mut names, wb, k, cell.and_then(|c| c.formula.as_deref())) {
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic }),
+                None if cell.is_some_and(|c| c.py.is_some()) => self.graph.insert(k, Node { areas: Vec::new(), dynamic: false }),
+                None => self.graph.remove(k),
+            }
+            if self.saved_formulas.get(&k).is_some_and(|saved| !saved.same_formula(wb, k)) {
+                self.saved_formulas.remove(&k);
+            }
+            if let Some(cell) = cell.filter(|c| c.formula.is_some()) {
+                self.keep_saved_formula(wb, k, cell);
+            }
+        }
+        self.name_areas = names.stored();
+        self.graph.settle();
+        true
+    }
+
     /// After cells may have moved: drops the saved results whose formula isn't at its place any
     /// more, and takes those of formulas that need an unavailable workbook or function and have
     /// none from what their cells show. Inserting a row moves such a formula or shifts its
@@ -355,15 +418,19 @@ impl Calc {
         }
         for (sheet, sh) in wb.sheets.iter().enumerate() {
             for (at, cell) in sh.cells.iter().filter(|(_, cell)| cell.formula.is_some()) {
-                let key = (sheet, at);
-                if self.saved_formulas.contains_key(&key) {
-                    continue;
-                }
-                let loaded = self.loaded_formulas.get(&key).filter(|saved| saved.same_formula(wb, key)).cloned();
-                if let Some(saved) = loaded.or_else(|| SavedFormula::capture(wb, sheet, at, cell).map(SavedFormula::unconfirmed)) {
-                    self.saved_formulas.insert(key, saved);
-                }
+                self.keep_saved_formula(wb, (sheet, at), cell);
             }
+        }
+    }
+
+    /// [`Self::keep_saved_formulas`] for the formula at `key`.
+    fn keep_saved_formula(&mut self, wb: &Workbook, key: Key, cell: &gridcraft_model::Cell) {
+        if self.loaded_formulas.is_empty() || self.saved_formulas.contains_key(&key) {
+            return;
+        }
+        let loaded = self.loaded_formulas.get(&key).filter(|saved| saved.same_formula(wb, key)).cloned();
+        if let Some(saved) = loaded.or_else(|| SavedFormula::capture(wb, key.0, key.1, cell).map(SavedFormula::unconfirmed)) {
+            self.saved_formulas.insert(key, saved);
         }
     }
 
