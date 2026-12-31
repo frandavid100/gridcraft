@@ -36,6 +36,7 @@ mod read;
 mod rich_text;
 mod richdata;
 mod sheet_read;
+mod sheet_rows;
 mod sheet_write;
 mod styles;
 mod table_styles;

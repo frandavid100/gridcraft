@@ -1,7 +1,8 @@
 use super::{
     CfIcon, CfOperator, CfRule, CfValueKind, Color, CondFormat, Ctx, DataBarAxis, DataBarDirection, DataBarLook, El, ErrorStyle, MAX_COND_RANGES,
-    RangeRef, Sheet, Style, Validation, ValidationKind, from_file, parse_sqref, read_color,
+    RangeRef, Sheet, Style, Validation, ValidationKind, parse_sqref, read_color,
 };
+use crate::fmla::from_file;
 
 fn cf_op(s: Option<&str>) -> CfOperator {
     match s.unwrap_or("between") {

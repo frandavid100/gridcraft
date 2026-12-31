@@ -2,7 +2,7 @@
 //! prefixes for newer functions).
 
 use gridcraft_core::quote_sheet;
-use gridcraft_formula::Expr;
+use gridcraft_formula::{BinOp, Expr, MAX_FORMULA_LEN, SheetSel, UnOp};
 use gridcraft_model::{Formula, Sheet};
 
 struct Xlsx;
@@ -163,11 +163,41 @@ fn strip_param_prefix(n: String) -> String {
 
 /// Formula text read from a file → model text (strips prefixes when it parses).
 pub fn from_file(text: &str) -> String {
+    parsed_from_file(text).0
+}
+
+/// [`from_file`], with what its text parses to when that is known without parsing it again.
+pub(crate) fn parsed_from_file(text: &str) -> (String, Option<Expr>) {
     let body = text.strip_prefix('=').unwrap_or(text);
     match gridcraft_formula::parse(body) {
-        Ok(e) => gridcraft_formula::print(&strip_param_prefixes(e)),
-        Err(_) => body.to_string(),
+        Ok(e) => {
+            let e = strip_param_prefixes(e);
+            let text = gridcraft_formula::print(&e);
+            let same = text.len() <= MAX_FORMULA_LEN && reads_back(&e);
+            debug_assert!(!same || gridcraft_formula::parse(&text).as_ref() == Ok(&e), "{text}");
+            (text, same.then_some(e))
+        }
+        Err(_) => (body.to_string(), None),
     }
+}
+
+/// Whether the text of `e`, which the parser gave, certainly parses to `e`: it is made only of
+/// what the printer writes as it was. Names, structured references, constants in arrays and
+/// numbers with more digits than Excel's are left to the parser.
+fn reads_back(e: &Expr) -> bool {
+    let mut plain = true;
+    e.walk(&mut |x| {
+        plain &= match x {
+            Expr::Number(n) => n.fract() == 0.0 && (0.0..1e15).contains(n),
+            Expr::Text(_) | Expr::Bool(_) | Expr::Paren(_) | Expr::Missing => true,
+            Expr::Ref(r) => matches!(r.sheet, SheetSel::Current | SheetSel::Named(_)),
+            Expr::Unary(op, _) => matches!(op, UnOp::Neg | UnOp::Plus | UnOp::Percent),
+            Expr::Binary(op, ..) => !matches!(op, BinOp::Union | BinOp::Intersect | BinOp::Range),
+            Expr::Call(name, _) => name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'.'),
+            _ => false,
+        }
+    });
+    plain
 }
 
 fn strip_param_prefixes(e: Expr) -> Expr {

@@ -18,9 +18,10 @@ use gridcraft_model::{
 };
 
 use crate::IoError;
-use crate::fmla::{from_file, mentions_dummy_function, unwrap_google_sheets};
-use crate::package::{Rel, craft_error};
+use crate::fmla::{mentions_dummy_function, parsed_from_file, unwrap_google_sheets};
+use crate::package::{Package, Rel, craft_error};
 use crate::read::Ctx;
+use crate::sheet_rows::marked;
 use crate::styles::read_color;
 use crate::tables::{col_width_to_px, paper_name, pt_to_px, px_to_col_width};
 use crate::xml::{self, El};
@@ -245,27 +246,65 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
         visibility: CraftVisibility::Visible,
         part: Some(part.to_string()),
     };
-    let prev_warnings = cx.pkg.craft_mut().warnings().len();
-    let mut remaining_cells = MAX_CELLS.saturating_sub(cx.cells);
+    let remaining_cells = MAX_CELLS.saturating_sub(cx.cells);
+    let too_many = || craft_xlsx::Error::TooLarge(format!("the workbook has more than {MAX_CELLS} cells"));
+    // A sheet that can't be read again (a binary one, or a part that isn't there) is left to `craft-xlsx`.
+    let bytes = if cx.pkg.craft_mut().is_binary() { None } else { cx.pkg.craft_mut().opc().read(part).ok().flatten() };
+    let mut split = bytes.as_deref().and_then(crate::sheet_rows::split);
+    if split.as_ref().is_some_and(|s| s.cells > remaining_cells) {
+        return Err(craft_error(too_many()));
+    }
     let mut rows = Vec::new();
-    let sheet_part = cx
-        .pkg
-        .craft_mut()
-        .sheet(&entry, |row| {
-            let n = row.cells.len() as u64;
-            if n > remaining_cells {
-                return Err(craft_xlsx::Error::TooLarge(format!("the workbook has more than {MAX_CELLS} cells")));
-            }
-            remaining_cells -= n;
-            rows.push(row);
+    let mut warnings = vec![];
+    let mut sheet_part = None;
+    if let Some(s) = &split {
+        let alone = cx.pkg.alone(part, &s.shell)?;
+        let mut package = Package::open_alone(&alone)?;
+        let mut others = false;
+        let read = package.sheet(&entry, |_| {
+            others = true;
             Ok(())
-        })
-        .map_err(|e| match e {
-            craft_xlsx::Error::TooLarge(m) if m.contains("XML") || m.contains("node") || m.contains("nested") => {
-                IoError::Format(format!("sheet \"{name}\" is damaged ({m})"))
-            }
-            other => craft_error(other),
-        })?;
+        });
+        // Damage, or rows somewhere else: once more, whole.
+        sheet_part = read.ok().filter(|p| !others && p.damaged.is_none() && p.root.name == "worksheet" && package.warnings().is_empty());
+    }
+    let sheet_part = match sheet_part {
+        Some(read) => read,
+        None => {
+            split = None;
+            let mut remaining = remaining_cells;
+            let mut each = |row: CraftRow| {
+                let n = row.cells.len() as u64;
+                if n > remaining {
+                    return Err(too_many());
+                }
+                remaining -= n;
+                rows.push(row);
+                Ok(())
+            };
+            let read = match &bytes {
+                Some(bytes) => {
+                    let alone = cx.pkg.alone(part, bytes)?;
+                    let mut package = Package::open_alone(&alone)?;
+                    let read = package.sheet(&entry, &mut each);
+                    warnings.extend_from_slice(package.warnings());
+                    read
+                }
+                None => {
+                    let before = cx.pkg.craft_mut().warnings().len();
+                    let read = cx.pkg.craft_mut().sheet(&entry, &mut each);
+                    warnings.extend_from_slice(cx.pkg.craft_mut().warnings().get(before..).unwrap_or_default());
+                    read
+                }
+            };
+            read.map_err(|e| match e {
+                craft_xlsx::Error::TooLarge(m) if m.contains("XML") || m.contains("node") || m.contains("nested") => {
+                    IoError::Format(format!("sheet \"{name}\" is damaged ({m})"))
+                }
+                other => craft_error(other),
+            })?
+        }
+    };
     let total_cells: u64 = rows.iter().map(|r| r.cells.len() as u64).sum();
     if sheet_part.dropped_cells > 0 && sheet_part.dropped_cells.saturating_add(total_cells) > crate::xml::MAX_XML_NODES as u64 {
         cx.warn(format!("sheet \"{name}\" is damaged: more than {} cells", crate::xml::MAX_XML_NODES));
@@ -288,16 +327,26 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     // Excel states the height of every row that isn't of the default one, and marks each row it
     // writes with `dyDescent` (since 2010). The others were added by a program that left the
     // height to whoever opens the file.
-    let marked = |row: &CraftRow| row.attrs.iter().any(|(name, _)| name.ends_with("dyDescent"));
-    let by_excel = cx.saved_by_excel && !rows.iter().any(marked);
-    let to_fit = rows.iter().filter(|row| row.height.is_none() && !by_excel && !(cx.saved_by_excel && marked(row)));
-    sheet.rows_to_fit = Some(to_fit.map(|row| row.index).collect());
+    let (unsized_rows, any_marked) = match &mut split {
+        Some(s) => (std::mem::take(&mut s.unsized_rows), s.marked),
+        None => (rows.iter().filter(|row| row.height.is_none()).map(|row| (row.index, marked(row))).collect(), rows.iter().any(marked)),
+    };
+    let by_excel = cx.saved_by_excel && !any_marked;
+    let to_fit = unsized_rows.iter().filter(|(_, marked)| !by_excel && !(cx.saved_by_excel && *marked));
+    sheet.rows_to_fit = Some(to_fit.map(|(row, _)| *row).collect());
+    if let Some(s) = &split {
+        let (mut from, mut row) = (s.rows(), CraftRow::default());
+        while from.next(&mut row) == Some(true) {
+            read_craft_row(cx, &mut sheet, &mut st, &row).map_err(craft_error)?;
+        }
+    }
     for row in &rows {
         read_craft_row(cx, &mut sheet, &mut st, row).map_err(craft_error)?;
     }
+    drop((split, rows));
+    drop(bytes);
     charge_cells(cx, sheet_part.dropped_cells)?;
-    let new_warnings: Vec<String> = cx.pkg.craft_mut().warnings().get(prev_warnings..).unwrap_or_default().to_vec();
-    for w in new_warnings {
+    for w in warnings {
         cx.warn(w);
     }
     settle_python_spills_past_budget(&st, &mut sheet);
@@ -1093,25 +1142,32 @@ fn read_craft_formula_text(
     dynamic: bool,
     unwrapped: &mut bool,
 ) -> Option<Formula> {
-    let mut model = from_file(f.text.trim());
+    let (mut model, mut expr) = parsed_from_file(f.text.trim());
     if let Some(known) = cx.known_function
         && mentions_dummy_function(&model)
     {
         if let Some(u) = unwrap_google_sheets(&model, known) {
             model = u;
+            expr = None;
             *unwrapped = true;
         }
         st.may_keep_google_sheets_fallbacks |= !*unwrapped || mentions_dummy_function(&model);
     }
     let text = model.as_str();
+    let mut parsed = |text: &str| match expr.take() {
+        Some(e) => Formula { text: text.to_string(), expr: Some(Arc::new(e)), array: None, dynamic: false },
+        None => Formula::new(text),
+    };
     match f.kind {
         CraftFormulaKind::Shared => {
             let si = f.shared_index?;
             if !text.is_empty() {
-                let expr = gridcraft_formula::parse(text).ok();
+                let fm = parsed(text);
+                // As the file has it: the formula's own is printed again.
+                let expr = fm.expr();
                 let cost = shared_cost(text, expr.as_ref());
                 st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string(), unwrapped: *unwrapped, cost });
-                Some(Formula::new(text))
+                Some(fm)
             } else {
                 let Some(sh) = st.shared.get(&si) else {
                     cx.warn("a shared formula refers to a missing master cell; kept the cached value");
@@ -1148,7 +1204,7 @@ fn read_craft_formula_text(
             if text.is_empty() {
                 return None;
             }
-            let mut fm = Formula::new(text);
+            let mut fm = parsed(text);
             let range = f.range.map(to_range_ref).unwrap_or(RangeRef::cell(pos));
             if !range.is_single() {
                 push_dynamic(st, range);
@@ -1166,7 +1222,7 @@ fn read_craft_formula_text(
             if text.is_empty() {
                 None
             } else {
-                Some(Formula::new(text))
+                Some(parsed(text))
             }
         }
     }

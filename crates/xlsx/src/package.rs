@@ -78,6 +78,23 @@ impl<'a> Package<'a> {
         &mut self.craft
     }
 
+    /// Sheet part `part` with `xml` for its bytes, as a package of its own: `craft-xlsx` reads
+    /// sheets only from packages.
+    pub(crate) fn alone(&mut self, part: &str, xml: &[u8]) -> Result<Vec<u8>, IoError> {
+        let mut zip = craft_opc::ZipOut::new();
+        zip.add(part, xml, craft_opc::Compression::Store).map_err(error)?;
+        let rels = craft_opc::rels_path(part);
+        if let Some(bytes) = self.craft.opc().read(&rels).map_err(error)? {
+            zip.add(&rels, &bytes, craft_opc::Compression::Store).map_err(error)?;
+        }
+        zip.finish().map_err(error)
+    }
+
+    /// Opens what [`Package::alone`] gives.
+    pub(crate) fn open_alone(bytes: &[u8]) -> Result<craft_xlsx::Package<'_>, IoError> {
+        craft_xlsx::Package::open(bytes, &craft_limits()).map_err(craft_error)
+    }
+
     /// Every part's (normalized) name, sorted.
     #[cfg(test)]
     pub fn names(&self) -> Vec<String> {

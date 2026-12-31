@@ -172,6 +172,9 @@ fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, functions
         return None;
     }
     let expr = formula.expr_arc()?;
+    if one_value(&expr) {
+        return None;
+    }
     let mut legacy = Legacy::new(wb, at, functions, names);
     let out = legacy.formula(expr.as_ref().clone(), sheet);
     if legacy.certain && legacy.complete {
@@ -192,6 +195,22 @@ fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, functions
     let whole = matches!(expr.as_ref(), Expr::Unary(UnOp::At, _));
     let multi = legacy.top != Kind::Scalar || (legacy.certain && legacy.complete);
     (multi && !whole).then(|| self::at(expr.as_ref().clone())).and_then(reads_back).map(|e| Formula::new(&gridcraft_formula::print(&e)))
+}
+
+/// A short formula of arithmetic with constants and single cells, which has nothing to intersect.
+fn one_value(e: &Expr) -> bool {
+    let (mut plain, mut nodes) = (true, 0usize);
+    e.walk(&mut |x| {
+        nodes += 1;
+        plain &= match x {
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Paren(_) => true,
+            Expr::Ref(r) => matches!(r.kind, RefKind::Cell(_)) && !matches!(r.sheet, SheetSel::Span(..)),
+            Expr::Unary(op, _) => matches!(op, UnOp::Neg | UnOp::Plus | UnOp::Percent),
+            Expr::Binary(op, ..) => !matches!(op, BinOp::Union | BinOp::Intersect | BinOp::Range),
+            _ => false,
+        }
+    });
+    plain && nodes < 64
 }
 
 /// `e` when its text (the printer writes only the parentheses the expression has) reads back as
