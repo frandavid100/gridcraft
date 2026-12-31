@@ -64,6 +64,13 @@ impl Keeper {
         ObjectSource(Some(Arc::new(PreservedObject { xml: object.to_xml(), client_data: None, links: vec![], size, read })))
     }
 
+    /// What keeps a shape whose DrawingML was made from another format: see [`super::shape_of`].
+    pub fn made(xml: &str, shape: &Shape) -> ObjectSource {
+        let size = (shape.anchor.width, shape.anchor.height);
+        let read = ReadObject::Shape(Box::new(shape.clone()));
+        ObjectSource(Some(Arc::new(PreservedObject { xml: xml.into(), client_data: None, links: vec![], size, read })))
+    }
+
     fn object(&mut self, anchor: &CraftAnchor, placed: &Anchor, read: ReadObject) -> Option<PreservedObject> {
         self.keep_object(&anchor.object, anchor.client_data.as_ref(), placed, read)
     }

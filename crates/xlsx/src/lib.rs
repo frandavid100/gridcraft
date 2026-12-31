@@ -48,6 +48,7 @@ mod theme;
 mod write;
 mod xls;
 mod xls_more;
+mod xls_shapes;
 mod xlsb;
 mod xml;
 

@@ -398,6 +398,11 @@ fn note_groups(
     }
 }
 
+/// The shape some DrawingML describes, made from another format.
+pub(crate) fn shape_of(xml: &str, anchor: Anchor) -> Option<Shape> {
+    read_shape(&crate::xml::parse(xml.as_bytes()).ok()?, anchor, None)
+}
+
 fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<Shape> {
     let sp = obj.child("spPr")?;
     if let Some(shape) = ink::read(obj, anchor) {

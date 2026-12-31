@@ -13,6 +13,7 @@ use gridcraft_model::{
     SheetProtection, SheetViewMode, SheetViewZooms, TextRun, Underline, VertAlign, Workbook,
 };
 
+use crate::xls_shapes::{Drawing, Look, Text};
 use crate::{LeftOut, ReadReport};
 
 /// The stream `craft-xls` accepts at most.
@@ -21,8 +22,6 @@ const MAX_RECORDS: usize = 50_000_000;
 /// Cells the links of a sheet cover at most, and bytes of the links, each cell with its copy.
 const MAX_LINK_CELLS: u64 = 65_530;
 const MAX_LINK_BYTES: usize = 16 << 20;
-/// Bytes of the drawing of a sheet that are looked at, about.
-const MAX_DRAWING: usize = 64 << 20;
 /// Formatted runs kept in a workbook, and characters of one text.
 const MAX_RUNS: usize = 4_000_000;
 const MAX_CHARS: usize = 1 << 20;
@@ -92,6 +91,11 @@ impl<'a> Data<'a> {
     fn left(&self) -> usize {
         let after: usize = self.parts.iter().skip(self.part + 1).map(|p| p.len()).sum();
         self.parts.get(self.part).map_or(0, |p| p.len().saturating_sub(self.at)) + after
+    }
+
+    /// The records after the one it is in.
+    fn rest(&self) -> &[&'a [u8]] {
+        self.parts.get(self.part + 1..).unwrap_or_default()
     }
 
     /// `n` characters. Where they go on in a `Continue` record, it says again how wide they are.
@@ -195,10 +199,12 @@ pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport)
         wb.protected_structure = true;
         wb.structure_password = g.password.clone();
     }
+    // The last id of the objects, one series for the whole workbook.
+    let mut next = wb.sheets.iter().flat_map(|s| s.images.iter().map(|i| i.id).chain(s.shapes.iter().map(|s| s.id))).max().unwrap_or(0);
     for (at, name, kind) in &g.sheets {
         let si = wb.sheet_index(name).filter(|_| *kind == 0);
         match si.and_then(|si| wb.sheet_mut(si)) {
-            Some(sheet) => worksheet(&stream, *at, &g, sheet, report),
+            Some(sheet) => worksheet(&stream, *at, &g, &mut next, sheet, report),
             None => report.leave(LeftOut::Charts, u32::from(*kind == 2)),
         }
     }
@@ -380,11 +386,10 @@ struct Found {
     /// The rules of each conditional format, by its number in the file.
     formats: Vec<(u16, Vec<Rule>)>,
     pictures: u32,
-    /// The records of the sheet's drawing, joined.
-    drawing: Vec<u8>,
+    drawing: Drawing,
 }
 
-fn worksheet(stream: &[u8], at: usize, g: &Globals, sheet: &mut Sheet, report: &mut ReadReport) {
+fn worksheet(stream: &[u8], at: usize, g: &Globals, next: &mut u32, sheet: &mut Sheet, report: &mut ReadReport) {
     let mut f = Found::default();
     let mut depth = 0u32;
     for (id, mut d) in (Records { stream, at, left: MAX_RECORDS }) {
@@ -401,7 +406,7 @@ fn worksheet(stream: &[u8], at: usize, g: &Globals, sheet: &mut Sheet, report: &
             _ => record(id, &mut d, g, sheet, &mut f, report).unwrap_or_default(),
         }
     }
-    finish(f, sheet, report);
+    finish(f, g, next, sheet, report);
 }
 
 /// A LabelSst record: a cell with a shared string.
@@ -423,7 +428,13 @@ fn shared_cell(d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet) -> Option<()> {
 fn record(id: u16, d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet, f: &mut Found, report: &mut ReadReport) -> Option<()> {
     let print = &mut sheet.print;
     match id {
-        0x00EC if f.drawing.len() < MAX_DRAWING => f.drawing.extend(d.parts.iter().copied().flatten()),
+        0x00EC => f.drawing.add(&d.parts),
+        0x01B6 => {
+            if let Some(text) = shape_text(d) {
+                f.drawing.texts.insert(f.drawing.records.len(), text);
+            }
+            f.drawing.go_on(d.rest());
+        }
         // Page setup.
         0x0014 if d.left() > 2 => print.header = d.string()?.chars().take(255).collect(),
         0x0015 if d.left() > 2 => print.footer = d.string()?.chars().take(255).collect(),
@@ -534,7 +545,10 @@ fn record(id: u16, d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet, f: &mut Fou
         }
         0x087A => report.leave(LeftOut::ConditionalFormats, 1),
         0x00B0 => report.leave(LeftOut::PivotTables, 1),
-        0x005D => object(d, f, report)?,
+        0x005D => {
+            let _ = object(d, f, report);
+            f.drawing.go_on(d.parts.get(1..)?);
+        }
         _ => {}
     }
     Some(())
@@ -789,18 +803,37 @@ fn object(d: &mut Data<'_>, f: &mut Found, report: &mut ReadReport) -> Option<()
     if d.u16()? & 0x0100 != 0 {
         return None;
     }
+    f.drawing.object(kind);
     let what = match kind {
         0x05 => LeftOut::Charts,
         0x08 => {
             f.pictures += 1;
             return None;
         }
-        0x01..=0x04 | 0x06 | 0x09 | 0x1E => LeftOut::Shapes,
         0x07 | 0x0B..=0x14 => LeftOut::Controls,
         _ => return None,
     };
     report.leave(what, 1);
     Some(())
+}
+
+/// A TxO record: the text of a shape. Its first part says how long it is, the next one is the text
+/// and the last its fonts.
+fn shape_text(d: &mut Data<'_>) -> Option<Text> {
+    let flags = d.u16()?;
+    d.skip(8)?;
+    let (chars, runs) = (usize::from(d.u16()?), usize::from(d.u16()?) / 8);
+    d.skip(4)?;
+    if chars == 0 {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&d.chars(chars, false)?);
+    let mut fonts = vec![];
+    for _ in 0..runs {
+        let (Some(at), Some(font), Some(())) = (d.u16(), d.u16(), d.skip(4)) else { break };
+        fonts.push((at, font));
+    }
+    Some(Text { text, runs: fonts, flags })
 }
 
 /// The cropped pictures of a drawing: the column and row each starts at, and what is cut from its
@@ -843,7 +876,7 @@ fn crops(records: &[u8], depth: usize, out: &mut Vec<([u16; 2], [i64; 4])>) {
 }
 
 /// Puts in the sheet what several records say together.
-fn finish(mut f: Found, sheet: &mut Sheet, report: &mut ReadReport) {
+fn finish(mut f: Found, g: &Globals, next: &mut u32, sheet: &mut Sheet, report: &mut ReadReport) {
     if f.fit_on {
         sheet.print.fit_to = Some(f.fit.unwrap_or((1, 1)));
     }
@@ -909,13 +942,15 @@ fn finish(mut f: Found, sheet: &mut Sheet, report: &mut ReadReport) {
     }
     report.leave(LeftOut::Images, f.pictures.saturating_sub(sheet.images.len() as u32));
     let mut cropped = vec![];
-    crops(&f.drawing, 0, &mut cropped);
+    crops(&f.drawing.records, 0, &mut cropped);
     for ([col, row], crop) in cropped {
         let at = CellRef::new(row.into(), col.into());
         if let Some(image) = sheet.images.iter_mut().find(|i| i.anchor.cell == at && i.source.0.is_none()) {
             image.source = crate::drawing::Keeper::cropped(image, crop);
         }
     }
+    let look = Look { fonts: &g.fonts, palette: &g.palette };
+    report.leave(LeftOut::Shapes, crate::xls_shapes::read(&f.drawing, &look, sheet, next));
 }
 
 fn view(f: &Found, sheet: &mut Sheet) {
