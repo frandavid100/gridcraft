@@ -9,10 +9,11 @@ use std::sync::Arc;
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::sheet::SplitPane;
 use gridcraft_model::{
-    Color, ErrorPrintMode, FilterCriterion, Font, Hyperlink, NotePrintMode, Orientation, PageOrder, PasswordHash, PrintSettings, RichText, Sheet,
-    SheetProtection, SheetViewMode, SheetViewZooms, TextRun, Underline, VertAlign, Workbook,
+    Anchor, Color, ErrorPrintMode, FilterCriterion, Font, Hyperlink, NotePrintMode, Orientation, PageOrder, PasswordHash, PrintSettings, RichText,
+    Sheet, SheetProtection, SheetViewMode, SheetViewZooms, TextRun, Underline, VertAlign, Workbook,
 };
 
+use crate::xls_chart::{At, Book, Refs, Tree};
 use crate::xls_shapes::{Drawing, Look, Text};
 use crate::{LeftOut, ReadReport};
 
@@ -172,10 +173,13 @@ type Runs = Vec<(u16, u16)>;
 
 #[derive(Default)]
 struct Globals {
-    sheets: Vec<(usize, String, u8)>,
+    sheets: Vec<BoundSheet>,
     fonts: Vec<Font>,
     palette: Vec<u32>,
     runs: HashMap<u32, Runs>,
+    /// The code of each number format.
+    formats: HashMap<u16, String>,
+    refs: Refs,
     protected: bool,
     password: Option<PasswordHash>,
 }
@@ -201,13 +205,28 @@ pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport)
     }
     // The last id of the objects, one series for the whole workbook.
     let mut next = wb.sheets.iter().flat_map(|s| s.images.iter().map(|i| i.id).chain(s.shapes.iter().map(|s| s.id))).max().unwrap_or(0);
-    for (at, name, kind) in &g.sheets {
-        let si = wb.sheet_index(name).filter(|_| *kind == 0);
-        match si.and_then(|si| wb.sheet_mut(si)) {
-            Some(sheet) => worksheet(&stream, *at, &g, &mut next, sheet, report),
-            None => report.leave(LeftOut::Charts, u32::from(*kind == 2)),
+    let mut charts = vec![];
+    let mut before = 0;
+    for s in &g.sheets {
+        match wb.sheet_index(&s.name).filter(|_| s.kind == 0) {
+            Some(si) => {
+                before = si + 1;
+                if let Some(sheet) = wb.sheet_mut(si) {
+                    let own = worksheet(&stream, s.at, &g, &mut next, sheet, report);
+                    charts.extend(own.into_iter().map(|(at, tree)| (At::Sheet(si, at), tree)));
+                }
+            }
+            None if s.kind == 2 => {
+                let mut page = Sheet::new(s.name.clone());
+                let tree = chart_sheet(&stream, s.at, &g, &mut page, report);
+                charts.push((At::Page { sheet: Box::new(page), before, state: s.state }, tree));
+            }
+            None => {}
         }
     }
+    // Once every sheet is read, as a chart may show the cells of any.
+    let book = Book { refs: &g.refs, look: Look { fonts: &g.fonts, palette: &g.palette }, formats: &g.formats };
+    crate::xls_chart::place(charts, &book, wb, report);
 }
 
 fn stream(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -236,22 +255,56 @@ fn globals(stream: &[u8]) -> Option<Globals> {
             0x00FC => {
                 shared_runs(&mut d, &mut g.runs, &mut kept);
             }
+            0x041E => {
+                if let (Some(id), Some(code)) = (d.u16(), d.string()) {
+                    g.formats.insert(id, code);
+                }
+            }
+            // The books, the sheets of each, and the names, that references say by number.
+            0x01AE => {
+                d.u16();
+                g.refs.own.push(d.left() == 2 && d.u16() == Some(0x0401));
+            }
+            0x0017 => {
+                for _ in 0..d.u16().unwrap_or(0) {
+                    let (Some(book), Some(first), Some(last)) = (d.u16(), d.u16(), d.u16()) else { break };
+                    g.refs.links.push((book, first, last));
+                }
+            }
+            0x0018 => g.refs.names.push(defined_name(&mut d).unwrap_or_default()),
             0x0012 => g.protected = d.u16() == Some(1),
             0x0013 => g.password = password(&mut d),
             _ => {}
         }
     }
+    g.refs.sheets = g.sheets.iter().map(|s| s.name.clone()).collect();
     g.fonts = fonts.into_iter().map(|(f, icv)| Font { color: indexed(icv, &g.palette), ..f }).collect();
     Some(g)
 }
 
-fn bound_sheet(d: &mut Data<'_>) -> Option<(usize, String, u8)> {
+/// A sheet as the workbook lists it: where its records are, its state and its kind.
+struct BoundSheet {
+    at: usize,
+    state: u8,
+    kind: u8,
+    name: String,
+}
+
+fn bound_sheet(d: &mut Data<'_>) -> Option<BoundSheet> {
     let at = d.u32()? as usize;
-    d.u8()?;
-    let kind = d.u8()?;
+    let (state, kind) = (d.u8()? & 3, d.u8()?);
     let n = usize::from(d.u8()?);
     let wide = d.u8()? & 1 != 0;
-    Some((at, String::from_utf16_lossy(&d.chars(n, wide)?), kind))
+    Some(BoundSheet { at, state, kind, name: String::from_utf16_lossy(&d.chars(n, wide)?) })
+}
+
+/// The name a Lbl record defines.
+fn defined_name(d: &mut Data<'_>) -> Option<String> {
+    d.skip(3)?;
+    let n = usize::from(d.u8()?);
+    d.skip(10)?;
+    let wide = d.u8()? & 1 != 0;
+    Some(String::from_utf16_lossy(&d.chars(n, wide)?))
 }
 
 /// A Font record, and the colour it names.
@@ -389,24 +442,83 @@ struct Found {
     drawing: Drawing,
 }
 
-fn worksheet(stream: &[u8], at: usize, g: &Globals, next: &mut u32, sheet: &mut Sheet, report: &mut ReadReport) {
+/// Completes a sheet. Gives its charts, each with its id and its place.
+fn worksheet(
+    stream: &[u8],
+    at: usize,
+    g: &Globals,
+    next: &mut u32,
+    sheet: &mut Sheet,
+    report: &mut ReadReport,
+) -> Vec<((u32, Anchor), Option<Tree>)> {
     let mut f = Found::default();
     let mut depth = 0u32;
+    // A chart comes after the object that holds it.
+    let mut trees: HashMap<usize, Tree> = HashMap::new();
     for (id, mut d) in (Records { stream, at, left: MAX_RECORDS }) {
         match id {
             BOF => {
                 depth += 1;
-                continue;
+                if depth == 2 {
+                    trees.entry(f.drawing.records.len()).or_insert_with(Tree::new);
+                }
             }
             EOF if depth <= 1 => break,
             EOF => depth -= 1,
-            // The records of a chart.
-            _ if depth > 1 => {}
+            _ if depth > 1 => {
+                if let Some(tree) = trees.get_mut(&f.drawing.records.len()).filter(|_| depth == 2) {
+                    in_chart(tree, id, &mut d);
+                }
+            }
             0x00FD => shared_cell(&mut d, g, sheet).unwrap_or_default(),
             _ => record(id, &mut d, g, sheet, &mut f, report).unwrap_or_default(),
         }
     }
-    finish(f, g, next, sheet, report);
+    let charts = finish(f, g, next, sheet, report);
+    let placed: Vec<_> = charts.into_iter().map(|(at, id, anchor)| ((id, anchor), trees.remove(&at))).collect();
+    // The ones no shape of the drawing holds.
+    report.leave(LeftOut::Charts, trees.len() as u32);
+    placed
+}
+
+/// The records of a sheet that is only a chart, and how its page is set up.
+fn chart_sheet(stream: &[u8], at: usize, g: &Globals, page: &mut Sheet, report: &mut ReadReport) -> Option<Tree> {
+    let mut tree = Tree::new();
+    let mut f = Found::default();
+    let mut depth = 0u32;
+    for (id, mut d) in (Records { stream, at, left: MAX_RECORDS }) {
+        match id {
+            BOF => depth += 1,
+            EOF if depth <= 1 => break,
+            EOF => depth -= 1,
+            _ if depth > 1 => {}
+            0x0014 | 0x0015 | 0x0026..=0x0029 | 0x00A1 | 0x089C => record(id, &mut d, g, page, &mut f, report).unwrap_or_default(),
+            _ => in_chart(&mut tree, id, &mut d),
+        }
+    }
+    Some(tree)
+}
+
+/// One record of a chart: of what is drawn over it, or its own.
+fn in_chart(tree: &mut Tree, id: u16, d: &mut Data<'_>) {
+    match id {
+        0x00EC => tree.drawing.add(&d.parts),
+        0x01B6 => {
+            if let Some(text) = shape_text(d) {
+                tree.drawing.texts.insert(tree.drawing.records.len(), text);
+            }
+            tree.drawing.go_on(d.rest());
+        }
+        0x005D => {
+            if d.u32() == Some(0x0012_0015)
+                && let Some(kind) = d.u16()
+            {
+                tree.drawing.object(kind);
+            }
+            tree.drawing.go_on(d.parts.get(1..).unwrap_or_default());
+        }
+        _ => tree.add(id, d.parts.concat()),
+    }
 }
 
 /// A LabelSst record: a cell with a shared string.
@@ -805,7 +917,6 @@ fn object(d: &mut Data<'_>, f: &mut Found, report: &mut ReadReport) -> Option<()
     }
     f.drawing.object(kind);
     let what = match kind {
-        0x05 => LeftOut::Charts,
         0x08 => {
             f.pictures += 1;
             return None;
@@ -875,8 +986,8 @@ fn crops(records: &[u8], depth: usize, out: &mut Vec<([u16; 2], [i64; 4])>) {
     }
 }
 
-/// Puts in the sheet what several records say together.
-fn finish(mut f: Found, g: &Globals, next: &mut u32, sheet: &mut Sheet, report: &mut ReadReport) {
+/// Puts in the sheet what several records say together. Gives the places of its charts.
+fn finish(mut f: Found, g: &Globals, next: &mut u32, sheet: &mut Sheet, report: &mut ReadReport) -> Vec<(usize, u32, Anchor)> {
     if f.fit_on {
         sheet.print.fit_to = Some(f.fit.unwrap_or((1, 1)));
     }
@@ -950,7 +1061,9 @@ fn finish(mut f: Found, g: &Globals, next: &mut u32, sheet: &mut Sheet, report: 
         }
     }
     let look = Look { fonts: &g.fonts, palette: &g.palette };
-    report.leave(LeftOut::Shapes, crate::xls_shapes::read(&f.drawing, &look, sheet, next));
+    let (lost, charts) = crate::xls_shapes::read(&f.drawing, &look, sheet, next);
+    report.leave(LeftOut::Shapes, lost);
+    charts
 }
 
 fn view(f: &Found, sheet: &mut Sheet) {

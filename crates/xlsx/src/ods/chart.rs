@@ -9,12 +9,12 @@ use std::fmt::Write as _;
 use craft_odf::style::Properties;
 use craft_odf::units::{angle_deg, length_pt, percent, rgb};
 use craft_xml::El;
-use gridcraft_core::{DateSystem, RangeRef, Value, col_to_letters};
+use gridcraft_core::{DateSystem, RangeRef, col_to_letters};
 use gridcraft_model::{Chart, Workbook};
 
 use super::content::plain_text;
 use super::{address_list, area};
-use crate::chart::{ChartReadBudget, cat_data, literal, num_data, ref_values, str_data};
+use crate::chart::{ChartReadBudget, categories, literal, num_data, str_data};
 use crate::xml::{esc, esc_attr, num};
 
 const CHART: &str = "style:chart-properties";
@@ -484,22 +484,8 @@ impl Writer<'_> {
         match s {
             Source::Values(v) => str_data("cat", &literal(v, false), self.wb, self.si),
             Source::Cells(f) => {
-                let own = ref_values(self.wb, self.si, f).unwrap_or_default();
-                let numbers = own.iter().any(|v| matches!(v, Value::Number(_))) && own.iter().all(|v| matches!(v, Value::Number(_) | Value::Empty));
-                if !numbers {
-                    let values = if let Some(Source::Cells(v)) = values { v.as_str() } else { "" };
-                    return cat_data(f, values, self.wb, self.si);
-                }
-                let first = self.wb.reference_areas(self.si, f).and_then(|a| a.first().copied());
-                let code = first.and_then(|(si, r)| {
-                    let sheet = self.wb.sheet(si)?;
-                    let at = r.iter().take(1000).find(|c| matches!(sheet.value(*c), Value::Number(_)))?;
-                    let style = sheet.cells.get(at)?.style;
-                    Some(self.wb.styles.get(style).num_fmt.as_str().to_string())
-                });
-                let general = "<c:formatCode>General</c:formatCode>";
-                let own = format!("<c:formatCode>{}</c:formatCode>", esc(code.as_deref().unwrap_or("General")));
-                num_data("cat", Some(f), None, self.wb, self.si).replacen(general, &own, 1)
+                let values = if let Some(Source::Cells(v)) = values { v.as_str() } else { "" };
+                categories(f, values, self.wb, self.si)
             }
         }
     }

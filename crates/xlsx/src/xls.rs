@@ -152,7 +152,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     // The overview comes first.
     report.warnings.insert(
         0,
-        "Imported from an Excel 97-2003 (.xls) workbook. Charts, form controls and PivotTables are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
+        "Imported from an Excel 97-2003 (.xls) workbook. Form controls and PivotTables are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
     );
     report.count_warnings();
     Ok((wb, report))

@@ -1036,6 +1036,24 @@ pub(crate) fn literal_text(n: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// `<c:cat>` of a series read from another format. Numbers, which are dates more often than not,
+/// keep their format.
+pub(crate) fn categories(f: &str, values: &str, wb: &Workbook, si: usize) -> String {
+    let own = ref_values(wb, si, f).unwrap_or_default();
+    let numbers = own.iter().any(|v| matches!(v, Value::Number(_))) && own.iter().all(|v| matches!(v, Value::Number(_) | Value::Empty));
+    if !numbers {
+        return cat_data(f, values, wb, si);
+    }
+    let code = wb.reference_areas(si, f).and_then(|a| a.first().copied()).and_then(|(si, r)| {
+        let sheet = wb.sheet(si)?;
+        let at = r.iter().take(1000).find(|c| matches!(sheet.value(*c), Value::Number(_)))?;
+        let style = sheet.cells.get(at)?.style;
+        Some(wb.styles.get(style).num_fmt.as_str().to_string())
+    });
+    let own = format!("<c:formatCode>{}</c:formatCode>", esc(code.as_deref().unwrap_or("General")));
+    num_data("cat", Some(f), None, wb, si).replacen("<c:formatCode>General</c:formatCode>", &own, 1)
+}
+
 /// `<c:cat>` of a series: a string reference, or a multi-level one (`multiLvlStrRef`) when the
 /// category range has more columns than a column of values (or more rows than a row of values:
 /// year beside month). Its cache lists the innermost level first, then each outer level with

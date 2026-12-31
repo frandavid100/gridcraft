@@ -106,10 +106,13 @@ struct Found<'a> {
     bytes: HashMap<u16, &'a [u8]>,
     /// The cells it is on, or its box in its group.
     cells: Option<[u16; 8]>,
+    /// Its corners over a chart, in four thousandths of it.
+    over: Option<[i32; 4]>,
     inside: Option<Area>,
     /// The units of the group it opens.
     units: Option<Area>,
     object: Option<u16>,
+    object_at: Option<usize>,
     text: Option<&'a Text>,
 }
 
@@ -158,8 +161,12 @@ fn found<'a>(body: &'a [u8], at: usize, d: &'a Drawing) -> Found<'a> {
                 let mut v = [0u16; 8];
                 let all = v.iter_mut().enumerate().all(|(i, slot)| u16_at(body, 2 + i * 2).map(|n| *slot = n).is_some());
                 f.cells = all.then_some(v);
+                f.over = (body.len() == 18).then(|| [2, 6, 10, 14].map(|at| u32_at(body, at).map_or(0, |v| v as i32)));
             }
-            0xF011 => f.object = d.objects.get(&(at + body.len())).copied(),
+            0xF011 => {
+                f.object = d.objects.get(&(at + body.len())).copied();
+                f.object_at = Some(at + body.len());
+            }
             0xF00D => f.text = d.texts.get(&(at + body.len())),
             _ => {}
         }
@@ -220,17 +227,42 @@ fn clean(text: &str) -> String {
 }
 
 /// Puts the shapes of `d` in the sheet, and its objects in their order. Gives how many shapes
-/// could not be read. `next` is the last object id taken.
-pub(crate) fn read(d: &Drawing, look: &Look<'_>, sheet: &mut Sheet, next: &mut u32) -> u32 {
-    let mut reader = Reader { d, look, sheet, next, left: MAX_SHAPES, order: vec![] };
+/// could not be read, and its charts: the place of their object in the drawing, the id each has got
+/// and where it goes. `next` is the last object id taken.
+pub(crate) fn read(d: &Drawing, look: &Look<'_>, sheet: &mut Sheet, next: &mut u32) -> (u32, Vec<(usize, u32, Anchor)>) {
+    let mut reader = Reader { d, look, sheet, next, left: MAX_SHAPES, order: vec![], charts: vec![], chart: None, drawn: vec![] };
     reader.level(&d.records, 0, None, 0);
-    let order = reader.order;
+    let Reader { order, charts, .. } = reader;
     let lost = d.shapes.saturating_sub(sheet.shapes.len() as u32);
     // An image that isn't in the list goes above, so with one the list says nothing sure.
-    if !sheet.shapes.is_empty() && sheet.images.iter().all(|i| order.contains(&i.id)) && !order.is_sorted() {
+    if sheet.images.iter().all(|i| order.contains(&i.id)) && !order.is_sorted() {
         sheet.stacking = order.into_iter().map(Stacked::Object).collect();
     }
-    lost
+    (lost, charts)
+}
+
+/// The shapes drawn over a chart of this size in pixels, as the part an `.xlsx` has for them, and
+/// how many are in it.
+pub(crate) fn over_chart(d: &Drawing, look: &Look<'_>, size: (f64, f64)) -> Option<(String, u32)> {
+    let (mut sheet, mut next) = (Sheet::new(String::new()), 0);
+    let (sheet, next) = (&mut sheet, &mut next);
+    let mut reader = Reader { d, look, sheet, next, left: MAX_SHAPES, order: vec![], charts: vec![], chart: Some(size), drawn: vec![] };
+    reader.level(&d.records, 0, None, 0);
+    if reader.drawn.is_empty() {
+        return None;
+    }
+    let mut s = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:userShapes xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:cdr=\"http://schemas.openxmlformats.org/drawingml/2006/chartDrawing\">",
+    );
+    for (n, (xml, a)) in (2..).zip(&reader.drawn) {
+        let corner = |x: f64, y: f64| format!("<cdr:x>{:.5}</cdr:x><cdr:y>{:.5}</cdr:y>", (x / size.0).clamp(0.0, 1.0), (y / size.1).clamp(0.0, 1.0));
+        let (from, to) = (corner(a.x.min(a.x + a.w), a.y.min(a.y + a.h)), corner(a.x.max(a.x + a.w), a.y.max(a.y + a.h)));
+        // Nothing inside of the text looks like a tag, so these are all of them.
+        let xml = xml.replace("<xdr:", "<cdr:").replace("</xdr:", "</cdr:").replacen(" id=\"0\"", &format!(" id=\"{n}\""), 1);
+        let _ = write!(s, "<cdr:relSizeAnchor><cdr:from>{from}</cdr:from><cdr:to>{to}</cdr:to>{xml}</cdr:relSizeAnchor>");
+    }
+    s.push_str("</c:userShapes>");
+    Some((s, reader.drawn.len() as u32))
 }
 
 struct Reader<'a> {
@@ -240,6 +272,10 @@ struct Reader<'a> {
     next: &'a mut u32,
     left: usize,
     order: Vec<u32>,
+    charts: Vec<(usize, u32, Anchor)>,
+    /// The size of the chart the drawing is over, and what is drawn on it.
+    chart: Option<(f64, f64)>,
+    drawn: Vec<(String, Area)>,
 }
 
 impl Reader<'_> {
@@ -265,6 +301,10 @@ impl Reader<'_> {
     fn place(&self, f: &Found<'_>, group: Option<Group>) -> Option<Area> {
         if let Some(inside) = f.inside {
             return Some(group?.put(inside));
+        }
+        if let Some((w, h)) = self.chart {
+            let [l, t, r, b] = f.over?.map(|v| f64::from(v) / 4000.0);
+            return Some(Area { x: l * w, y: t * h, w: (r - l) * w, h: (b - t) * h });
         }
         let [col1, dx1, row1, dy1, col2, dx2, row2, dy2] = f.cells?;
         // How far into its column, or its row, a corner is.
@@ -296,11 +336,28 @@ impl Reader<'_> {
             }
             return;
         }
+        if f.object == Some(0x05)
+            && let Some(at) = f.object_at
+            && let Some(area) = self.place(&f, group)
+        {
+            *self.next += 1;
+            self.order.push(*self.next);
+            self.charts.push((at, *self.next, self.anchor(area)));
+        }
         if !f.object.is_some_and(is_shape) {
             return;
         }
-        let made =
-            self.place(&f, group).filter(|_| self.left > 0 && f.kind != 201 && !f.flag(0x03BF, 0x02, false)).and_then(|area| self.made(&f, area));
+        let area = self.place(&f, group).filter(|_| self.left > 0 && f.kind != 201 && !f.flag(0x03BF, 0x02, false));
+        if self.chart.is_some() {
+            if let Some(area) = area
+                && let Some(xml) = self.xml(&f, area)
+            {
+                self.left -= 1;
+                self.drawn.push((xml, area));
+            }
+            return;
+        }
+        let made = area.and_then(|area| self.made(&f, area));
         let Some(shape) = made else { return };
         self.left -= 1;
         *self.next += 1;
@@ -308,23 +365,30 @@ impl Reader<'_> {
         self.sheet.shapes.push(Shape { id: *self.next, ..shape });
     }
 
-    fn made(&self, f: &Found<'_>, area: Area) -> Option<Shape> {
+    fn anchor(&self, area: Area) -> Anchor {
         // Where it starts, for one that a flip of its group turned inside out.
         let (x, y) = (area.x.min(area.x + area.w).max(0.0), area.y.min(area.y + area.h).max(0.0));
-        let (w, h) = (area.w.abs().min(1e7), area.h.abs().min(1e7));
         let (col, row) = (self.sheet.col_at(x), self.sheet.row_at(y));
-        let anchor = Anchor {
+        Anchor {
             cell: CellRef::new(row, col),
             dx: (x - self.sheet.col_left(col)) as f32,
             dy: (y - self.sheet.row_top(row)) as f32,
-            width: w as f32,
-            height: h as f32,
+            width: area.w.abs().min(1e7) as f32,
+            height: area.h.abs().min(1e7) as f32,
             mode: AnchorMode::MoveAndSize,
-        };
+        }
+    }
+
+    fn xml(&self, f: &Found<'_>, area: Area) -> Option<String> {
+        let (w, h) = (area.w.abs().min(1e7), area.h.abs().min(1e7));
         // The box of one that lies on its side is the one it takes then.
         let on_its_side = (45.0..135.0).contains(&(f.turn() % 180.0));
         let size = if on_its_side { (h, w) } else { (w, h) };
-        let xml = xml(f, size, self.look)?;
+        xml(f, size, self.look)
+    }
+
+    fn made(&self, f: &Found<'_>, area: Area) -> Option<Shape> {
+        let (xml, anchor) = (self.xml(f, area)?, self.anchor(area));
         let object = shape_of(&xml, anchor)?;
         Some(Shape { source: Keeper::made(&xml, &object), ..object })
     }
@@ -460,6 +524,28 @@ fn fill(f: &Found<'_>, straight: bool, look: &Look<'_>) -> String {
         }
         _ => format!("<a:solidFill>{front}</a:solidFill>"),
     }
+}
+
+/// The fill that the properties of an Office drawing say, as a chart keeps the ones its own records
+/// have no place for. `None` when it is of one colour.
+pub(crate) fn gradient(records: &[u8], look: &Look<'_>) -> Option<String> {
+    let mut f = Found::default();
+    for (kind, id, body, _) in children(records, 0) {
+        if matches!(id, 0xF00B | 0xF122) {
+            properties(body, usize::from(kind >> 4), &mut f);
+        }
+    }
+    // Excel 2007 and later say here the colour of a plain one, as the older record has only those of
+    // the palette.
+    let plain = f.value(0x0180) == Some(0) && f.value(0x0181).is_some_and(|c| matches!(c >> 24, 0 | 2)) && f.flag(0x01BF, 0x10, true);
+    (plain || matches!(f.value(0x0180), Some(4..=7))).then(|| fill(&f, false, look))
+}
+
+/// A pattern of two colours.
+pub(crate) fn pattern(preset: &str, front: u32, back: u32) -> String {
+    format!(
+        "<a:pattFill prst=\"{preset}\"><a:fgClr><a:srgbClr val=\"{front:06X}\"/></a:fgClr><a:bgClr><a:srgbClr val=\"{back:06X}\"/></a:bgClr></a:pattFill>"
+    )
 }
 
 fn outline(f: &Found<'_>, letters: bool, look: &Look<'_>) -> String {
@@ -930,7 +1016,7 @@ mod tests {
         fn read(&self) -> (Sheet, u32) {
             let mut sheet = Sheet::new("Sheet1");
             let fonts = [Font { bold: true, ..Font::default() }, Font { name: "Arial".into(), color: Color::Rgb(0xFF), ..Font::default() }];
-            let lost = read(&self.0, &Look { fonts: &fonts, palette: &[0, 0, 0xFF_0000] }, &mut sheet, &mut 7);
+            let (lost, _) = read(&self.0, &Look { fonts: &fonts, palette: &[0, 0, 0xFF_0000] }, &mut sheet, &mut 7);
             (sheet, lost)
         }
     }
