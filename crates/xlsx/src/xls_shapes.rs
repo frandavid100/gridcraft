@@ -619,10 +619,19 @@ fn decorative(s: &mut String, text: &str, f: &Found<'_>, size: (f64, f64), look:
 }
 
 fn written(s: &mut String, t: &Text, f: &Found<'_>, look: &Look<'_>) {
+    let (across, down) = (t.flags >> 1 & 7, t.flags >> 4 & 7);
     let mut body = String::new();
-    for (id, name, usual) in [(0x0081, "lIns", 91_440), (0x0082, "tIns", 45_720), (0x0083, "rIns", 91_440), (0x0084, "bIns", 45_720)] {
-        if let Some(inset) = f.signed(id).filter(|v| *v != usual) {
-            body.push_str(&format!(" {name}=\"{inset}\""));
+    if f.flag(0x00BF, 0x08, false) {
+        // Automatic margins: the narrow ones Excel has always had, only on the sides the text is by.
+        let side = |by: bool, inset: i32| if by { inset } else { 0 };
+        let (l, r) = (side(across != 3, 27_432), side(matches!(across, 2..=4), 27_432));
+        let (t, b) = (side(down != 3, 22_860), side(matches!(down, 2..=4), 22_860));
+        body.push_str(&format!(" lIns=\"{l}\" tIns=\"{t}\" rIns=\"{r}\" bIns=\"{b}\""));
+    } else {
+        for (id, name, usual) in [(0x0081, "lIns", 91_440), (0x0082, "tIns", 45_720), (0x0083, "rIns", 91_440), (0x0084, "bIns", 45_720)] {
+            if let Some(inset) = f.signed(id).filter(|v| *v != usual) {
+                body.push_str(&format!(" {name}=\"{inset}\""));
+            }
         }
     }
     if f.value(0x0085) == Some(2) {
@@ -633,13 +642,13 @@ fn written(s: &mut String, t: &Text, f: &Found<'_>, look: &Look<'_>) {
         Some(2) => body.push_str(" vert=\"vert270\""),
         _ => {}
     }
-    let align = match t.flags >> 1 & 7 {
+    let align = match across {
         2 => "ctr",
         3 => "r",
         4 => "just",
         _ => "l",
     };
-    let anchor = match t.flags >> 4 & 7 {
+    let anchor = match down {
         2 => "ctr",
         3 => "b",
         _ => "t",
@@ -1057,6 +1066,21 @@ mod tests {
         }
         let second = xml_of(&sheet.shapes[1]);
         assert!(second.contains("</a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln>"), "{second}");
+    }
+
+    #[test]
+    fn automatic_margins_are_narrow_and_only_where_the_text_is() {
+        for (flags, inset) in [
+            (0x12, "lIns=\"27432\" tIns=\"22860\" rIns=\"0\" bIns=\"0\""),
+            (0x24, "lIns=\"27432\" tIns=\"22860\" rIns=\"27432\" bIns=\"22860\""),
+            (0x36, "lIns=\"0\" tIns=\"0\" rIns=\"27432\" bIns=\"22860\""),
+        ] {
+            let mut made = Made::default();
+            let content = shape(202, 0x0A00, &[options(&[(0x00BF, 0x0008_0008)], &[]), cells([1, 0, 1, 0, 3, 0, 4, 0])]);
+            made.put(content, 6, Some(Text { text: "One".into(), runs: vec![(0, 0)], flags }));
+            let (sheet, _) = made.read();
+            assert!(xml_of(&sheet.shapes[0]).contains(inset), "{}", xml_of(&sheet.shapes[0]));
+        }
     }
 
     #[test]
