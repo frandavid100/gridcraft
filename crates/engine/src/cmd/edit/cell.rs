@@ -77,7 +77,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     // formatted as a percentage is a percent (3 -> 3%); smaller numbers are taken as fractions.
     if parsed.format.is_none()
         && !input.contains('%')
-        && wb.styles.get(style).num_fmt.as_str().ends_with('%')
+        && crate::display::number_format(wb.styles.get(style).num_fmt.as_str()).is_percent()
         && let Value::Number(n) = parsed.value
         && n.abs() >= 1.0
     {
@@ -426,4 +426,24 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(Json::Null)
     })
+}
+
+#[cfg(test)]
+mod percent_tests {
+    use crate::Session;
+    use serde_json::json;
+
+    /// A percentage is what the format makes of the number, not the sign its code ends with.
+    #[test]
+    fn a_number_typed_into_a_percentage_is_one() {
+        for (format, input, value) in [("0.0\\%", "7.7", 7.7), ("0.0\"%\"", "7.7", 7.7), ("0%_)", "15", 0.15), ("0%", "15", 0.15)] {
+            let mut s = Session::new();
+            s.execute("file.new", json!({})).unwrap();
+            s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+            s.execute("home.numberFormat", json!({"range": "A1", "format": format})).unwrap();
+            s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+            let at = gridcraft_core::CellRef::new(0, 0);
+            assert_eq!(s.doc().unwrap().wb.sheets[0].value(at), gridcraft_core::Value::Number(value), "{format}");
+        }
+    }
 }

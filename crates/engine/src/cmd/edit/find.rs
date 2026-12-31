@@ -120,7 +120,7 @@ fn source_text(wb: &Workbook, sh: &Sheet, c: CellRef) -> String {
     if cell.formula.is_some() || cell.py.is_some() {
         return sh.input_text(c);
     }
-    if wb.styles.get(cell.style).num_fmt.as_str().ends_with('%') {
+    if crate::display::number_format(wb.styles.get(cell.style).num_fmt.as_str()).is_percent() {
         // Without the digits the multiplication adds.
         let percent = format!("{:.14e}", n * 100.0).parse::<f64>().unwrap_or(n * 100.0);
         if (percent / 100.0 - n).abs() <= n.abs() * 1e-14 {
