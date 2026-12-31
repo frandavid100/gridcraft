@@ -320,6 +320,7 @@ impl Calc {
         self.spill_errors.clear();
         let mut names = NameCache::default();
         self.name_charges.clear();
+        self.graph.reserve(wb.sheets.iter().flat_map(|s| s.cells.iter()).filter(|(_, c)| c.formula.is_some()).count());
         for (si, sheet) in wb.sheets.iter().enumerate() {
             for (c, cell) in sheet.cells.iter() {
                 if cell.value == Value::Error(CellError::Spill) {

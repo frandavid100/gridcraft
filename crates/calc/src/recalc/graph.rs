@@ -216,6 +216,45 @@ impl<T: Copy + Ord> Intervals<T> {
     }
 }
 
+/// The formulas that read one cell. Most cells have a single one, kept in place: a set of its own
+/// for each would be the largest part of the graph.
+#[derive(Clone, Debug)]
+enum Readers {
+    One(Key),
+    Many(Box<HashSet<Key>>),
+}
+
+impl Readers {
+    fn insert(&mut self, k: Key) {
+        match self {
+            Readers::One(only) if *only == k => {}
+            Readers::One(only) => *self = Readers::Many(Box::new([*only, k].into_iter().collect())),
+            Readers::Many(all) => {
+                all.insert(k);
+            }
+        }
+    }
+
+    /// Whether none is left.
+    fn remove(&mut self, k: &Key) -> bool {
+        match self {
+            Readers::One(only) => only == k,
+            Readers::Many(all) => {
+                all.remove(k);
+                all.is_empty()
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Key> + '_ {
+        let (one, many) = match self {
+            Readers::One(only) => (Some(*only), None),
+            Readers::Many(all) => (None, Some(all.iter().copied())),
+        };
+        one.into_iter().chain(many.into_iter().flatten())
+    }
+}
+
 /// Range-index entries one dependency walk has already listed (see [`Graph::dependents_untaken`]).
 #[derive(Default)]
 pub(super) struct Taken {
@@ -227,7 +266,7 @@ pub(super) struct Taken {
 pub struct Graph {
     pub(super) nodes: HashMap<Key, Node>,
     /// single cell → dependents
-    cell_deps: HashMap<Key, HashSet<Key>>,
+    cell_deps: HashMap<Key, Readers>,
     /// (sheet, col) → row intervals of the ranges (up to `WIDE` columns) that cover the column
     col_deps: HashMap<(usize, u32), Intervals<Key>>,
     /// sheet → row intervals of wider ranges, with their columns: (first, last, dependent)
@@ -247,6 +286,11 @@ impl Graph {
     }
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    /// Makes room for `n` more formulas.
+    pub(super) fn reserve(&mut self, n: usize) {
+        self.nodes.reserve(n);
     }
 
     /// Index entries of a formula's precedents, without duplicates: single cells, column
@@ -277,7 +321,7 @@ impl Graph {
         self.remove(k);
         let (cells, cols, wide) = Self::entries(&node.areas);
         for c in cells {
-            self.cell_deps.entry(c).or_default().insert(k);
+            self.cell_deps.entry(c).and_modify(|v| v.insert(k)).or_insert(Readers::One(k));
         }
         for (s, c, r0, r1) in cols {
             self.col_deps.entry((s, c)).or_default().insert(r0, r1, k);
@@ -298,8 +342,7 @@ impl Graph {
         let (cells, cols, wide) = Self::entries(&old.areas);
         for c in cells {
             if let Some(v) = self.cell_deps.get_mut(&c) {
-                v.remove(&k);
-                if v.is_empty() {
+                if v.remove(&k) {
                     self.cell_deps.remove(&c);
                 }
             }
@@ -349,7 +392,7 @@ impl Graph {
     /// Formulas that read cell `c` of `sheet`.
     pub fn dependents(&self, sheet: usize, c: CellRef, out: &mut Vec<Key>) {
         if let Some(v) = self.cell_deps.get(&(sheet, c)) {
-            out.extend(v.iter().copied());
+            out.extend(v.iter());
         }
         if let Some(v) = self.col_deps.get(&(sheet, c.col)) {
             v.query(c.row, c.row, &mut |k| out.push(*k));
@@ -369,7 +412,7 @@ impl Graph {
     /// graph must not change while `taken` is in use.
     pub(super) fn dependents_untaken(&self, sheet: usize, c: CellRef, taken: &mut Taken, out: &mut Vec<Key>) {
         if let Some(v) = self.cell_deps.get(&(sheet, c)) {
-            out.extend(v.iter().copied());
+            out.extend(v.iter());
         }
         if let Some(v) = self.col_deps.get(&(sheet, c.col)) {
             v.query_untaken(c.row, c.row, taken.cols.entry((sheet, c.col)).or_default(), &mut |k| {
@@ -394,13 +437,13 @@ impl Graph {
         if range.count() <= 4096 {
             for c in range.iter() {
                 if let Some(v) = self.cell_deps.get(&(sheet, c)) {
-                    out.extend(v.iter().copied());
+                    out.extend(v.iter());
                 }
             }
         } else {
             for ((s, c), v) in &self.cell_deps {
                 if *s == sheet && range.contains(*c) {
-                    out.extend(v.iter().copied());
+                    out.extend(v.iter());
                 }
             }
         }

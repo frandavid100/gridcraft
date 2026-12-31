@@ -396,6 +396,11 @@ impl DocState {
         calc.rebuild(&wb);
         Self::with_calc(wb, calc, path, title, trust)
     }
+    /// A workbook just opened that `calc` has calculated ([`Calc::recalc_opened`]): its graph is the
+    /// document's, so it isn't built again.
+    pub fn opened(wb: Workbook, calc: Calc, path: Option<String>, title: String, trust: Trust) -> DocState {
+        Self::with_calc(wb, calc, path, title, trust)
+    }
     fn with_calc(mut wb: Workbook, calc: Calc, path: Option<String>, title: String, trust: Trust) -> DocState {
         // Equations arrive without a layout (files never store one); painting reads only the cache.
         wb.refresh_equations();
