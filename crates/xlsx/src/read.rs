@@ -102,7 +102,7 @@ impl SheetNames {
     /// A valid name for the `i`-th sheet based on `name`, not yet taken; it is recorded as taken.
     pub(crate) fn unique(&mut self, name: &str, i: usize) -> String {
         let mut base: String = name.chars().filter(|c| !matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']')).take(31).collect();
-        if base.trim().is_empty() {
+        if base.is_empty() {
             base = format!("Sheet{}", i + 1);
         }
         if self.taken.insert(base.to_ascii_lowercase()) {
