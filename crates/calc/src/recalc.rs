@@ -1005,12 +1005,15 @@ impl Calc {
         &mut self,
         wb: &mut Workbook,
         dirty: &[Key],
-        results: HashMap<Key, Value>,
+        mut results: HashMap<Key, Value>,
         spills: &HashMap<Key, std::sync::Arc<Array>>,
     ) -> Vec<Key> {
         let mut spill_changes = Vec::new();
         let mut freed = Vec::new();
-        for (key, value) in results {
+        // As the cells lie in memory, then any other calculated on the way.
+        let mut inside: Vec<_> = dirty.iter().filter_map(|k| results.remove(k).map(|value| (*k, value))).collect();
+        inside.extend(results);
+        for (key, value) in inside {
             let Some(sheet) = wb.sheet_mut(key.0) else { continue };
             if let Some(cell) = sheet.cells.get_mut(key.1) {
                 if value == Value::Error(CellError::Spill) {
