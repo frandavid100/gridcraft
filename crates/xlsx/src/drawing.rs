@@ -208,7 +208,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     let direct = anchors.len();
     let mut stacking: Vec<(usize, Stacked)> = vec![];
     for (n, (child, craft_a)) in anchors.into_iter().chain(alt_anchors.iter().map(|(i, a)| (*i, a))).enumerate() {
-        let whole = n < direct && craft_a.object.name != "mc:AlternateContent";
+        // A picture of the camera tool stands in an alternative that has nothing to fall back to.
+        let whole = n < direct && craft_a.object.name != "mc:AlternateContent" || source::is_camera(&craft_a.object);
         let before = object_count(sheet);
         let (ids, was_kept) = (cx.object_ids(), kept.contains_key(&child));
         let anchor = placement_to_anchor(&craft_a.placement, sheet);
@@ -825,7 +826,9 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], kept: Vec<O
                 Obj::Image(img, rid) => (&img.anchor, k.picture_anchor(img, rid, id)),
                 Obj::Chart(..) => continue,
             };
-            items.push(CraftItem::Anchor(CraftAnchor { placement: to_placement(sheet, anchor), object, client_data }));
+            let camera = source::is_camera(&object);
+            let anchor = CraftAnchor { placement: to_placement(sheet, anchor), object, client_data };
+            items.push(if camera { CraftItem::Other(source::for_newer(&anchor)) } else { CraftItem::Anchor(anchor) });
             continue;
         }
         match o {

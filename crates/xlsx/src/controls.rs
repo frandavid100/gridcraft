@@ -529,8 +529,12 @@ pub struct ReadControls {
 
 /// Whether a VML shape the sheet doesn't list is a control that only pass-through can keep: it
 /// has client data that is neither a note (GridCraft writes notes) nor an embedded object's
-/// picture (`Pict`, which means nothing without its sheet entry).
+/// picture (`Pict`, which means nothing without its sheet entry, except the camera tool's: the
+/// sheet's drawing names it).
 fn unlisted_kept(shape: &El) -> bool {
+    if shape.child("ClientData").is_some_and(|d| d.child("Camera").is_some()) {
+        return true;
+    }
     object_type_of(shape).is_some_and(|t| !t.eq_ignore_ascii_case("note") && !t.eq_ignore_ascii_case("pict"))
 }
 

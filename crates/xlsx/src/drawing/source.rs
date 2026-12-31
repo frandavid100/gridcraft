@@ -88,6 +88,22 @@ pub fn hidden(object: &El) -> Option<Hidden> {
     Some(if own.descendants().any(|e| e.local() == "compatExt") { Hidden::Control } else { Hidden::Object })
 }
 
+/// Whether the object is a picture of the camera tool: it shows some cells, as they are now.
+pub fn is_camera(object: &El) -> bool {
+    object.name == "xdr:pic" && object.descendants().any(|e| e.name == "a14:cameraTool")
+}
+
+/// The alternative that keeps `anchor` for the versions that know what it has (`a14`).
+pub fn for_newer(anchor: &CraftAnchor) -> El {
+    let mut choice = El::new("mc:Choice");
+    choice.set_attr("Requires", "a14");
+    choice.push(anchor.to_el());
+    let mut alternatives = El::new("mc:AlternateContent");
+    alternatives.push(choice);
+    alternatives.push(El::new("mc:Fallback"));
+    alternatives
+}
+
 fn rel_ids(e: &El) -> impl Iterator<Item = &str> {
     e.attrs.iter().filter(|(k, v)| k.starts_with("r:") && !v.is_empty()).map(|(_, v)| v.as_str())
 }

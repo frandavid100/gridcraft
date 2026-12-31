@@ -296,3 +296,42 @@ fn diagrams_are_kept_and_shown() {
     let saved = write_xlsx(&shown(&bytes)).unwrap();
     shown(&write_xlsx(&shown(&saved)).unwrap());
 }
+
+/// A picture of the camera tool: the drawing has it only for newer versions, with the cells it
+/// shows, and the sheet's VML drawing has it for the others.
+#[test]
+fn a_camera_picture_still_shows_its_cells() {
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let ext = r#"<xdr:cNvPicPr><a:extLst><a:ext uri="{84589F7E-364E-4C9E-8A38-B11213B215E9}"><a14:cameraTool cellRange="$A$1:$A$2" spid="_x0000_s1030"/></a:ext></a:extLst></xdr:cNvPicPr>"#;
+    let camera = anchored(&PICTURE.replace("<xdr:cNvPicPr/>", ext));
+    let drawing = format!(
+        r#"{HEAD}<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">{camera}</mc:Choice><mc:Fallback/></mc:AlternateContent></xdr:wsDr>"#
+    );
+    let rels = [("rId2", "hyperlink", "https://example.org/"), ("rId3", "image", "../media/image1.png")];
+    let sheet = format!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{kind}"><sheetData><row r="1"><c r="A1"><v>4</v></c></row></sheetData><drawing r:id="rId1"/><legacyDrawing r:id="rId2"/></worksheet>"#
+    );
+    let sheet_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{kind}/drawing" Target="../drawings/drawing1.xml"/><Relationship Id="rId2" Type="{kind}/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/></Relationships>"#
+    );
+    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s1030" type="#_x0000_t75"><x:ClientData ObjectType="Pict"><x:FmlaPict>$A$1:$A$2</x:FmlaPict><x:Camera/></x:ClientData></v:shape></xml>"##;
+    let more =
+        [("xl/worksheets/sheet1.xml", sheet), ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels), ("xl/drawings/vmlDrawing1.vml", vml.to_string())];
+    let mut bytes = with_parts(&package(&format!("{kind}/officeDocument"), &drawing, &rels), &more);
+    for _ in 0..2 {
+        let (wb, _) = read_xlsx(&bytes).unwrap();
+        let sheet = wb.sheet(0).unwrap();
+        assert_eq!((sheet.images.len(), sheet.kept_objects.len()), (1, 0));
+        bytes = write_xlsx(&wb).unwrap();
+        let mut p = Package::open(&bytes).unwrap();
+        let mut all = |end: &str| -> String {
+            let names = p.names().into_iter().filter(|n| n.ends_with(end)).collect::<Vec<_>>();
+            names.iter().map(|n| String::from_utf8(p.read(n).unwrap().unwrap()).unwrap()).collect()
+        };
+        let drawing = all("drawings/drawing1.xml");
+        has(&drawing, &["<mc:Choice Requires=\"a14\"><xdr:twoCellAnchor", "cameraTool cellRange=\"$A$1:$A$2\"", "xmlns:a14="]);
+        assert_eq!(drawing.matches("<xdr:pic>").count(), 1);
+        has(&all(".vml"), &["<x:FmlaPict>$A$1:$A$2</x:FmlaPict>", "<x:Camera/>"]);
+        has(&all("sheet1.xml"), &["<legacyDrawing "]);
+    }
+}
