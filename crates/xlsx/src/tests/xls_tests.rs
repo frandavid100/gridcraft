@@ -305,7 +305,8 @@ fn reads_values_formulas_formats_and_layout() {
         assert_eq!(sniff(&bytes), Format::Xls);
         let (wb, report) = read_xls(&bytes).unwrap();
         assert!(report.warnings[0].contains("Excel 97-2003"), "{:?}", report.warnings);
-        assert!(report.warnings.iter().any(|w| w.contains("Chart sheets")));
+        // The chart sheet.
+        assert_eq!(report.left_out.get(&crate::LeftOut::Charts), Some(&1));
         assert_eq!(wb.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Sheet1", "Data"]);
         assert_values_roundtrip(&wb);
         assert_formula_roundtrip(&wb);

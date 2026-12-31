@@ -46,6 +46,7 @@ pub mod testing;
 mod theme;
 mod write;
 mod xls;
+mod xls_more;
 mod xlsb;
 mod xml;
 
@@ -213,7 +214,7 @@ impl LeftOut {
 pub struct ReadReport {
     pub warnings: Vec<String>,
     /// How many of each thing the file has that were left out: the same that `warnings` says in
-    /// words, for an app to say in its own. The ODS and the CSV readers count.
+    /// words, for an app to say in its own. The ODS, the XLS and the CSV readers count.
     pub left_out: std::collections::BTreeMap<LeftOut, u32>,
     /// A CSV read: how many records the text has and the most fields one of them has, blank ones
     /// included, which a paste covers. The sheet's used range holds only the non-empty cells.

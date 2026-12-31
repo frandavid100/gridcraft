@@ -10,12 +10,12 @@
 use std::sync::Arc;
 
 use craft_xls as x;
-use gridcraft_core::{CellError, CellRef, DateSystem, RangeRef, Value};
+use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::style::Protection;
 use gridcraft_model::{
-    Alignment, BorderLine, BorderStyle, Borders, CalcMode, CalcSettings, Cell, CfOperator, Color, DefinedName, ErrorStyle, Fill, Font, Formula,
-    HAlign, LineInfo, NumFmt, PatternType, Sheet, Style, StyleId, StyleTable, Underline, VAlign, Validation, ValidationKind, VertAlign, Visibility,
-    Workbook,
+    Alignment, Anchor, AnchorMode, AutoFilter, BorderLine, BorderStyle, Borders, CalcMode, CalcSettings, Cell, CfOperator, CfRule, Color, Comment,
+    CondFormat, DefinedName, ErrorStyle, Fill, Font, Formula, HAlign, Image, LineIndex, LineInfo, NumFmt, PatternType, Sheet, Style, StyleId,
+    StyleTable, Underline, VAlign, Validation, ValidationKind, VertAlign, Visibility, Workbook,
 };
 
 use crate::tables::{col_width_to_px, pt_to_px};
@@ -63,20 +63,15 @@ fn warning(w: &x::Warning) -> String {
     match w {
         W::ShortFormatting => "Some cell formatting records were shorter than expected; the formatting present was kept.".into(),
         W::ShortNumberFormat => "Some number formats were shorter than their declared length; the characters present were kept.".into(),
-        W::ChartSheet => "Chart sheets in .xls files are not imported yet and were skipped.".into(),
         W::MacroSheet => "Excel 4.0 macro sheets were skipped.".into(),
         W::OtherSheet => "VBA modules and other non-worksheet sheets were skipped.".into(),
         W::DialogSheet => "Dialog sheets and unreadable sheets were skipped.".into(),
         W::MissingSharedString => "Some cells refer to missing shared strings and were left empty.".into(),
         W::DataTable => "What-if data tables are not supported; their values were kept.".into(),
         W::DamagedObjects => "Some comments or drawing objects in .xls files could not be read and were skipped.".into(),
-        W::Charts => "Charts in .xls files are not imported yet.".into(),
-        W::PicturesSkipped => "Some pictures in .xls files were skipped.".into(),
         W::ConditionalFormattingSkipped | W::ConditionalFormatting12 => "Some conditional formatting in .xls files was not imported.".into(),
         W::DataValidationSkipped => "Some data validation rules in .xls files could not be read and were skipped.".into(),
         W::DataValidationIgnored => "Some data validation records in .xls files were ignored, as Excel ignores them: they have no DVal record before them, or come after the number of rules it gives.".into(),
-        W::Hyperlinks => "Hyperlinks in .xls files are not imported yet.".into(),
-        W::PivotTables => "PivotTables in .xls files are not imported yet; their values were kept.".into(),
         W::CellsOutsideGrid(n) => format!("{n} cells outside the grid were skipped."),
         W::FormulaKept(why) => format!("Some formulas use {why}; their saved results were kept as values."),
         W::NameSkipped(why) => format!("Some defined names use {why} and were skipped."),
@@ -90,7 +85,11 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     let read = x::read_with(bytes, limits).map_err(error)?;
     let book = read.workbook;
     let mut report = ReadReport::default();
-    for w in &read.warnings {
+    // What the second pass reads or counts (see `xls_more`) is not worth a warning here.
+    let counted = |w: &x::Warning| {
+        matches!(w, x::Warning::Hyperlinks | x::Warning::Charts | x::Warning::ChartSheet | x::Warning::PivotTables | x::Warning::PicturesSkipped)
+    };
+    for w in read.warnings.iter().filter(|w| !counted(w)) {
         report.warn(warning(w));
     }
 
@@ -112,24 +111,20 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
         }
         names.push(&s.name);
     }
-    let mut unparsed = false;
+    let mut unparsed = 0;
+    let mut objects = 0;
     for s in &book.sheets {
-        // Report rules craft-xls kept that the adapter cannot represent. craft-xls already warns
-        // about records it could not decode.
-        for (dropped, skipped) in [
-            (!s.conditional_formats.is_empty(), x::Warning::ConditionalFormattingSkipped),
-            (s.validations.iter().any(|v| validation_of(v).is_none()), x::Warning::DataValidationSkipped),
-        ] {
-            if dropped {
-                report.warn(warning(&skipped));
-            }
+        // A rule craft-xls kept that the adapter cannot represent. craft-xls already warns about
+        // records it could not decode.
+        if s.validations.iter().any(|v| validation_of(v).is_none()) {
+            report.warn(warning(&x::Warning::DataValidationSkipped));
         }
-        let sheet = sheet_of(s, &styles, wb.digit_width(), &mut unparsed);
+        let mut sheet = sheet_of(s, &styles, wb.digit_width(), &mut unparsed);
+        pictures(s, &mut sheet, &mut objects);
         wb.sheets.push(Arc::new(sheet));
     }
-    if unparsed {
-        report.warn("Some formulas use syntax GridCraft can't parse yet; their saved results were kept as values.");
-    }
+    report.leave(crate::LeftOut::Formulas, unparsed);
+    crate::xls_more::complete(bytes, &mut wb, &mut report);
     wb.calc = calc_of(&book.calc, &mut report);
     wb.calc.precision_as_displayed = book.precision_as_displayed;
     wb.names_mut().extend(book.names.iter().map(|n| DefinedName {
@@ -150,8 +145,9 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     // The overview comes first.
     report.warnings.insert(
         0,
-        "Imported from an Excel 97-2003 (.xls) workbook: values, formulas, cell formatting, merged cells, column widths, row heights, defined names and data validation were read. Charts, pictures, comments and other features are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
+        "Imported from an Excel 97-2003 (.xls) workbook. Charts, shapes, form controls and PivotTables are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
     );
+    report.count_warnings();
     Ok((wb, report))
 }
 
@@ -194,9 +190,9 @@ fn calc_of(c: &x::Calc, report: &mut ReadReport) -> CalcSettings {
     calc
 }
 
-/// One worksheet. `unparsed` is set when a formula's text is one GridCraft can't parse: the cell
-/// keeps its saved result.
-fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut bool) -> Sheet {
+/// One worksheet. `unparsed` counts the formulas whose text GridCraft can't parse: their cells
+/// keep the saved result.
+fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut u32) -> Sheet {
     let style = |f: Option<u16>| f.and_then(|i| styles.get(usize::from(i)).copied()).unwrap_or(StyleId::DEFAULT);
     let mut sheet = Sheet::new(&s.name);
     sheet.visibility = match s.visibility {
@@ -208,7 +204,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut bool) -
         let formula = c.formula.as_ref().and_then(|f| {
             let mut parsed = Formula::new(&f.text);
             if parsed.expr.is_none() {
-                *unparsed = true;
+                *unparsed += 1;
                 return None;
             }
             // A one-cell Ctrl+Shift+Enter array keeps its range, as when an .xlsx is read: it
@@ -270,6 +266,24 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut bool) -
         sheet.show_zeros = v.show_zeros;
         sheet.right_to_left = v.right_to_left;
     }
+    for n in &s.notes {
+        let comment = Comment {
+            uid: Default::default(),
+            author: n.author.clone(),
+            text: n.text.clone(),
+            replies: vec![],
+            other_threads: vec![],
+            threaded: false,
+            resolved: false,
+            visible: n.visible,
+            dates: vec![],
+            note_box: None,
+            preserved_note_text: None,
+        };
+        sheet.comments.insert(cell_ref(n.cell), comment);
+    }
+    sheet.cond_formats = s.conditional_formats.iter().zip(1..).map(|(c, priority)| cond_format_of(c, priority)).collect();
+    sheet.autofilter = s.autofilter.map(|r| AutoFilter { range: range(r), criteria: vec![] });
     sheet.validations = s.validations.iter().filter_map(validation_of).collect();
     if let Some(text) = &s.print_area {
         sheet.print.print_area = crate::read::parse_print_area(text);
@@ -280,6 +294,100 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut bool) -
         sheet.print.title_cols = cols;
     }
     sheet
+}
+
+/// The pictures of a sheet, from the lowest to the topmost.
+fn pictures(s: &x::Sheet, sheet: &mut Sheet, objects: &mut u32) {
+    if s.pictures.is_empty() {
+        return;
+    }
+    let cols = LineIndex::new(&sheet.cols, sheet.default_col_width, MAX_COLS);
+    let rows = LineIndex::new(&sheet.rows, sheet.default_row_height, MAX_ROWS);
+    for p in &s.pictures {
+        let a = p.anchor;
+        // How far into its column, or its row, a corner is.
+        let place = |index: &LineIndex, line: u16, part: u16, of: f64| {
+            let (start, end) = (index.start(line.into()), index.start(u32::from(line) + 1));
+            (start, (end - start) * (f64::from(part) / of).min(1.0))
+        };
+        let ((x, dx), (y, dy)) = (place(&cols, a.col1, a.dx1, 1024.0), place(&rows, a.row1, a.dy1, 256.0));
+        let ((x2, dx2), (y2, dy2)) = (place(&cols, a.col2, a.dx2, 1024.0), place(&rows, a.row2, a.dy2, 256.0));
+        *objects += 1;
+        sheet.images.push(Image {
+            id: *objects,
+            anchor: Anchor {
+                cell: CellRef::new(a.row1.into(), a.col1.into()),
+                dx: dx as f32,
+                dy: dy as f32,
+                width: (x2 + dx2 - x - dx).max(1.0) as f32,
+                height: (y2 + dy2 - y - dy).max(1.0) as f32,
+                mode: AnchorMode::MoveAndSize,
+            },
+            data: p.data.clone(),
+            mime: p.mime.to_string(),
+            alt: String::new(),
+            source: Default::default(),
+        });
+    }
+}
+
+/// A conditional format. Excel 2003 looked at no rule after the first that was true;
+/// `xls_more` says it where a later Excel wrote otherwise.
+fn cond_format_of(c: &x::ConditionalFormat, priority: u32) -> CondFormat {
+    let style = Box::new(differential(&c.format));
+    let rule = match &c.rule {
+        x::ConditionRule::CellIs { operator, formula1, formula2 } => {
+            CfRule::CellIs { op: operator_of(*operator), a: formula1.clone(), b: formula2.clone(), style }
+        }
+        x::ConditionRule::Expression { formula } => CfRule::Expression { formula: formula.clone(), style },
+    };
+    CondFormat { ranges: c.ranges.iter().map(|r| range(*r)).collect(), rule, priority, stop_if_true: true }
+}
+
+/// What a conditional format sets, as the model has it: the parts it leaves alone are the default
+/// ones, and `dxf_stated` tells those it sets to the default.
+fn differential(d: &x::DifferentialFormat) -> Style {
+    let mut s = Style::default();
+    s.font.bold = d.bold == Some(true);
+    s.font.italic = d.italic == Some(true);
+    s.font.strike = d.strike == Some(true);
+    s.font.underline = d.underline.map(underline).unwrap_or_default();
+    s.font.color = d.font_color.map(color).unwrap_or_default();
+    s.dxf_stated.bold = d.bold == Some(false);
+    s.dxf_stated.italic = d.italic == Some(false);
+    s.dxf_stated.strike = d.strike == Some(false);
+    s.dxf_stated.underline = d.underline.map(underline) == Some(Underline::None);
+    if let Some(code) = &d.number_format {
+        s.num_fmt = NumFmt::new(code);
+    }
+    let side = |l: Option<x::BorderLine>| l.map(line).unwrap_or_default();
+    s.borders = Borders { left: side(d.left), right: side(d.right), top: side(d.top), bottom: side(d.bottom), ..Borders::default() };
+    if let Some(f) = d.fill {
+        let (fg, bg) = (f.fg.map(color).unwrap_or_default(), f.bg.map(color).unwrap_or_default());
+        s.fill = match f.pattern.map(pattern) {
+            // A solid one has its colour in the background.
+            None | Some(PatternType::Solid) => match if bg == Color::Auto { fg } else { bg } {
+                Color::Auto if f.pattern.is_none() => Fill::default(),
+                c => Fill::solid(c),
+            },
+            Some(PatternType::None) => Fill::default(),
+            Some(pattern) => Fill { pattern, fg, bg, gradient: None },
+        };
+    }
+    s
+}
+
+fn operator_of(o: x::Operator) -> CfOperator {
+    match o {
+        x::Operator::NotBetween => CfOperator::NotBetween,
+        x::Operator::Equal => CfOperator::Equal,
+        x::Operator::NotEqual => CfOperator::NotEqual,
+        x::Operator::Greater => CfOperator::Greater,
+        x::Operator::Less => CfOperator::Less,
+        x::Operator::GreaterOrEqual => CfOperator::GreaterOrEqual,
+        x::Operator::LessOrEqual => CfOperator::LessOrEqual,
+        _ => CfOperator::Between,
+    }
 }
 
 /// A data validation rule, as `sheet_read` maps a SpreadsheetML `dataValidation`: a list that
@@ -307,16 +415,7 @@ fn validation_of(v: &x::DataValidation) -> Option<Validation> {
     Some(Validation {
         ranges,
         kind,
-        op: match v.operator {
-            x::Operator::NotBetween => CfOperator::NotBetween,
-            x::Operator::Equal => CfOperator::Equal,
-            x::Operator::NotEqual => CfOperator::NotEqual,
-            x::Operator::Greater => CfOperator::Greater,
-            x::Operator::Less => CfOperator::Less,
-            x::Operator::GreaterOrEqual => CfOperator::GreaterOrEqual,
-            x::Operator::LessOrEqual => CfOperator::LessOrEqual,
-            _ => CfOperator::Between,
-        },
+        op: operator_of(v.operator),
         f1,
         f2: v.formula2.clone(),
         allow_blank: v.allow_blank,
@@ -342,6 +441,16 @@ fn color(c: x::Color) -> Color {
     }
 }
 
+fn underline(u: x::Underline) -> Underline {
+    match u {
+        x::Underline::Single => Underline::Single,
+        x::Underline::Double => Underline::Double,
+        x::Underline::SingleAccounting => Underline::SingleAccounting,
+        x::Underline::DoubleAccounting => Underline::DoubleAccounting,
+        _ => Underline::None,
+    }
+}
+
 fn font_of(f: &x::Font) -> Font {
     let mut font = Font::default();
     if let Some(name) = &f.name {
@@ -353,13 +462,7 @@ fn font_of(f: &x::Font) -> Font {
     font.bold = f.bold;
     font.italic = f.italic;
     font.strike = f.strike;
-    font.underline = match f.underline {
-        x::Underline::Single => Underline::Single,
-        x::Underline::Double => Underline::Double,
-        x::Underline::SingleAccounting => Underline::SingleAccounting,
-        x::Underline::DoubleAccounting => Underline::DoubleAccounting,
-        _ => Underline::None,
-    };
+    font.underline = underline(f.underline);
     font.vert = match f.script {
         x::Script::Superscript => VertAlign::Superscript,
         x::Script::Subscript => VertAlign::Subscript,
