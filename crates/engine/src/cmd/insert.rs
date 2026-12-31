@@ -476,6 +476,32 @@ mod tests {
         assert_eq!(rules["rules"].as_array().map(Vec::len), Some(0));
     }
 
+    /// A sheet filter that a file couldn't hold beside the new table is turned off, so what is
+    /// shown is what is saved; one of the table's own rows stays.
+    #[test]
+    fn table_over_the_sheet_filter() {
+        for (range, kept) in [("A1:B5", true), ("A1:A5", false), ("A2:B4", false), ("D1:E5", true)] {
+            let mut s = Session::new();
+            s.new_workbook();
+            for (i, v) in ["h", "x", "y", "x", "y"].iter().enumerate() {
+                for col in ["A", "B", "D", "E"] {
+                    s.execute("cell.set", json!({"cell": format!("{col}{}", i + 1), "input": format!("{v}{}", if i == 0 { col } else { "" })})).unwrap();
+                }
+            }
+            s.execute("data.filter", json!({"range": "A1:B5"})).unwrap();
+            s.execute("data.filterBy", json!({"column": 1, "values": ["x"]})).unwrap();
+            assert!(s.doc().unwrap().wb.sheets[0].is_row_hidden(2));
+            s.execute("insert.table", json!({"range": range, "header": true})).unwrap();
+            let wb = &s.doc().unwrap().wb;
+            assert_eq!(wb.sheets[0].autofilter.is_some(), kept, "{range}");
+            assert_eq!(wb.sheets[0].is_row_hidden(2), kept, "{range}");
+            let again = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(wb).unwrap()).unwrap().0;
+            let sheet = &again.sheets[0];
+            assert_eq!(sheet.autofilter.is_some() || sheet.tables.iter().any(|t| !t.filter.is_empty()), kept, "{range}");
+            assert_eq!(sheet.is_row_hidden(2), kept, "{range}");
+        }
+    }
+
     #[test]
     fn table_without_header_keeps_outside_references() {
         // #1030: the data moved down for the new header row, but formulas outside kept the old addresses.

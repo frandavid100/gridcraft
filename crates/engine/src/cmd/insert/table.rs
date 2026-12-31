@@ -81,6 +81,19 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             cx.structural = true;
         }
         let sh = cx.sheet_mut(sheet)?;
+        // A file can't hold a sheet AutoFilter over part of a table. One that filters the table
+        // from its header row is saved as the table's own; any other is turned off, with the rows
+        // it hides shown, rather than lost on saving with them hidden.
+        let hosted = |f: RangeRef| f.start.row == r.start.row && r.contains(f.start) && r.contains(f.end) && f.end.row == r.end.row;
+        if sh.autofilter.as_ref().is_some_and(|af| af.range.intersects(&r) && !hosted(af.range)) {
+            let filtered: Vec<u32> = sh.rows.keys().copied().filter(|row| sh.is_row_filtered(*row)).collect();
+            sh.autofilter = None;
+            for row in filtered {
+                if let Some(info) = sh.rows.get_mut(&row) {
+                    info.hidden = false;
+                }
+            }
+        }
         let mut names: Vec<String> = Vec::new();
         // Lower-case names taken, and the next suffix for each header, so that thousands of equal
         // headers don't take cubic time.
