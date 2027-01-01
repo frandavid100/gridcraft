@@ -927,7 +927,15 @@ impl LockedLines {
 }
 
 /// Where a range of the edited sheet goes after a structural edit (`None` = deleted).
+///
+/// Whole columns stay whole when rows come or go, and whole rows when columns do, as `A:C` does in
+/// a formula.
 pub(crate) fn map_range(r: RangeRef, e: &Edit) -> Option<RangeRef> {
+    if let Edit::Insert { axis, .. } | Edit::Delete { axis, .. } = *e
+        && (if axis == Axis::Rows { r.is_full_cols() } else { r.is_full_rows() })
+    {
+        return Some(r);
+    }
     let expr = gridcraft_formula::Expr::Ref(gridcraft_formula::Reference {
         sheet: gridcraft_formula::SheetSel::Current,
         kind: gridcraft_formula::RefKind::Range(

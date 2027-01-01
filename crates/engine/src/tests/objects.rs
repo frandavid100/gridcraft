@@ -639,3 +639,34 @@ fn lines_inserted_before_links_and_plain_cells() {
     s.execute("home.insertCells", json!({"range": "B4", "shift": "right"})).unwrap();
     assert_eq!(s.doc().unwrap().wb.sheets[0].hyperlinks.keys().copied().collect::<Vec<_>>(), [CellRef::new(3, 3)]);
 }
+
+/// With "precision as displayed", a file can hold a number its format doesn't show whole. Moving it
+/// with its row, or sorting it, is not entering it again.
+#[test]
+fn a_moved_number_is_not_rounded_as_displayed() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[43004.7], [12.25]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:A4", "code": "0"})).unwrap();
+    std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb).calc.precision_as_displayed = true;
+    let value = |s: &Session, a: &str| s.doc().unwrap().wb.sheets[0].value(CellRef::parse(a).unwrap()).as_f64();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!((value(&s, "A2"), value(&s, "A3")), (Some(43004.7), Some(12.25)));
+    s.execute("data.sort", json!({"range": "A2:A3", "header": false, "keys": [{"column": "A"}]})).unwrap();
+    assert_eq!((value(&s, "A2"), value(&s, "A3")), (Some(12.25), Some(43004.7)));
+    s.execute("cell.set", json!({"cell": "A3", "input": "7.5"})).unwrap();
+    assert_eq!(value(&s, "A3"), Some(8.0));
+}
+
+/// Rows that come and go leave what holds whole columns whole.
+#[test]
+fn whole_columns_stay_whole() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2], [3, 4]]})).unwrap();
+    let whole = gridcraft_core::RangeRef::cols(0, 1);
+    std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb).sheet_mut(0).unwrap().print.print_area = Some(whole);
+    s.execute("home.insertRows", json!({"rows": "2:2"})).unwrap();
+    s.execute("home.deleteRows", json!({"rows": "2:2"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheets[0].print.print_area, Some(whole));
+}
