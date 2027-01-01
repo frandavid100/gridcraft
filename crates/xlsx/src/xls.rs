@@ -83,7 +83,7 @@ fn warning(w: &x::Warning) -> String {
 /// [`read_xls_with`] with explicit limits.
 pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: FunctionInfo) -> Result<(Workbook, ReadReport), IoError> {
     let read = x::read_with(bytes, limits).map_err(error)?;
-    let book = read.workbook;
+    let mut book = read.workbook;
     let mut report = ReadReport::default();
     // What the second pass reads or counts (see `xls_more`) is not worth a warning here.
     let counted = |w: &x::Warning| {
@@ -113,7 +113,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     }
     let mut unparsed = 0;
     let mut objects = 0;
-    for s in &book.sheets {
+    for s in &mut book.sheets {
         // A rule craft-xls kept that the adapter cannot represent. craft-xls already warns about
         // records it could not decode.
         if s.validations.iter().any(|v| validation_of(v).is_none()) {
@@ -157,7 +157,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     // The overview comes first.
     report.warnings.insert(
         0,
-        "Imported from an Excel 97-2003 (.xls) workbook. Form controls and PivotTables are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
+        "Imported from an Excel 97-2003 (.xls) workbook. PivotTables are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
     );
     report.count_warnings();
     Ok((wb, report))
@@ -308,14 +308,15 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: u32, unparsed: &mut u32) ->
     sheet
 }
 
-/// The pictures of a sheet, from the lowest to the topmost.
-fn pictures(s: &x::Sheet, sheet: &mut Sheet, objects: &mut u32) {
+/// The pictures of a sheet, from the lowest to the topmost. They stay when the file is encrypted:
+/// otherwise `xls_more` reads them again, with those this leaves out.
+fn pictures(s: &mut x::Sheet, sheet: &mut Sheet, objects: &mut u32) {
     if s.pictures.is_empty() {
         return;
     }
     let cols = LineIndex::new(&sheet.cols, sheet.default_col_width, MAX_COLS);
     let rows = LineIndex::new(&sheet.rows, sheet.default_row_height, MAX_ROWS);
-    for p in &s.pictures {
+    for p in s.pictures.drain(..) {
         let a = p.anchor;
         // How far into its column, or its row, a corner is.
         let place = |index: &LineIndex, line: u16, part: u16, of: f64| {
@@ -335,7 +336,7 @@ fn pictures(s: &x::Sheet, sheet: &mut Sheet, objects: &mut u32) {
                 height: (y2 + dy2 - y - dy).max(1.0) as f32,
                 mode: AnchorMode::MoveAndSize,
             },
-            data: p.data.clone(),
+            data: p.data,
             mime: p.mime.to_string(),
             alt: String::new(),
             source: Default::default(),

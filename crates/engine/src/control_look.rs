@@ -113,13 +113,15 @@ pub(crate) fn refresh(wb: &mut Workbook) {
     for si in 0..wb.sheets.len() {
         let Some(sheet) = wb.sheet(si) else { continue };
         let mut changed = vec![];
-        let mut radio = 0;
+        // The first button of a group has the cell of them all.
+        let (mut radio, mut cell) = (0, None);
         for (i, o) in sheet.kept_objects.iter().enumerate() {
             let Some(c) = o.control.as_deref() else { continue };
             if c.kind == KeptControlKind::Radio {
-                radio = if c.first { 1 } else { radio + 1 };
+                (radio, cell) = if c.first { (1, c.link.as_deref()) } else { (radio + 1, cell) };
             }
-            let parts = parts(wb, si, c, o.read, radio);
+            let link = c.link.as_deref().or(cell.filter(|_| c.kind == KeptControlKind::Radio));
+            let parts = parts(wb, si, c, link, o.read, radio);
             if parts != o.parts {
                 changed.push((i, parts));
             }
@@ -136,9 +138,10 @@ pub(crate) fn refresh(wb: &mut Workbook) {
     }
 }
 
-/// The shapes of a control on the sheet `si`; `radio` is its place in its group.
-fn parts(wb: &Workbook, si: usize, c: &KeptControl, at: Anchor, radio: u32) -> Vec<GroupPart> {
-    let linked = c.link.as_deref().and_then(|l| link_target(wb, si, l)).and_then(|(s, cell)| Some(wb.sheet(s)?.value(cell)));
+/// The shapes of a control on the sheet `si`, which shows the cell `link`; `radio` is its place in
+/// its group.
+fn parts(wb: &Workbook, si: usize, c: &KeptControl, link: Option<&str>, at: Anchor, radio: u32) -> Vec<GroupPart> {
+    let linked = link.and_then(|l| link_target(wb, si, l)).and_then(|(s, cell)| Some(wb.sheet(s)?.value(cell)));
     let number = linked.as_ref().and_then(|v| if let Value::Number(n) = v { Some(*n) } else { None });
     let state = match (c.kind, &linked) {
         (KeptControlKind::CheckBox, Some(Value::Bool(on))) => u32::from(*on),
@@ -279,5 +282,26 @@ mod tests {
         assert_eq!(look(2.0, false), (Some("two".to_string()), 1));
         assert_eq!(look(3.0, true), (Some("three".to_string()), 3));
         assert_eq!(look(0.0, false), (None, 1));
+    }
+
+    #[test]
+    fn option_buttons_follow_the_cell_of_the_first() {
+        let mut wb = Workbook::new();
+        let radio = |link: Option<&str>| {
+            let mut o = control(KeptControlKind::Radio, "");
+            let c = o.control.as_mut().unwrap();
+            (c.first, c.link) = (link.is_some(), link.map(String::from));
+            o
+        };
+        wb.sheet_mut(0).unwrap().kept_objects = vec![radio(Some("$B$1")), radio(None), radio(None), radio(Some("$B$2")), radio(None)];
+        let mut on = |first: f64, second: f64| {
+            let sheet = wb.sheet_mut(0).unwrap();
+            sheet.set_value(CellRef::new(0, 1), Value::Number(first));
+            sheet.set_value(CellRef::new(1, 1), Value::Number(second));
+            refresh(&mut wb);
+            wb.sheet(0).unwrap().kept_objects.iter().map(|o| o.parts.len() > 1).collect::<Vec<_>>()
+        };
+        assert_eq!(on(3.0, 1.0), [false, false, true, true, false]);
+        assert_eq!(on(1.0, 2.0), [true, false, false, false, true]);
     }
 }

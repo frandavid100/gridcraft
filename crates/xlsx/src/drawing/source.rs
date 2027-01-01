@@ -38,15 +38,21 @@ impl Keeper {
         ObjectSource(self.keep_object(object, None, placed, read).map(Arc::new))
     }
 
-    /// What keeps the crop of `image`, which has it nowhere else: left, top, right and bottom, in
-    /// thousandths of a percent.
-    pub fn cropped(image: &Image, crop: [i64; 4]) -> ObjectSource {
+    /// What keeps how `image`, which has it nowhere else, is cut and turned: what goes from its left,
+    /// top, right and bottom, in thousandths of a percent, the attributes that turn it, and its size
+    /// in pixels before that.
+    pub fn framed(image: &Image, crop: [i64; 4], turns: &[(&'static str, String)], size: (f64, f64)) -> ObjectSource {
         let at = craft_xlsx::Placement::OneCell { from: Default::default(), cx: 0, cy: 0 };
         let mut object = CraftAnchor::picture(at, 1, "Picture", &image.alt, "").object;
-        let emu = |v: f32| (f64::from(v) * EMU_PER_PX).round() as i64;
-        if let Some(ext) = object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")).and_then(|x| x.child_mut("a:ext")) {
-            ext.set_attr("cx", emu(image.anchor.width));
-            ext.set_attr("cy", emu(image.anchor.height));
+        let emu = |v: f64| (v * EMU_PER_PX).round() as i64;
+        if let Some(xfrm) = object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")) {
+            for (name, value) in turns {
+                xfrm.set_attr(name, value);
+            }
+            if let Some(ext) = xfrm.child_mut("a:ext") {
+                ext.set_attr("cx", emu(size.0));
+                ext.set_attr("cy", emu(size.1));
+            }
         }
         if let Some(blip) = blip_mut(&mut object) {
             blip.remove_attr("r:embed");

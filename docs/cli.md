@@ -13,7 +13,7 @@ tar.gz) and the FreeBSD package install its man pages and its bash, zsh and fish
 do not carry them (RFC-0018 leaves those platforms out of scope).
 
 `.xls` (Excel 97-2003, BIFF8) files are imported with values, formulas, number formats, merges,
-column widths, row heights and defined names; fonts, fills, borders, charts and other objects are
+column widths, row heights, defined names, formats, charts, shapes and form controls; PivotTables are
 not imported yet. Import warnings go to stderr. Convert to `.xlsx` to save; `.xls` output is not
 supported.
 

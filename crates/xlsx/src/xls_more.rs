@@ -13,8 +13,9 @@ use gridcraft_model::{
     Sheet, SheetProtection, SheetViewMode, SheetViewZooms, TextRun, Underline, VertAlign, Workbook,
 };
 
+use crate::xls_blips::Blips;
 use crate::xls_chart::{At, Book, Refs, Tree};
-use crate::xls_shapes::{Drawing, Look, Text};
+use crate::xls_shapes::{Control, Drawing, Look, Text};
 use crate::{LeftOut, ReadReport};
 
 /// The stream `craft-xls` accepts at most.
@@ -180,6 +181,7 @@ struct Globals {
     /// The code of each number format.
     formats: HashMap<u16, String>,
     refs: Refs,
+    blips: Blips,
     protected: bool,
     password: Option<PasswordHash>,
 }
@@ -203,8 +205,13 @@ pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport)
         wb.protected_structure = true;
         wb.structure_password = g.password.clone();
     }
+    for si in 0..wb.sheets.len() {
+        if let Some(sheet) = wb.sheet_mut(si) {
+            sheet.images.clear();
+        }
+    }
     // The last id of the objects, one series for the whole workbook.
-    let mut next = wb.sheets.iter().flat_map(|s| s.images.iter().map(|i| i.id).chain(s.shapes.iter().map(|s| s.id))).max().unwrap_or(0);
+    let mut next = 0;
     let mut charts = vec![];
     let mut before = 0;
     for s in &g.sheets {
@@ -272,11 +279,13 @@ fn globals(stream: &[u8]) -> Option<Globals> {
                 }
             }
             0x0018 => g.refs.names.push(defined_name(&mut d).unwrap_or_default()),
+            0x00EB => g.blips.add(&d.parts),
             0x0012 => g.protected = d.u16() == Some(1),
             0x0013 => g.password = password(&mut d),
             _ => {}
         }
     }
+    g.blips.find();
     g.refs.sheets = g.sheets.iter().map(|s| s.name.clone()).collect();
     g.fonts = fonts.into_iter().map(|(f, icv)| Font { color: indexed(icv, &g.palette), ..f }).collect();
     Some(g)
@@ -658,7 +667,7 @@ fn record(id: u16, d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet, f: &mut Fou
         0x087A => report.leave(LeftOut::ConditionalFormats, 1),
         0x00B0 => report.leave(LeftOut::PivotTables, 1),
         0x005D => {
-            let _ = object(d, f, report);
+            let _ = object(d, f, &g.refs, &sheet.name);
             f.drawing.go_on(d.parts.get(1..)?);
         }
         _ => {}
@@ -905,27 +914,79 @@ fn moniker(d: &mut Data<'_>) -> Option<String> {
 }
 
 /// An Obj record: what kind of object the last shape of the drawing is.
-fn object(d: &mut Data<'_>, f: &mut Found, report: &mut ReadReport) -> Option<()> {
+fn object(d: &mut Data<'_>, f: &mut Found, refs: &Refs, sheet: &str) -> Option<()> {
     if (d.u16()?, d.u16()?) != (0x15, 0x12) {
         return None;
     }
     let kind = d.u16()?;
     d.u16()?;
+    let flags = d.u16()?;
     // The button of a filter or of a list of allowed values.
-    if d.u16()? & 0x0100 != 0 {
+    if flags & 0x0100 != 0 {
         return None;
     }
+    f.pictures += u32::from(kind == 0x08);
+    if let Some(control) = d.parts.first().and_then(|all| control(kind, flags, all.get(22..)?, refs, sheet)) {
+        f.drawing.controls.insert(f.drawing.records.len(), control);
+    }
     f.drawing.object(kind);
-    let what = match kind {
-        0x08 => {
-            f.pictures += 1;
-            return None;
-        }
-        0x07 | 0x0B..=0x14 => LeftOut::Controls,
-        _ => return None,
-    };
-    report.leave(what, 1);
     Some(())
+}
+
+/// What the parts of an Obj record after its first say of a form control ([MS-XLS] 2.4.181).
+/// `None` for another object, and for a control with something that would be lost.
+fn control(kind: u16, flags: u16, parts: &[u8], refs: &Refs, sheet: &str) -> Option<Control> {
+    if !matches!(kind, 0x07 | 0x0B | 0x0C | 0x0E | 0x10..=0x14) {
+        return None;
+    }
+    // A formula: its length, four unused bytes and the tokens. Cells that are gone are no cells.
+    let cells = |formula: &[u8]| {
+        let mut d = Data::new(vec![formula]);
+        let n = usize::from(d.u16()? & 0x7FFF);
+        let tokens = formula.get(6..6 + n)?;
+        match tokens.first()? & 0x1F | 0x20 {
+            0x2A | 0x2B | 0x3C | 0x3D => Some(None),
+            _ => refs.of_object(tokens, sheet).map(Some),
+        }
+    };
+    let mut c = Control { locked: flags & 0x01 != 0, print: flags & 0x10 != 0, ..Control::default() };
+    let mut d = Data::new(vec![parts]);
+    while let (Some(id), Some(size)) = (d.u16(), d.u16()) {
+        let body = parts.get(d.at..)?;
+        let mut part = Data::new(vec![body]);
+        match id {
+            0x00 => break,
+            // The numbers of a slider, a spin button or a list.
+            0x0C => {
+                part.skip(4)?;
+                for n in &mut c.numbers {
+                    *n = u32::try_from(part.u16()? as i16).unwrap_or(0);
+                }
+                c.horizontal = part.u16()? != 0;
+            }
+            0x0E | 0x14 if size > 0 => c.link = cells(body)?,
+            0x11 => {
+                part.skip(2)?;
+                c.first = part.u16()? != 0;
+            }
+            0x12 => c.state = part.u16()?,
+            // A list, the last part, whose size says something else.
+            0x13 => {
+                let n = usize::from(part.u16()?);
+                if n > 0 {
+                    c.items = cells(body.get(2..)?)?;
+                    part.skip(n)?;
+                }
+                part.skip(2)?;
+                c.state = part.u16()?;
+                // With entries of its own, or several chosen.
+                return (part.u16()? & 0x32 == 0).then_some(c);
+            }
+            _ => {}
+        }
+        d.skip(size.into())?;
+    }
+    Some(c)
 }
 
 /// A TxO record: the text of a shape. Its first part says how long it is, the next one is the text
@@ -945,45 +1006,6 @@ fn shape_text(d: &mut Data<'_>) -> Option<Text> {
         fonts.push((at, font));
     }
     Some(Text { text, runs: fonts, flags })
-}
-
-/// The cropped pictures of a drawing: the column and row each starts at, and what is cut from its
-/// left, top, right and bottom, in thousandths of a percent. An Office drawing is a tree of
-/// records: version and instance, type, length and content.
-fn crops(records: &[u8], depth: usize, out: &mut Vec<([u16; 2], [i64; 4])>) {
-    let word = |b: &[u8], at: usize| Some(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]));
-    let mut rest = records;
-    let (mut crop, mut at) = ([0i64; 4], None);
-    while let (Some(kind), Some(id), Some(low), Some(high)) = (word(rest, 0), word(rest, 2), word(rest, 4), word(rest, 6)) {
-        let after = rest.get(8..).unwrap_or_default();
-        let (body, next) = after.split_at((usize::from(low) | usize::from(high) << 16).min(after.len()));
-        match id {
-            // Properties, of six bytes each: number and value.
-            0xF00B => {
-                for p in body.chunks_exact(6).take(usize::from(kind >> 4)) {
-                    let (Some(number), Some(low), Some(high)) = (word(p, 0), word(p, 2), word(p, 4)) else { continue };
-                    let side = match number & 0x3FFF {
-                        0x0100 => 1,
-                        0x0101 => 3,
-                        0x0102 => 0,
-                        0x0103 => 2,
-                        _ => continue,
-                    };
-                    let part = f64::from(i32::from(high as i16) << 16 | i32::from(low)) / 65536.0;
-                    if let Some(slot) = crop.get_mut(side) {
-                        *slot = (part * 100_000.0).round() as i64;
-                    }
-                }
-            }
-            0xF010 => at = word(body, 2).zip(word(body, 6)),
-            _ if kind & 0x0F == 0x0F && depth < 16 => crops(body, depth + 1, out),
-            _ => {}
-        }
-        rest = next;
-    }
-    if let Some((col, row)) = at.filter(|_| crop != [0; 4]) {
-        out.push(([col, row], crop));
-    }
 }
 
 /// Puts in the sheet what several records say together. Gives the places of its charts.
@@ -1051,18 +1073,11 @@ fn finish(mut f: Found, g: &Globals, next: &mut u32, sheet: &mut Sheet, report: 
             }
         }
     }
-    report.leave(LeftOut::Images, f.pictures.saturating_sub(sheet.images.len() as u32));
-    let mut cropped = vec![];
-    crops(&f.drawing.records, 0, &mut cropped);
-    for ([col, row], crop) in cropped {
-        let at = CellRef::new(row.into(), col.into());
-        if let Some(image) = sheet.images.iter_mut().find(|i| i.anchor.cell == at && i.source.0.is_none()) {
-            image.source = crate::drawing::Keeper::cropped(image, crop);
-        }
-    }
     let look = Look { fonts: &g.fonts, palette: &g.palette };
-    let (lost, charts) = crate::xls_shapes::read(&f.drawing, &look, sheet, next);
-    report.leave(LeftOut::Shapes, lost);
+    let (lost, charts) = crate::xls_shapes::read(&f.drawing, &look, &g.blips, sheet, next);
+    report.leave(LeftOut::Images, f.pictures.saturating_sub(sheet.images.len() as u32));
+    report.leave(LeftOut::Shapes, lost.shapes);
+    report.leave(LeftOut::Controls, lost.controls);
     charts
 }
 
@@ -1091,47 +1106,5 @@ fn view(f: &Found, sheet: &mut Sheet) {
     }
     if let Some(at) = f.selected.get(&active).or_else(|| f.selected.values().next()) {
         sheet.view_active = *at;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_crop_is_read_with_the_place_of_its_picture() {
-        let record =
-            |kind: u16, id: u16, body: &[u8]| [&kind.to_le_bytes()[..], &id.to_le_bytes(), &(body.len() as u32).to_le_bytes(), body].concat();
-        let property = |id: u16, value: i32| [&id.to_le_bytes()[..], &value.to_le_bytes()].concat();
-        let options = record(0x33, 0xF00B, &[property(0x0100, 0x4000), property(0x0103, -0x2000), property(0x4104, 1)].concat());
-        let anchor: Vec<u8> = [2u16, 3, 0, 7, 0, 5, 0, 9, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
-        let shape = record(0x0F, 0xF004, &[options, record(0, 0xF010, &anchor)].concat());
-        let drawing = record(0x0F, 0xF002, &record(0x0F, 0xF003, &shape));
-        let mut found = vec![];
-        crops(&drawing, 0, &mut found);
-        assert_eq!(found, [([3, 7], [0, 25_000, -12_500, 0])]);
-        for damaged in [&[][..], &[0xFF; 9], &drawing[..40]] {
-            crops(damaged, 0, &mut vec![]);
-        }
-
-        let image = gridcraft_model::Image {
-            id: 1,
-            anchor: gridcraft_model::Anchor {
-                cell: CellRef::new(7, 3),
-                dx: 0.0,
-                dy: 0.0,
-                width: 100.0,
-                height: 50.0,
-                mode: gridcraft_model::AnchorMode::MoveAndSize,
-            },
-            data: Arc::new(vec![1]),
-            mime: "image/png".into(),
-            alt: String::new(),
-            source: Default::default(),
-        };
-        let source = crate::drawing::Keeper::cropped(&image, [0, 25_000, 0, 10]);
-        let xml = &source.0.as_ref().unwrap().xml;
-        assert!(xml.contains("<a:blip/><a:srcRect t=\"25000\" b=\"10\"/><a:stretch>"), "{xml}");
-        assert!(xml.contains("cx=\"952500\" cy=\"476250\""), "{xml}");
     }
 }
