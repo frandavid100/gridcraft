@@ -15,9 +15,18 @@ pub(super) const DENSE_BLOCK: u64 = 60_000;
 
 // ---------------------------------------------------------------- paper
 
-/// Paper size in points, as named (see `gridcraft_model::paper`); unknown names, and the empty
-/// name of a file that stated no paper, fall back to Letter.
+static USUAL_PAPER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Sets the paper of sheets that state none, once: that of the reader's printer or country.
+/// Letter until then.
+pub fn use_usual_paper(name: &str) {
+    let _ = USUAL_PAPER.set(name.to_string());
+}
+
+/// Paper size in points, as named (see `gridcraft_model::paper`). The empty name of a file that
+/// stated no paper stands for the usual one ([`use_usual_paper`]); unknown names, for Letter.
 pub fn paper_size(name: &str) -> (f32, f32) {
+    let name = if name.is_empty() { USUAL_PAPER.get().map_or(name, String::as_str) } else { name };
     gridcraft_model::paper::size_pt(name).unwrap_or((612.0, 792.0))
 }
 

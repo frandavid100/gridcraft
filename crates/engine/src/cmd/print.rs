@@ -60,7 +60,7 @@ const MAX_CHART_PRIMS: usize = 4_000_000;
 #[cfg(test)]
 use layout::bands;
 pub(crate) use layout::split_bands;
-pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range, printed_workbook};
+pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range, printed_workbook, use_usual_paper};
 use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;

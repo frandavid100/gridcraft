@@ -689,6 +689,11 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
 }
 
 fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut Sheet) {
+    // A file that states no paper prints on the usual one of whoever opens it, not on Letter.
+    // Excel leaves Letter out of a `pageSetup`, so only 0, or no `pageSetup`, states none.
+    if print.setup.as_ref().is_none_or(|ps| ps.paper_size == Some(0) && ps.paper_width.is_none() && ps.paper_height.is_none()) {
+        sheet.print.paper = String::new();
+    }
     if let Some(o) = &print.options {
         sheet.print.gridlines = o.grid_lines.unwrap_or(false);
         sheet.print.headings = o.headings.unwrap_or(false);
