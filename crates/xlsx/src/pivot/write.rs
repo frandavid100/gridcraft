@@ -95,7 +95,7 @@ impl CField {
     pub(super) fn item_labels(&self) -> Vec<ItemLabel> {
         match &self.group {
             Some(g) => g.items.iter().map(|i| ItemLabel { plain: i.clone(), shown: None }).collect(),
-            None => self.items.iter().zip(&self.shown).map(|(v, s)| ItemLabel { plain: label(v), shown: v.is_number().then(|| s.clone()) }).collect(),
+            None => self.items.iter().zip(&self.shown).map(|(v, s)| ItemLabel { plain: label(v), shown: v.is_number().then(|| bare(s)) }).collect(),
         }
     }
 }
@@ -103,12 +103,18 @@ impl CField {
 /// The names of an item: a definition can call a number as it is or as the field shows it.
 pub(super) struct ItemLabel {
     pub(super) plain: String,
+    /// Without spaces ([`bare`]): a format can fill the width of its cell with them.
     shown: Option<String>,
+}
+
+/// A name as [`ItemLabel::shown`] has it.
+fn bare(name: &str) -> String {
+    name.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
 impl ItemLabel {
     fn is(&self, name: &str) -> bool {
-        same(&self.plain, name) || self.shown.as_ref().is_some_and(|s| same(s, name))
+        same(&self.plain, name) || self.shown.as_ref().is_some_and(|s| *s == bare(name))
     }
 }
 
@@ -542,7 +548,16 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
         list.sort_by_key(|g| g.fineness());
         let (min, max) = fields.get(*b).map(|f| (f.stats.min, f.stats.max)).unwrap_or((0.0, 0.0));
         let (start, end) = (min.floor(), max.floor() + 1.0);
-        let make = |by: PivotDateGroup| Group { by, base: *b, par: None, start, end, items: group_items(date_system, by, start, end) };
+        let of: Vec<&PivotField> = axis.iter().copied().filter(|f| find(fields, &f.source_col) == Some(*b)).collect();
+        let make = |by: PivotDateGroup| {
+            let mut items = group_items(date_system, by, start, end);
+            // The first has the blank cells, by the name that the field gives them.
+            let mut blank = of.iter().filter(|f| f.date_group == by).flat_map(|f| &f.item_captions);
+            if let (Some((_, own)), Some(first)) = (blank.find(|(l, n)| l == "(blank)" && n.starts_with('<')), items.first_mut()) {
+                first.clone_from(own);
+            }
+            Group { by, base: *b, par: None, start, end, items }
+        };
         let mut prev = *b;
         for (k, by) in list.iter().enumerate() {
             if k == 0 {
@@ -848,12 +863,14 @@ fn written_order(labels: &[ItemLabel], af: Option<&PivotField>) -> Vec<usize> {
     let mut order: Vec<usize> = (0..labels.len()).collect();
     if let Some(af) = af.filter(|f| f.sort == PivotSort::None && !f.item_order.is_empty()) {
         let mut rank: HashMap<String, usize> = HashMap::with_capacity(af.item_order.len());
+        let mut shown: HashMap<String, usize> = HashMap::with_capacity(af.item_order.len());
         for (r, o) in af.item_order.iter().enumerate() {
             rank.entry(o.to_lowercase()).or_insert(r);
+            shown.entry(bare(o)).or_insert(r);
         }
         order.sort_by_cached_key(|x| {
-            let rank_of = |l: &String| rank.get(&l.to_lowercase()).copied();
-            labels.get(*x).and_then(|l| rank_of(&l.plain).or_else(|| rank_of(l.shown.as_ref()?))).unwrap_or(usize::MAX)
+            let place = |l: &ItemLabel| rank.get(&l.plain.to_lowercase()).or_else(|| shown.get(l.shown.as_ref()?)).copied();
+            labels.get(*x).and_then(place).unwrap_or(usize::MAX)
         });
     }
     order
@@ -1070,9 +1087,9 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         // Hidden items; never hide every item (a field needs one visible item).
         let mut hide: Vec<bool> = match filter.and_then(|f| f.selected.as_ref()) {
             Some(sel) if !(is_page && !f.multiple && sel.len() == 1 && only_item(&labels, sel).is_some()) => {
+                let shown: HashSet<String> = sel.iter().map(|x| bare(x)).collect();
                 let sel: HashSet<String> = sel.iter().map(|x| x.to_lowercase()).collect();
-                let has = |l: &String| sel.contains(&l.to_lowercase());
-                labels.iter().map(|l| !has(&l.plain) && !l.shown.as_ref().is_some_and(has)).collect()
+                labels.iter().map(|l| !sel.contains(&l.plain.to_lowercase()) && !l.shown.as_ref().is_some_and(|s| shown.contains(s))).collect()
             }
             _ => vec![false; labels.len()],
         };

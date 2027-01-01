@@ -2734,3 +2734,27 @@ fn a_report_of_grouped_items_is_computed_and_not_changed() {
     assert_eq!(pt.not_editable(), Some("grouped items"));
     assert!(crate::pivot::refresh(&mut wb, 0, 0, false).unwrap_err().contains("grouped items"));
 }
+
+#[test]
+fn a_filter_of_a_number_with_spaces_and_the_name_of_the_blank_dates_are_saved() {
+    let mut s = sales();
+    s.execute("range.setValues", json!({"range": "A14", "values": [["West", "Plums", null, 1, 5]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "E2:E14", "code": "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)"})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E14", "rows": ["Date"], "values": ["Units"], "filters": ["Sales"]})).unwrap();
+    s.execute("pivot.group", json!({"field": "Date", "by": "months"})).unwrap();
+    let chosen = {
+        let wb = &s.doc().unwrap().wb;
+        let source = crate::pivot::read_source(wb, "Sheet1!A1:E14", 0).unwrap();
+        crate::pivot::distinct_labels(wb, &source, 4, gridcraft_model::PivotDateGroup::None, 9)[1].clone()
+    };
+    assert!(chosen.starts_with(' ') && chosen.trim() == "15.00", "{chosen:?}");
+    let mut wb = (*s.doc().unwrap().wb).clone();
+    let si = wb.sheets.iter().position(|s| !s.pivots.is_empty()).unwrap();
+    let pt = &mut wb.sheet_mut(si).unwrap().pivots[0];
+    pt.filters[0].selected = Some(vec![chosen]);
+    pt.rows[0].item_captions = vec![("(blank)".into(), "<15/01/26".into())];
+    let back = crate::io::open_bytes("a.xlsx", &crate::io::save_bytes(&wb, "a.xlsx").unwrap()).unwrap().0;
+    let pt = &back.sheets[si].pivots[0];
+    assert_eq!(pt.filters[0].selected.as_deref(), Some(&["15".to_string()][..]));
+    assert_eq!(pt.rows[0].item_captions, [("(blank)".to_string(), "<15/01/26".to_string())]);
+}
