@@ -47,8 +47,73 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
         }
         "Folder.Files" => folder_files(ev, &a.text(0)?)?,
         "Text.FromBinary" => MValue::text(formats::decode(&binary(a.at(0))?.bytes, encoding_name(a.at(1)))),
-        "Lines.FromBinary" => {
-            let text = formats::decode(&binary(a.at(0))?.bytes, encoding_name(a.at(3)));
+        "Text.ToBinary" => match a.at(0) {
+            MValue::Null => MValue::Null,
+            MValue::Text(t) => {
+                let bom = a.logical(2)? == Some(true);
+                let wide = |be: bool| -> Vec<u8> {
+                    let marked = bom.then_some(0xFEFF).into_iter().chain(t.encode_utf16());
+                    marked.flat_map(|u| if be { u.to_be_bytes() } else { u.to_le_bytes() }).collect()
+                };
+                made(match a.int(1, 65001)? {
+                    65001 => [if bom { "\u{feff}" } else { "" }, t].concat().into_bytes(),
+                    1200 => wide(false),
+                    1201 => wide(true),
+                    other => return Err(MError::expr(format!("Writing text in the encoding {other} isn't supported yet."))),
+                })
+            }
+            other => return Err(cant(other, "Text")),
+        },
+        "Binary.Length" => match a.at(0) {
+            MValue::Null => MValue::Null,
+            v => MValue::Number(binary(v)?.bytes.len() as f64),
+        },
+        "Binary.Combine" => {
+            let mut all = Vec::new();
+            for v in a.list(0)?.iter() {
+                all.extend_from_slice(&binary(&ev.force(v.clone())?)?.bytes);
+                ev.tick(all.len() as u64 / 1024)?;
+            }
+            made(all)
+        }
+        "Binary.ToText" => match a.at(0) {
+            MValue::Null => MValue::Null,
+            v => {
+                let bytes = &binary(v)?.bytes;
+                super::long_text(if a.int(1, 0)? == 1 {
+                    bytes.iter().map(|b| format!("{b:02x}")).collect()
+                } else {
+                    crate::io::base64_encode(bytes)
+                })?
+            }
+        },
+        "Text.NewGuid" => {
+            let mut state = super::number::seed();
+            let mut next = || super::number::next_random(&mut state);
+            let (hi, lo) = (next(), next());
+            MValue::text(format!(
+                "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+                hi >> 32,
+                (hi >> 16) & 0xffff,
+                hi & 0xfff,
+                (lo >> 48) & 0x3fff | 0x8000,
+                lo & 0xffff_ffff_ffff
+            ))
+        }
+        "Uri.EscapeDataString" => {
+            let mut out = String::new();
+            for b in a.text(0)?.bytes() {
+                if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
+            }
+            super::long_text(out)?
+        }
+        "Expression.Evaluate" => ev.evaluate_text(&a.text(0)?, a.opt_record(1)?.as_deref())?,
+        "Function.Invoke" => ev.call(a.at(0), a.list(1)?.to_vec())?,
+        "Lines.FromBinary" | "Lines.FromText" => {
+            let text = match a.at(0) {
+                MValue::Text(t) if name == "Lines.FromText" => t.to_string(),
+                v => formats::decode(&binary(v)?.bytes, encoding_name(a.at(3))),
+            };
             let lines: Vec<MValue> = text.lines().map(MValue::text).collect();
             if lines.len() > MAX_ROWS {
                 return Err(limit("The text has too many lines."));
@@ -92,6 +157,11 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
 
 fn bin(bytes: Vec<u8>, origin: &str) -> MValue {
     MValue::Binary(Rc::new(Bin { bytes: Arc::from(bytes), origin: origin.to_string() }))
+}
+
+/// Bytes made here, from no file.
+fn made(bytes: Vec<u8>) -> MValue {
+    bin(bytes, "")
 }
 
 fn binary(v: &MValue) -> MResult<Rc<Bin>> {

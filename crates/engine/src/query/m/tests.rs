@@ -299,7 +299,7 @@ fn the_language() {
 #[test]
 fn the_language_with_library_values() {
     assert_eq!(show("#date(2026, 1, 31) + #duration(1, 0, 0, 0)"), "#date(2026, 2, 1)");
-    assert_eq!(show("Table.Profile"), "ERROR Expression.Error: The M function 'Table.Profile' isn't supported yet.");
+    assert_eq!(show("Table.Schema"), "ERROR Expression.Error: The M function 'Table.Schema' isn't supported yet.");
     assert_eq!(show("#date(2026, 3, 1) - #date(2026, 2, 1)"), "28.00:00:00");
     assert_eq!(show("Date.Year(#datetime(2026, 5, 6, 7, 8, 9))"), "2026");
     assert_eq!(show("Text.From(#date(2026, 1, 31))"), "\"1/31/2026\"");
@@ -554,13 +554,13 @@ fn queries_refer_to_each_other() {
 fn free_names_are_the_ones_from_outside() {
     let f = r#"let
     Source = Excel.CurrentWorkbook(){[Name="Sales"]}[Content],
-    a = Table.AddColumn(Source, "P", each Table.Profile([Region]) & Text.Upper([Region])),
+    a = Table.AddColumn(Source, "P", each Table.Schema([Region]) & Text.Upper([Region])),
     b = Table.Buffer(Other),
     c = (x) => x + y,
     d = Sql.Database("srv", "db")
 in
     d"#;
-    assert_eq!(free_names(f), ["Other", "Sql.Database", "Table.Profile", "y"]);
+    assert_eq!(free_names(f), ["Other", "Sql.Database", "Table.Schema", "y"]);
 }
 
 #[test]
@@ -586,14 +586,14 @@ fn every_library_function_dispatches() {
     for (name, min, max) in FUNCTIONS {
         for count in [*min, *max] {
             let args = vec!["null"; count].join(", ");
-            let f = format!("{name}({args})");
+            let f = format!("#\"{name}\"({args})");
             if let Err(e) = run_with(&wb, Ok(()), &f) {
                 assert!(!e.message.contains("isn't supported"), "{f}: {e}");
             }
         }
         // One argument too many is refused politely.
         let args = vec!["null"; max + 1].join(", ");
-        let e = run_with(&wb, Ok(()), &format!("{name}({args})")).unwrap_err();
+        let e = run_with(&wb, Ok(()), &format!("#\"{name}\"({args})")).unwrap_err();
         assert!(e.message.contains("arguments were passed"), "{name}: {e}");
     }
 }
@@ -741,4 +741,176 @@ fn loaded_values_are_worksheet_values() {
     );
     assert_eq!(r.rows[0], vec![n(46053.0), n(46053.5), n(0.25), Value::Bool(true), n(-0.5), t("List")]);
     assert_eq!(&r.types[..3], &[ColType::Date, ColType::DateTime, ColType::Time]);
+}
+
+/// Each formula with the value it should give, written as another formula.
+#[track_caller]
+fn same(cases: &[(&str, &str)]) {
+    for (formula, wanted) in cases {
+        let (got, want) = (run(formula), run(wanted));
+        let equal = matches!((&got, &want), (Ok(a), Ok(b)) if super::value::equal(a, b));
+        assert!(equal, "{formula}\n gives {got:?}\n not {want:?}");
+    }
+}
+
+#[test]
+fn sorting_by_a_key_an_order_or_a_comparison() {
+    same(&[
+        ("List.Sort({2, 3, 1}, each 1 / _)", "{3, 2, 1}"),
+        ("List.Sort({2, 3, 1}, {each 1 / _, Order.Descending})", "{1, 2, 3}"),
+        ("List.Sort({2, 3, 1}, (x, y) => Value.Compare(1 / x, 1 / y))", "{3, 2, 1}"),
+        ("List.Sort({\"b\", \"B\", \"a\"}, Comparer.OrdinalIgnoreCase)", "{\"a\", \"b\", \"B\"}"),
+        ("List.Sort({\"bb\", \"a\", \"cc\"}, {{each Text.Length(_), Order.Descending}, {each _, Order.Descending}})", "{\"cc\", \"bb\", \"a\"}"),
+        // A comparison that contradicts itself ends all the same.
+        ("List.Count(List.Sort({1..50}, (x, y) => 1))", "50"),
+        ("List.Distinct({\"a\", \"bb\", \"c\"}, Text.Length)", "{\"a\", \"bb\"}"),
+        ("List.Max({\"aaa\", \"b\"}, null, Text.Length)", "\"aaa\""),
+        ("Table.Column(Table.Sort(#table({\"a\"}, {{2}, {3}, {1}}), (x, y) => Value.Compare(y[a], x[a])), \"a\")", "{3, 2, 1}"),
+    ]);
+    assert!(show("List.Sort({1, 2}, (x, y) => \"no\")").starts_with("ERROR"));
+}
+
+/// The examples of the public documentation, and the corners around them.
+#[test]
+fn splitters_from_either_end() {
+    same(&[
+        ("Splitter.SplitTextByAnyDelimiter({\",\", \";\"}, QuoteStyle.Csv)(\"a,b;\"\"c,d;e\"\",f\")", "{\"a\", \"b\", \"c,d;e\", \"f\"}"),
+        ("Splitter.SplitTextByAnyDelimiter({\",\", \";\"}, QuoteStyle.Csv, true)(\"a,\"\"b;c,d\")", "{\"a,b\", \"c\", \"d\"}"),
+        ("Splitter.SplitTextByAnyDelimiter({\"--\", \"ñ\"})(\"a--bñc\")", "{\"a\", \"b\", \"c\"}"),
+        ("Splitter.SplitTextByCharacterTransition({\"A\"..\"Z\", \"a\"..\"z\"}, {\"0\"..\"9\"})(\"Abc123\")", "{\"Abc\", \"123\"}"),
+        ("Splitter.SplitTextByCharacterTransition((c) => not List.Contains({\"0\"..\"9\"}, c), {\"0\"..\"9\"})(\"a1b2\")", "{\"a\", \"1b\", \"2\"}"),
+        ("Splitter.SplitTextByPositions({0, 3, 4})(\"ABC|12345\")", "{\"ABC\", \"|\", \"12345\"}"),
+        ("Splitter.SplitTextByPositions({0, 5}, true)(\"Redmond98052\")", "{\"Redmond\", \"98052\"}"),
+        ("Splitter.SplitTextByLengths({2, 3})(\"AB123\")", "{\"AB\", \"123\"}"),
+        ("Splitter.SplitTextByLengths({5, 2}, true)(\"RedmondWA98052\")", "{\"WA\", \"98052\"}"),
+        ("Splitter.SplitTextByRepeatedLengths(3)(\"12345678\")", "{\"123\", \"456\", \"78\"}"),
+        ("Splitter.SplitTextByRepeatedLengths(3, true)(\"87654321\")", "{\"87\", \"654\", \"321\"}"),
+        ("Splitter.SplitTextByRanges({{0, 4}, {2, 10}})(\"codelimiter\")", "{\"code\", \"delimiter\"}"),
+        ("Splitter.SplitTextByWhitespace(QuoteStyle.None)(\"a b#(tab)c\")", "{\"a\", \"b\", \"c\"}"),
+        ("Splitter.SplitTextByRepeatedLengths(3)(null)", "{null}"),
+    ]);
+}
+
+#[test]
+fn records_and_lists_as_documented() {
+    same(&[
+        ("Record.AddField([a = 1], \"b\", 2)", "[a = 1, b = 2]"),
+        ("Record.AddField([a = 1], \"b\", () => 2, true)", "[a = 1, b = 2]"),
+        ("Record.Combine({[a = 1], [b = 2, a = 3]})", "[a = 3, b = 2]"),
+        ("Record.FieldOrDefault(null, \"a\", 7)", "7"),
+        ("Record.FromList({1, \"x\"}, type [a = number, b = text])", "[a = 1, b = \"x\"]"),
+        ("Record.FromTable(Record.ToTable([a = 1, b = 2]))", "[a = 1, b = 2]"),
+        ("Record.RemoveFields([a = 1, b = 2, c = 3], {\"a\", \"c\"})", "[b = 2]"),
+        ("Record.RenameFields([a = 1, b = 2], {\"a\", \"z\"})", "[z = 1, b = 2]"),
+        ("Record.FieldNames(Record.ReorderFields([a = 1, b = 2, c = 3], {\"c\", \"a\"}))", "{\"c\", \"b\", \"a\"}"),
+        ("Record.SelectFields([a = 1], {\"a\", \"b\"}, MissingField.UseNull)", "[a = 1, b = null]"),
+        ("Record.TransformFields([a = \"1\", b = 2], {{\"a\", Number.FromText}, {\"b\", each _ * 2}})", "[a = 1, b = 4]"),
+        ("List.Alternate({1..10}, 1)", "{2..10}"),
+        ("List.Alternate({1..10}, 1, 1)", "{2, 4, 6, 8, 10}"),
+        ("List.Alternate({1..10}, 1, 1, 1)", "{1, 3, 5, 7, 9}"),
+        ("List.Alternate({1..10}, 1, 2, 1)", "{1, 3, 4, 6, 7, 9, 10}"),
+        ("{List.AllTrue({true, 2 > 1}), List.AllTrue({true, false}), List.AnyTrue({false, true}), List.AnyTrue({})}", "{true, false, true, false}"),
+        ("List.MaxN({3, 4, 5, -1, 7, 8, 2}, 5)", "{8, 7, 5, 4, 3}"),
+        ("List.MaxN({\"boy\", \"dog\", \"pony\", \"cat\", \"rabbit\", \"bat\"}, each Text.Length(_) > 3)", "{\"rabbit\", \"pony\"}"),
+        ("List.MinN({3, 4, 5, -1, 7, 8, 2}, 2)", "{-1, 2}"),
+        ("List.Modes({\"A\", 1, 2, 3, 3, 4, 5, 5})", "{3, 5}"),
+        ("List.Percentile({5, 3, 1, 7, 9}, 0.25)", "3"),
+        ("List.Percentile({5, 3, 1, 7, 9}, {0.25, 0.5, 0.75}, [PercentileMode = PercentileMode.ExcelExc])", "{2, 5, 8}"),
+        ("List.InsertRange({1, 2, 5}, 2, {3, 4})", "{1, 2, 3, 4, 5}"),
+        ("List.RemoveRange({1, 2, 3, 4, -6, -2, -1, 5}, 4, 3)", "{1, 2, 3, 4, 5}"),
+        ("List.ReplaceRange({1, 2, 7, 8, 9, 5}, 2, 3, {3, 4})", "{1, 2, 3, 4, 5}"),
+        ("List.ReplaceMatchingItems({1, 2, 3}, {{1, 2}, {2, 3}})", "{2, 3, 3}"),
+        ("List.PositionOfAny({5, 1, 2, 1}, {1, 2}, Occurrence.All)", "{1, 2, 3}"),
+        ("List.PositionOfAny({5}, {1, 2})", "-1"),
+        ("List.TransformMany({1, 2}, each {_, 10}, (x, y) => x * y)", "{1, 10, 4, 20}"),
+        ("List.Covariance({1, 2, 3}, {1, 2, 4}) > List.Covariance({1, 2, 3}, {1, 2, 3})", "true"),
+        ("List.Times(#time(12, 0, 0), 2, #duration(0, 1, 0, 0))", "{#time(12, 0, 0), #time(13, 0, 0)}"),
+        ("List.FindText({\"a\", \"b\", \"ab\"}, \"a\")", "{\"a\", \"ab\"}"),
+        ("List.Random(3, 7)", "List.Random(3, 7)"),
+        ("List.AllTrue(List.Transform(List.Random(100), each _ >= 0 and _ < 1))", "true"),
+        ("Number.Combinations(5, 3)", "10"),
+        ("Number.Permutations(5, 3)", "60"),
+        ("Number.BitwiseAnd(6, 3) + Number.BitwiseShiftLeft(1, 4)", "18"),
+    ]);
+    assert!(show("Record.RemoveFields([a = 1], \"z\")").contains("'z'"));
+    assert!(show("Record.FromList({1}, {\"a\", \"b\"})").starts_with("ERROR"));
+}
+
+#[test]
+fn tables_ranked_joined_and_cut() {
+    let t = "#table({\"id\", \"n\", \"v\"}, {{1, \"Bob\", 200}, {2, \"Jim\", 100}, {3, \"Paul\", 200}, {4, \"Ringo\", 50}})";
+    let with = |f: &str| f.replace("$T", t);
+    let owned: Vec<(String, &str)> = vec![
+        (
+            with("Table.ToRows(Table.SelectColumns(Table.AddRankColumn($T, \"r\", {\"v\", Order.Descending}), {\"id\", \"r\"}))"),
+            "{{1, 1}, {3, 1}, {2, 3}, {4, 4}}",
+        ),
+        (with("Table.Column(Table.AddRankColumn($T, \"r\", {\"v\", Order.Descending}, [RankKind = RankKind.Dense]), \"r\")"), "{1, 1, 2, 3}"),
+        (with("Table.Column(Table.AddRankColumn($T, \"r\", {\"v\", Order.Descending}, [RankKind = RankKind.Ordinal]), \"r\")"), "{1, 2, 3, 4}"),
+        (with("Table.Max($T, \"v\")[v]"), "200"),
+        (with("Table.Min($T, {{\"v\", Order.Ascending}})[id]"), "4"),
+        (with("Table.Column(Table.MinN($T, \"v\", 2), \"id\")"), "{4, 2}"),
+        (with("Table.Contains($T, [n = \"Bob\"])"), "true"),
+        (with("Table.Contains($T, [id = 9, n = \"Bob\"])"), "false"),
+        (with("Table.Contains($T, [id = 9, n = \"Bob\"], \"n\")"), "true"),
+        (with("Table.PositionOf($T, [v = 200], Occurrence.All)"), "{0, 2}"),
+        (with("Table.Column(Table.RemoveMatchingRows($T, {[v = 200]}), \"id\")"), "{2, 4}"),
+        (with("Table.Column(Table.InsertRows($T, 1, {[id = 9, n = \"x\", v = 0]}), \"id\")"), "{1, 9, 2, 3, 4}"),
+        (with("Table.Column(Table.ReplaceRows($T, 1, 3, {[id = 9, n = \"x\", v = 0]}), \"id\")"), "{1, 9}"),
+        (with("List.Transform(Table.Split($T, 3), Table.RowCount)"), "{3, 1}"),
+        (with("Table.RowCount(Table.Repeat($T, 2))"), "8"),
+        (with("Table.ColumnNames(Table.PrefixColumns($T, \"p\"))"), "{\"p.id\", \"p.n\", \"p.v\"}"),
+        (with("Table.ToList(Table.FirstN($T, 1))"), "{\"1,Bob,200\"}"),
+        (with("Table.ToColumns(Table.FirstN($T, 2)){1}"), "{\"Bob\", \"Jim\"}"),
+        (with("Table.TransformRows(Table.FirstN($T, 1), each [v] + 1)"), "{201}"),
+        (with("Table.Column(Table.FindText($T, \"in\"), \"id\")"), "{4}"),
+        (with("Table.HasColumns($T, {\"id\", \"zz\"})"), "false"),
+        (with("Table.IsDistinct($T, \"v\")"), "false"),
+        (with("Table.CombineColumnsToRecord($T, \"both\", {\"id\", \"v\"}){0}[both]"), "[id = 1, v = 200]"),
+        (with("Table.Profile($T){[Column = \"v\"]}[DistinctCount]"), "3"),
+        (
+            with("Table.Join($T, \"id\", #table({\"k\", \"w\"}, {{3, \"a\"}, {3, \"b\"}}), \"k\"){1}"),
+            "[id = 3, n = \"Paul\", v = 200, k = 3, w = \"b\"]",
+        ),
+        (
+            with(
+                "Table.ToRows(Table.AggregateTableColumn(Table.NestedJoin(Table.FirstN($T, 2), \"id\", #table({\"k\", \"w\"}, {{1, 5}, {1, 6}}), \"k\", \"j\", JoinKind.LeftOuter), \"j\", {{\"w\", List.Sum, \"sum\"}, {\"k\", List.Count, \"n rows\"}}))",
+            ),
+            "{{1, \"Bob\", 200, 11, 2}, {2, \"Jim\", 100, null, 0}}",
+        ),
+        ("Table.ColumnNames(Table.FromValue(5, [DefaultColumnName = \"q\"]))".into(), "{\"q\"}"),
+        ("Table.ColumnsOfType(Value.ReplaceType(#table({\"a\", \"b\"}, {}), type table [a = number, b = text]), {type number})".into(), "{\"a\"}"),
+    ];
+    let cases: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (a.as_str(), *b)).collect();
+    same(&cases);
+}
+
+#[test]
+fn zones_binaries_and_text_evaluated() {
+    same(&[
+        ("DateTimeZone.ToUtc(#datetimezone(2026, 1, 1, 1, 30, 0, 2, 0))", "#datetimezone(2025, 12, 31, 23, 30, 0, 0, 0)"),
+        ("DateTimeZone.RemoveZone(DateTimeZone.SwitchZone(#datetimezone(2026, 1, 1, 12, 0, 0, 0, 0), -5, -30))", "#datetime(2026, 1, 1, 6, 30, 0)"),
+        ("DateTimeZone.ZoneMinutes(DateTimeZone.FromText(\"2026-01-01T10:00:00-03:30\"))", "-30"),
+        ("DateTimeZone.RemoveZone(DateTimeZone.FromText(\"2026-01-01T10:00:00Z\"))", "#datetime(2026, 1, 1, 10, 0, 0)"),
+        ("DateTimeZone.ToLocal(DateTimeZone.UtcNow()) >= DateTimeZone.UtcNow()", "true"),
+        ("DateTime.ToRecord(#datetime(2026, 2, 3, 4, 5, 6))", "[Year = 2026, Month = 2, Day = 3, Hour = 4, Minute = 5, Second = 6]"),
+        ("Time.StartOfHour(#time(4, 5, 6))", "#time(4, 0, 0)"),
+        ("Text.FromBinary(Text.ToBinary(\"año\", TextEncoding.Utf16), TextEncoding.Utf16)", "\"año\""),
+        ("Binary.ToText(Text.ToBinary(\"hi\"), BinaryEncoding.Hex)", "\"6869\""),
+        ("Binary.ToText(Binary.Combine({Text.ToBinary(\"h\"), Text.ToBinary(\"i\")}))", "\"aGk=\""),
+        ("Lines.FromText(\"a#(lf)b\")", "{\"a\", \"b\"}"),
+        ("Uri.BuildQueryString([a = \"1 2\", b = \"ñ&\"])", "\"a=1%202&b=%C3%B1%26\""),
+        ("Text.Length(Text.NewGuid())", "36"),
+        ("Expression.Evaluate(\"List.Sum({1, x})\", [x = 2, List.Sum = List.Sum])", "3"),
+        ("Function.Invoke(Text.Upper, {\"a\"})", "\"A\""),
+    ]);
+    // Text evaluated without names of its own doesn't see the ones around it.
+    assert!(show("let x = 2 in Expression.Evaluate(\"x\")").starts_with("ERROR"));
+}
+
+#[test]
+fn the_functions_written_in_m_use_names_there_are() {
+    for (name, source) in super::library::prelude::PRELUDE {
+        assert_eq!(free_names(source), Vec::<String>::new(), "{name}");
+    }
 }
