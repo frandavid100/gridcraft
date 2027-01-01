@@ -15,6 +15,7 @@ use gridcraft_model::{
 
 use crate::xls_blips::Blips;
 use crate::xls_chart::{At, Book, Refs, Tree};
+use crate::xls_pivot::{Caches, Tables};
 use crate::xls_shapes::{Control, Drawing, Look, Text};
 use crate::{LeftOut, ReadReport};
 
@@ -36,14 +37,14 @@ const FILEPASS: u16 = 0x002F;
 /// The payload of a record and of the `Continue` records after it, read in order. Every read gives
 /// `None` past the end.
 #[derive(Clone)]
-struct Data<'a> {
+pub(crate) struct Data<'a> {
     parts: Vec<&'a [u8]>,
     part: usize,
     at: usize,
 }
 
 impl<'a> Data<'a> {
-    fn new(parts: Vec<&'a [u8]>) -> Self {
+    pub fn new(parts: Vec<&'a [u8]>) -> Self {
         Data { parts, part: 0, at: 0 }
     }
 
@@ -56,27 +57,27 @@ impl<'a> Data<'a> {
         self.part != before
     }
 
-    fn u8(&mut self) -> Option<u8> {
+    pub fn u8(&mut self) -> Option<u8> {
         self.settle();
         let b = *self.parts.get(self.part)?.get(self.at)?;
         self.at += 1;
         Some(b)
     }
 
-    fn u16(&mut self) -> Option<u16> {
+    pub fn u16(&mut self) -> Option<u16> {
         Some(u16::from_le_bytes([self.u8()?, self.u8()?]))
     }
 
-    fn u32(&mut self) -> Option<u32> {
+    pub fn u32(&mut self) -> Option<u32> {
         Some(u32::from(self.u16()?) | u32::from(self.u16()?) << 16)
     }
 
-    fn f64(&mut self) -> Option<f64> {
+    pub fn f64(&mut self) -> Option<f64> {
         let (low, high) = (self.u32()?, self.u32()?);
         Some(f64::from_bits(u64::from(low) | u64::from(high) << 32)).filter(|v| v.is_finite())
     }
 
-    fn skip(&mut self, mut n: usize) -> Option<()> {
+    pub fn skip(&mut self, mut n: usize) -> Option<()> {
         while n > 0 {
             self.settle();
             let here = self.parts.get(self.part)?.len().saturating_sub(self.at);
@@ -90,7 +91,7 @@ impl<'a> Data<'a> {
         Some(())
     }
 
-    fn left(&self) -> usize {
+    pub fn left(&self) -> usize {
         let after: usize = self.parts.iter().skip(self.part + 1).map(|p| p.len()).sum();
         self.parts.get(self.part).map_or(0, |p| p.len().saturating_sub(self.at)) + after
     }
@@ -101,7 +102,7 @@ impl<'a> Data<'a> {
     }
 
     /// `n` characters. Where they go on in a `Continue` record, it says again how wide they are.
-    fn chars(&mut self, n: usize, mut wide: bool) -> Option<Vec<u16>> {
+    pub fn chars(&mut self, n: usize, mut wide: bool) -> Option<Vec<u16>> {
         if n > MAX_CHARS {
             return None;
         }
@@ -116,14 +117,19 @@ impl<'a> Data<'a> {
     }
 
     /// An XLUnicodeString: its length in two bytes, its flags and the characters.
-    fn string(&mut self) -> Option<String> {
-        let n = usize::from(self.u16()?);
+    pub fn string(&mut self) -> Option<String> {
+        let n = self.u16()?;
+        self.text(n)
+    }
+
+    /// The flags and the `n` characters of a string whose length came before.
+    pub fn text(&mut self, n: u16) -> Option<String> {
         let wide = self.u8()? & 1 != 0;
-        Some(String::from_utf16_lossy(&self.chars(n, wide)?))
+        Some(String::from_utf16_lossy(&self.chars(n.into(), wide)?))
     }
 
     /// UTF-16 of `n` units without what follows a NUL.
-    fn utf16(&mut self, n: usize) -> Option<String> {
+    pub fn utf16(&mut self, n: usize) -> Option<String> {
         if n > self.left() / 2 {
             return None;
         }
@@ -139,10 +145,10 @@ impl<'a> Data<'a> {
 }
 
 /// The records from `at` on, each with its `Continue` ones.
-struct Records<'a> {
-    stream: &'a [u8],
-    at: usize,
-    left: usize,
+pub(crate) struct Records<'a> {
+    pub stream: &'a [u8],
+    pub at: usize,
+    pub left: usize,
 }
 
 impl<'a> Records<'a> {
@@ -182,6 +188,7 @@ struct Globals {
     formats: HashMap<u16, String>,
     refs: Refs,
     blips: Blips,
+    pivots: Caches,
     protected: bool,
     password: Option<PasswordHash>,
 }
@@ -213,13 +220,14 @@ pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport)
     // The last id of the objects, one series for the whole workbook.
     let mut next = 0;
     let mut charts = vec![];
+    let mut pivots = Tables::default();
     let mut before = 0;
     for s in &g.sheets {
         match wb.sheet_index(&s.name).filter(|_| s.kind == 0) {
             Some(si) => {
                 before = si + 1;
                 if let Some(sheet) = wb.sheet_mut(si) {
-                    let own = worksheet(&stream, s.at, &g, &mut next, sheet, report);
+                    let own = worksheet(&stream, s.at, &g, &mut next, (si, &mut pivots), sheet, report);
                     charts.extend(own.into_iter().map(|(at, tree)| (At::Sheet(si, at), tree)));
                 }
             }
@@ -231,6 +239,7 @@ pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport)
             None => {}
         }
     }
+    pivots.place(&g.pivots, bytes, &g.formats, wb, report);
     // Once every sheet is read, as a chart may show the cells of any.
     let book = Book { refs: &g.refs, look: Look { fonts: &g.fonts, palette: &g.palette }, formats: &g.formats };
     crate::xls_chart::place(charts, &book, wb, report);
@@ -280,6 +289,7 @@ fn globals(stream: &[u8]) -> Option<Globals> {
             }
             0x0018 => g.refs.names.push(defined_name(&mut d).unwrap_or_default()),
             0x00EB => g.blips.add(&d.parts),
+            0x0051 | 0x0052 | 0x00CD | 0x00D5 | 0x00DC | 0x00E3 => g.pivots.record(id, &mut d).unwrap_or_default(),
             0x0012 => g.protected = d.u16() == Some(1),
             0x0013 => g.password = password(&mut d),
             _ => {}
@@ -457,6 +467,7 @@ fn worksheet(
     at: usize,
     g: &Globals,
     next: &mut u32,
+    (si, pivots): (usize, &mut Tables),
     sheet: &mut Sheet,
     report: &mut ReadReport,
 ) -> Vec<((u32, Anchor), Option<Tree>)> {
@@ -480,7 +491,10 @@ fn worksheet(
                 }
             }
             0x00FD => shared_cell(&mut d, g, sheet).unwrap_or_default(),
-            _ => record(id, &mut d, g, sheet, &mut f, report).unwrap_or_default(),
+            _ => {
+                pivots.record(si, id, &d);
+                record(id, &mut d, g, sheet, &mut f, report).unwrap_or_default();
+            }
         }
     }
     let charts = finish(f, g, next, sheet, report);
@@ -665,7 +679,6 @@ fn record(id: u16, d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet, f: &mut Fou
             }
         }
         0x087A => report.leave(LeftOut::ConditionalFormats, 1),
-        0x00B0 => report.leave(LeftOut::PivotTables, 1),
         0x005D => {
             let _ = object(d, f, &g.refs, &sheet.name);
             f.drawing.go_on(d.parts.get(1..)?);

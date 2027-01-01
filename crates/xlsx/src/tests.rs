@@ -59,6 +59,7 @@ mod unstyled_cells;
 mod x14_rules;
 mod xls_dv_tests;
 mod xls_more_tests;
+mod xls_pivot_tests;
 mod xls_style_tests;
 mod xls_tests;
 mod xlsb_tests;
