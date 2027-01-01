@@ -144,7 +144,7 @@ impl KeptPivots {
 
 /// Whether the report still has the definition that was read; only its place and its source can
 /// be others.
-fn same_report(k: &PreservedPivot, pt: &PivotTable) -> bool {
+pub(super) fn same_report(k: &PreservedPivot, pt: &PivotTable) -> bool {
     let read = &k.table;
     *read == PivotTable { anchor: read.anchor, last_range: read.last_range, source: read.source.clone(), ..pt.clone() }
 }

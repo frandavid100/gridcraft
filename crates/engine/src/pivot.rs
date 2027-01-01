@@ -408,12 +408,19 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
 }
 
 /// The value cells of a PivotTable's report, for GETPIVOTDATA when a refresh did not set the
-/// index (a workbook just opened from XLSX). The positions must describe the report as it is
-/// stored on the sheet, not as the current source would render it: the source is recomputed only
-/// to learn the layout, and the result is accepted when every label and header cell of that
-/// layout equals the stored cell at the same place. A source changed since the last refresh gives
-/// a different layout, so there is no trustworthy index and the lookup fails until a refresh.
+/// index (a workbook just opened from XLSX): what the file says each row and column of the report
+/// is, whatever its source has now, or else what [`index_from_source`] finds.
 pub fn index_cells(wb: &Workbook, sheet: usize, pt: &PivotTable) -> Result<Vec<PivotDataCell>, String> {
+    gridcraft_xlsx::kept_report_cells(wb, sheet, pt).map_or_else(|| index_from_source(wb, sheet, pt), Ok)
+}
+
+/// The value cells of a report without its file's definition. The positions must describe the
+/// report as it is stored on the sheet, not as the current source would render it: the source is
+/// recomputed only to learn the layout, and the result is accepted when every label and header
+/// cell of that layout equals the stored cell at the same place. A source changed since the last
+/// refresh gives a different layout, so there is no trustworthy index and the lookup fails until a
+/// refresh.
+pub fn index_from_source(wb: &Workbook, sheet: usize, pt: &PivotTable) -> Result<Vec<PivotDataCell>, String> {
     const STALE: &str = "The stored report no longer matches the source. Refresh the PivotTable.";
     let report = pt.last_range.ok_or("The PivotTable has no report.")?;
     let out = compute(wb, pt, sheet)?;

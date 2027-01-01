@@ -166,3 +166,37 @@ fn an_edited_pivot_table_is_saved_from_the_model_and_the_other_as_it_was() {
     let saved = write_xlsx(&wb).unwrap();
     assert!(text(&saved, CACHE).is_none() && text(&saved, second).is_none());
 }
+
+/// The place in the report, the value field and the items of each of its value cells.
+fn cells(wb: &Workbook) -> Option<Vec<(u32, u32, String, Vec<(String, Value)>)>> {
+    let pt = &wb.sheet(1)?.pivots[0];
+    let cells = crate::kept_report_cells(wb, 1, pt)?;
+    Some(cells.into_iter().map(|c| (c.row, c.col, c.data_field, c.items.into_iter().map(|i| (i.label, i.value)).collect())).collect())
+}
+
+#[test]
+fn a_report_says_its_value_cells_without_its_source() {
+    let (mut wb, mut parts) = open(r#"name="Gone""#);
+    let item = |t: &str| vec![(t.to_string(), Value::text(t))];
+    let sum = || "Sum of V".to_string();
+    let expected = vec![(1, 1, sum(), item("b")), (2, 1, sum(), item("a")), (3, 1, sum(), vec![])];
+    assert_eq!(cells(&wb), Some(expected.clone()));
+    // Wherever it is, but not with another size or definition.
+    let pt = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pt.anchor = CellRef::new(4, 1);
+    pt.last_range = RangeRef::parse("B5:C8");
+    assert_eq!(cells(&wb), Some(expected));
+    wb.sheet_mut(1).unwrap().pivots[0].last_range = RangeRef::parse("B5:C9");
+    assert_eq!(cells(&wb), None);
+    let pt = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pt.last_range = RangeRef::parse("B5:C8");
+    pt.grand_totals_rows = false;
+    assert_eq!(cells(&wb), None);
+
+    // Months go by their number too.
+    let months = r#"<fieldGroup base="0"><rangePr groupBy="months"/><groupItems count="2"><s v="&lt;1/1/2020"/><s v="Jan"/></groupItems></fieldGroup></cacheField>"#;
+    let cache = parts[CACHE].replacen("</cacheField>", months, 1);
+    parts.insert(CACHE.into(), cache);
+    let (wb, _) = read_xlsx(&zipped(&parts)).unwrap();
+    assert_eq!(cells(&wb).unwrap()[0].3, [("Jan".to_string(), Value::Number(1.0))]);
+}

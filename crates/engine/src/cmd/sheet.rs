@@ -225,11 +225,15 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         // a new index (the shared one stays with the undo snapshots); a value cell deleted with
         // its line drops out, so it is #REF! rather than read from whatever took its place.
         let index = pt.data_index.clone();
-        if let (Some(o), Some(n), Some(cells)) = (old, pt.last_range, index.cells()) {
+        if let (Some(o), Some(n)) = (old, pt.last_range) {
             let (lo, hi) = if axis == Axis::Rows { (o.start.row, o.end.row) } else { (o.start.col, o.end.col) };
             let inside = at <= hi && if insert { at > lo } else { at.saturating_add(count) > lo };
             if inside {
-                let moved: Vec<PivotDataCell> = cells
+                // A report without an index gets an empty one: the file's list of its rows and
+                // columns, which an index can be built from, is no longer theirs.
+                let moved: Vec<PivotDataCell> = index
+                    .cells()
+                    .unwrap_or_default()
                     .iter()
                     .filter_map(|c| {
                         let to = map_cell(CellRef::new(o.start.row.checked_add(c.row)?, o.start.col.checked_add(c.col)?))?;
@@ -237,9 +241,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
                     })
                     .collect();
                 let lookup = PivotLookup::default();
-                if !moved.is_empty() {
-                    lookup.set_cells(moved);
-                }
+                lookup.set_cells(moved);
                 pt.data_index = lookup;
             }
         }
