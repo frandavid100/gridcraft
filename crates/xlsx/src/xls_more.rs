@@ -718,6 +718,7 @@ fn setup(d: &mut Data<'_>, print: &mut PrintSettings) -> Option<(u16, u16)> {
     let on = |bit: u16| flags & bit != 0;
     print.page_order = if on(0x01) { PageOrder::parse("overThenDown").unwrap_or_default() } else { PageOrder::default() };
     // Without a printer these are unset.
+    print.paper = String::new();
     if !on(0x04) {
         if let Some(name) = crate::tables::paper_name(paper.into()) {
             print.paper = name.to_string();

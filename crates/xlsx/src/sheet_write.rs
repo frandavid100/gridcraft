@@ -685,8 +685,9 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
         footer: Some(m(5)),
         ..Default::default()
     });
-    print.setup = Some(CraftPageSetup {
-        paper_size: paper_id(&p.paper).filter(|&id| id != 1),
+    let setup = CraftPageSetup {
+        // Letter is what a `pageSetup` without a paper means; 0 is the printer's.
+        paper_size: if p.paper.is_empty() { Some(0) } else { paper_id(&p.paper).filter(|&id| id != 1) },
         cell_comments: p.note_print_mode.map(|mode| mode.id().into()),
         paper_width: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(w, _)| format!("{w}pt"))).flatten(),
         paper_height: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(_, h)| format!("{h}pt"))).flatten(),
@@ -702,7 +703,10 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
         errors: p.error_print_mode.map(|mode| mode.id().into()),
         rel_id: kept.page_setup_id().map(str::to_string),
         ..Default::default()
-    });
+    };
+    // A sheet that states no paper and nothing else has no `pageSetup`, which would mean Letter.
+    let nothing = CraftPageSetup { paper_size: Some(0), orientation: Some("portrait".into()), ..Default::default() };
+    print.setup = (setup != nothing).then_some(setup);
     if p.has_header_footer() || p.different_first || p.different_odd_even || !p.hf_scale_with_doc || !p.hf_align_with_margins {
         let opt = |t: &String| (!t.is_empty()).then(|| t.clone());
         print.header_footer = Some(CraftHf {

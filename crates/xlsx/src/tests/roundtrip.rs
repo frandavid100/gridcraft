@@ -2269,7 +2269,13 @@ fn paper_names_keep_their_xlsx_id_and_an_unstated_paper_writes_none() {
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().print.paper = String::new();
     let (xml, _) = sheet1_xml(&write_xlsx(&wb).unwrap());
-    assert!(!xml.contains("paperSize"), "{xml}");
+    assert!(!xml.contains("pageSetup"), "{xml}");
+    let paper = |wb: &Workbook| read_xlsx(&write_xlsx(wb).unwrap()).unwrap().0.sheet(0).unwrap().print.paper.clone();
+    assert_eq!(paper(&wb), "", "a file that states no paper goes on stating none");
+    wb.sheet_mut(0).unwrap().print.orientation = gridcraft_model::Orientation::Landscape;
+    assert_eq!(paper(&wb), "");
+    wb.sheet_mut(0).unwrap().print.paper = "Letter".into();
+    assert_eq!(paper(&wb), "Letter");
 }
 
 /// A table's dropdown filter lives in `sheet.autofilter` (the engine's only live filter state),
