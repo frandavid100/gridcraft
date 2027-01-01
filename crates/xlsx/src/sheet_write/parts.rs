@@ -6,6 +6,8 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Writer};
 
+use crate::xml;
+
 /// Valid table name: letters, digits, `_` and `.`, starting with a letter, `_` or `\`
 /// (Microsoft "Names in formulas" rules).
 pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> String {
@@ -137,11 +139,41 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
 
 /// Rewrites a retained query table part for the columns as saved. Each `queryTableField` takes its
 /// column's new `tableColumn` id, linked through the field id a column keeps
-/// (`TableColumn::query_field_id`). A field whose column is gone is dropped, and the count follows.
+/// (`TableColumn::query_field_id`). A field whose column is gone is listed among the deleted ones,
+/// so that a refresh doesn't bring it back, and the counts follow.
 pub(super) fn remap_query_fields(query: &str, t: &Table) -> String {
     let new_id: HashMap<u32, u32> = t.columns.iter().enumerate().filter_map(|(i, c)| Some((c.query_field_id?, u32::try_from(i + 1).ok()?))).collect();
     let Some((_, counts)) = walk_query_fields(query, &new_id, None) else { return query.to_string() };
-    walk_query_fields(query, &new_id, Some(&counts)).map(|(xml, _)| xml).unwrap_or_else(|| query.to_string())
+    let Some((xml, _)) = walk_query_fields(query, &new_id, Some(&counts)) else { return query.to_string() };
+    with_deleted_fields(xml, query, &new_id)
+}
+
+/// `xml`, which [`walk_query_fields`] made from `query`, with the names of the fields it dropped in
+/// `queryTableDeletedFields`. As it is when the part writes those elements with a prefix.
+fn with_deleted_fields(xml: String, query: &str, kept: &HashMap<u32, u32>) -> String {
+    let child = |e: Option<&xml::El>, name: &str| e.and_then(|e| e.children.iter().find(|c| c.name == name)).cloned();
+    let refresh = child(xml::parse(query.as_bytes()).ok().as_ref(), "queryTableRefresh");
+    let fields = child(refresh.as_ref(), "queryTableFields").map(|f| f.children).unwrap_or_default();
+    let dropped = fields.iter().filter(|f| f.attr_u32("id").is_some_and(|id| !kept.contains_key(&id)));
+    let names: Vec<&str> = dropped.filter_map(|f| f.attr("name")).collect();
+    if names.is_empty() {
+        return xml;
+    }
+    let new: String = names.iter().map(|n| format!(r#"<deletedField name="{}"/>"#, xml::esc_attr(n))).collect();
+    let before = child(refresh.as_ref(), "queryTableDeletedFields").map_or(0, |d| d.children.len());
+    let open = format!(r#"<queryTableDeletedFields count="{}">"#, before + names.len());
+    if let Some((head, rest)) = xml.split_once("<queryTableDeletedFields")
+        && let Some((_, rest)) = rest.split_once('>')
+        && before > 0
+    {
+        return format!("{head}{open}{new}{rest}");
+    }
+    match xml.split_once("</queryTableFields>") {
+        Some((head, rest)) if before == 0 && !rest.contains("queryTableDeletedFields") => {
+            format!("{head}</queryTableFields>{open}{new}</queryTableDeletedFields>{rest}")
+        }
+        _ => xml,
+    }
 }
 
 /// The only elements we edit are direct SpreadsheetML children of the query-table hierarchy.

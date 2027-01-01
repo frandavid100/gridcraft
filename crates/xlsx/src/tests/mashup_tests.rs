@@ -108,6 +108,19 @@ fn excel_keeps_its_queries_and_an_edited_one_stands_for_its_own() {
 }
 
 #[test]
+fn a_column_deleted_from_a_querys_table_is_told_to_excel() {
+    let (mut wb, _) = read_xlsx(&crate::testing::power_query_workbook("shared Sales = 1;")).unwrap();
+    let t = &mut wb.sheet_mut(0).unwrap().tables[0];
+    t.columns.remove(0);
+    t.range.end.col = t.range.start.col;
+    for _ in 0..2 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let load = &wb.queries[0].load;
+        assert_eq!((load.columns.join(" "), load.removed.join(" ")), ("Amount".to_string(), "Region".to_string()));
+    }
+}
+
+#[test]
 fn damaged_mashups_cost_only_the_queries() {
     let good = stream(SECTION, METADATA);
     let not_base64 = {

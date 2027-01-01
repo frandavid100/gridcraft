@@ -2,7 +2,7 @@
 
 use gridcraft_core::Region;
 
-use super::super::eval::Ev;
+use super::super::eval::{Ev, MAX_LIST, limit};
 use super::super::value::{MError, MResult, MValue};
 use super::{Args, cant};
 
@@ -67,6 +67,33 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
                 n
             }
         })?,
+        "Number.Sinh" => num1(a.at(0), f64::sinh)?,
+        "Number.Cosh" => num1(a.at(0), f64::cosh)?,
+        "Number.Tanh" => num1(a.at(0), f64::tanh)?,
+        n if n.starts_with("Number.Bitwise") => {
+            if !a.has(0) || (a.v.len() > 1 && !a.has(1)) {
+                return Ok(Some(MValue::Null));
+            }
+            let (x, y) = (a.int(0, 0)?, a.int(1, 0)?);
+            let by = u32::try_from(y).unwrap_or(u32::MAX);
+            MValue::Number(match n {
+                "Number.BitwiseAnd" => x & y,
+                "Number.BitwiseOr" => x | y,
+                "Number.BitwiseXor" => x ^ y,
+                "Number.BitwiseNot" => !x,
+                "Number.BitwiseShiftLeft" => x.checked_shl(by).unwrap_or(0),
+                _ => x.checked_shr(by).unwrap_or(0),
+            } as f64)
+        }
+        "~Random" => {
+            let count = a.count(0)?;
+            if count > MAX_LIST {
+                return Err(limit(format!("A list can hold at most {MAX_LIST} items here.")));
+            }
+            ev.tick(count as u64)?;
+            let mut state = a.opt_num(1)?.map_or_else(seed, f64::to_bits);
+            MValue::list((0..count).map(|_| MValue::Number((next_random(&mut state) >> 11) as f64 / (1u64 << 53) as f64)).collect())
+        }
         "Number.Exp" => num1(a.at(0), f64::exp)?,
         "Number.Ln" => num1(a.at(0), f64::ln)?,
         "Number.Log10" => num1(a.at(0), f64::log10)?,
@@ -306,6 +333,20 @@ fn tokenize(section: &str) -> Vec<Tok> {
         }
     }
     out
+}
+
+/// A seed that differs on every call.
+pub fn seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::hash::RandomState::new().build_hasher().finish()
+}
+
+/// The next of a SplitMix64 sequence.
+pub fn next_random(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let z = (*state ^ (*state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 #[cfg(test)]

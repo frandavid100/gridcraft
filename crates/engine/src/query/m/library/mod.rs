@@ -5,6 +5,7 @@ pub mod convert;
 pub mod date;
 pub mod list;
 pub mod number;
+pub mod prelude;
 pub mod record;
 pub mod source;
 pub mod splitter;
@@ -423,6 +424,52 @@ pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("Text.Format", 2, 3),
     ("Character.FromNumber", 1, 1),
     ("Character.ToNumber", 1, 1),
+    ("Binary.Combine", 1, 1),
+    ("Binary.Length", 1, 1),
+    ("Binary.ToText", 1, 2),
+    ("Lines.FromText", 1, 3),
+    ("Text.ToBinary", 1, 3),
+    ("Text.NewGuid", 0, 0),
+    ("Uri.EscapeDataString", 1, 1),
+    ("DateTime.AddZone", 2, 3),
+    ("DateTimeZone.From", 1, 2),
+    ("DateTimeZone.FromText", 1, 2),
+    ("DateTimeZone.LocalNow", 0, 0),
+    ("DateTimeZone.FixedLocalNow", 0, 0),
+    ("DateTimeZone.RemoveZone", 1, 1),
+    ("DateTimeZone.SwitchZone", 2, 3),
+    ("DateTimeZone.ToLocal", 1, 1),
+    ("DateTimeZone.ToUtc", 1, 1),
+    ("DateTimeZone.ZoneHours", 1, 1),
+    ("DateTimeZone.ZoneMinutes", 1, 1),
+    ("Expression.Evaluate", 1, 2),
+    ("Function.Invoke", 2, 2),
+    ("Number.BitwiseAnd", 2, 2),
+    ("Number.BitwiseNot", 1, 1),
+    ("Number.BitwiseOr", 2, 2),
+    ("Number.BitwiseShiftLeft", 2, 2),
+    ("Number.BitwiseShiftRight", 2, 2),
+    ("Number.BitwiseXor", 2, 2),
+    ("Number.Cosh", 1, 1),
+    ("Number.Sinh", 1, 1),
+    ("Number.Tanh", 1, 1),
+    ("~Random", 2, 2),
+    ("Record.AddField", 3, 4),
+    ("Record.FromList", 2, 2),
+    ("Record.RemoveFields", 2, 3),
+    ("Record.RenameFields", 2, 3),
+    ("Record.ReorderFields", 2, 3),
+    ("Record.SelectFields", 2, 3),
+    ("Record.TransformFields", 2, 3),
+    ("Splitter.SplitTextByAnyDelimiter", 1, 3),
+    ("Splitter.SplitTextByCharacterTransition", 2, 2),
+    ("Splitter.SplitTextByRanges", 1, 2),
+    ("Splitter.SplitTextByRepeatedLengths", 1, 2),
+    ("Splitter.SplitTextByWhitespace", 0, 1),
+    ("Table.AddRankColumn", 3, 4),
+    ("Table.ColumnsOfType", 2, 2),
+    ("Value.Compare", 2, 2),
+    ("Value.ReplaceType", 2, 2),
 ];
 
 /// Library constants (enumerations and type values).
@@ -441,6 +488,9 @@ fn constant(name: &str) -> Option<MValue> {
         | "Occurrence.First"
         | "RoundingMode.Up"
         | "Day.Sunday"
+        | "RankKind.Competition"
+        | "JoinAlgorithm.Dynamic"
+        | "Precision.Double"
         | "RelativePosition.FromStart" => n(0.0),
         "Order.Descending"
         | "JoinKind.LeftOuter"
@@ -453,12 +503,20 @@ fn constant(name: &str) -> Option<MValue> {
         | "Occurrence.Last"
         | "RoundingMode.Down"
         | "Day.Monday"
+        | "RankKind.Dense"
+        | "Precision.Decimal"
+        | "PercentileMode.ExcelInc"
         | "RelativePosition.FromEnd" => n(1.0),
-        "JoinKind.RightOuter" | "MissingField.UseNull" | "ExtraValues.Ignore" | "Occurrence.All" | "RoundingMode.AwayFromZero" | "Day.Tuesday" => {
-            n(2.0)
-        }
-        "JoinKind.FullOuter" | "RoundingMode.TowardZero" | "Day.Wednesday" => n(3.0),
-        "JoinKind.LeftAnti" | "RoundingMode.ToEven" | "Day.Thursday" => n(4.0),
+        "JoinKind.RightOuter"
+        | "MissingField.UseNull"
+        | "ExtraValues.Ignore"
+        | "Occurrence.All"
+        | "RoundingMode.AwayFromZero"
+        | "Day.Tuesday"
+        | "RankKind.Ordinal"
+        | "PercentileMode.ExcelExc" => n(2.0),
+        "PercentileMode.SqlDisc" | "JoinKind.FullOuter" | "RoundingMode.TowardZero" | "Day.Wednesday" => n(3.0),
+        "PercentileMode.SqlCont" | "JoinKind.LeftAnti" | "RoundingMode.ToEven" | "Day.Thursday" => n(4.0),
         "JoinKind.RightAnti" | "Day.Friday" => n(5.0),
         "Day.Saturday" => n(6.0),
         "TextEncoding.Utf8" => n(65001.0),
@@ -506,7 +564,7 @@ pub const CULTURE: &str = "Culture.Current";
 
 /// A library name's value: a constant or a function.
 pub fn global(name: &str) -> Option<MValue> {
-    constant(name).or_else(|| FUNCTIONS.iter().find(|(n, _, _)| *n == name).map(|_| MValue::builtin(name)))
+    constant(name).or_else(|| FUNCTIONS.iter().find(|(n, _, _)| *n == name).map(|_| MValue::builtin(name))).or_else(|| prelude::function(name))
 }
 
 /// Whether GridCraft knows the library name.
@@ -658,6 +716,15 @@ pub fn names_of(v: &MValue) -> MResult<Vec<Rc<str>>> {
     }
 }
 
+/// Whether a function takes two arguments at least: a comparer, where a key may be given too.
+pub fn is_comparer(f: &MValue) -> bool {
+    let MValue::Function(f) = f else { return false };
+    match &**f {
+        MFunc::Closure { def, .. } => def.params.iter().filter(|p| !p.optional).count() == 2,
+        MFunc::Builtin { name, bound } => bound.is_empty() && FUNCTIONS.iter().any(|(n, min, _)| *n == &**name && *min == 2),
+    }
+}
+
 /// A short rendering of a value for messages (`"abc"`, `5`, `#date(2026, 1, 31)`, `[Table]`).
 pub fn show(v: &MValue) -> String {
     match v {
@@ -733,7 +800,13 @@ mod tests {
             assert!(min <= max, "{name}");
             assert!(global(name).is_some(), "{name}");
             let module = name.trim_start_matches('#').split('.').next().unwrap_or("");
-            assert!(name.starts_with('#') || MODULES.contains(&module), "{name}");
+            assert!(name.starts_with(['#', '~']) || MODULES.contains(&module), "{name}");
+        }
+        for (name, _) in prelude::PRELUDE {
+            assert!(global(name).is_some(), "{name}");
+            assert!(!FUNCTIONS.iter().any(|(n, _, _)| n == name), "{name}");
+            let module = name.split('.').next().unwrap_or("");
+            assert!(name.starts_with('~') || MODULES.contains(&module), "{name}");
         }
         assert!(global("Int64.Type").is_some());
         assert!(global("Table.NoSuchThing").is_none());

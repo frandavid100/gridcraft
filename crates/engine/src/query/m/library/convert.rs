@@ -60,6 +60,21 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
             MValue::Text(_) => raise(convert(a.at(0), &MType::prim("logical"), ev.region(None)))?,
             other => return Err(cant(other, "Text")),
         },
+        "Value.ReplaceType" => match (a.at(0), a.at(1)) {
+            // A table takes the types of the columns named; other values carry no type of their own.
+            (MValue::Table(t), MValue::Type(ty)) => {
+                let mut t = (**t).clone();
+                for (name, ty) in &ty.fields {
+                    let c = t.col(name)?;
+                    if let Some(slot) = t.types.get_mut(c) {
+                        *slot = ty.col_type();
+                    }
+                }
+                MValue::table(t)
+            }
+            (v, MValue::Type(_)) => v.clone(),
+            (_, other) => return Err(super::cant(other, "Type")),
+        },
         "Value.Is" => match a.at(1) {
             MValue::Type(t) => MValue::Logical(super::super::eval::conforms(a.at(0), t)),
             other => return Err(cant(other, "Type")),
@@ -160,6 +175,7 @@ pub fn convert(v: &MValue, ty: &MType, region: &Region) -> MValue {
             }
         }
         "date" | "datetime" | "datetimezone" => {
+            let mut offset = None;
             let d: Option<f64> = match v {
                 MValue::Date(d) => Some(*d as f64),
                 MValue::DateTime(d) | MValue::DateTimeZone(d, _) => Some(*d),
@@ -169,6 +185,8 @@ pub fn convert(v: &MValue, ty: &MType, region: &Region) -> MValue {
                     if t.is_empty() {
                         return MValue::Null;
                     }
+                    let (t, zone) = if ty.kind == "datetimezone" { split_zone(t) } else { (t, None) };
+                    offset = zone;
                     parse_datetime(t, region, DateSystem::D1900).map(|(n, _)| ole_days(n))
                 }
                 _ => None,
@@ -178,7 +196,7 @@ pub fn convert(v: &MValue, ty: &MType, region: &Region) -> MValue {
                     "date" => MValue::Date(d.floor() as i64),
                     "datetimezone" => match v {
                         MValue::DateTimeZone(..) => v.clone(),
-                        _ => MValue::DateTimeZone(d, 0),
+                        _ => MValue::DateTimeZone(d, offset.unwrap_or_else(super::date::local_offset)),
                     },
                     _ => MValue::DateTime(d),
                 },
@@ -230,6 +248,21 @@ pub fn convert(v: &MValue, ty: &MType, region: &Region) -> MValue {
         kind if kind == v.kind() => v.clone(),
         _ => MValue::error(MError::expr(format!("We cannot convert a value of type {} to type {}.", v.kind(), ty.kind))),
     }
+}
+
+/// A date-time's text and, in minutes, the zone at its end (`Z`, `+01:00`).
+fn split_zone(t: &str) -> (&str, Option<i32>) {
+    if let Some(r) = t.strip_suffix(['Z', 'z']) {
+        return (r.trim_end(), Some(0));
+    }
+    let zone = t.rfind(['+', '-']).filter(|i| t.get(..*i).is_some_and(|h| h.contains(':'))).and_then(|i| Some((t.get(..i)?, t.get(i..)?)));
+    let parsed = zone.and_then(|(head, z)| {
+        let (h, m) = z.get(1..)?.split_once(':')?;
+        let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
+        let all = h * 60 + m;
+        ((0..=14).contains(&h) && (0..60).contains(&m)).then_some((head.trim_end(), if z.starts_with('-') { -all } else { all }))
+    });
+    parsed.map_or((t, None), |(head, z)| (head, Some(z)))
 }
 
 /// `[-][d.]hh:mm[:ss[.fff]]`.

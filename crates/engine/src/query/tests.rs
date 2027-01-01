@@ -753,3 +753,17 @@ fn a_query_over_part_of_a_filtered_list_turns_its_filter_off() {
     assert!(sh.autofilter.is_none(), "a file can't hold it over part of a table");
     assert!((0..5).all(|r| !sh.is_row_hidden(r)), "no row stays hidden without its filter");
 }
+
+#[test]
+fn a_value_that_cant_be_read_is_left_empty_and_a_deleted_column_stays_out() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let formula = r#"Table.TransformColumnTypes(#table({"A", "B", "C"}, {{"1", "x", "y"}, {"Total", "z", "w"}}), {{"A", Int64.Type}})"#;
+    let made = run(&mut s, "query.create", json!({"name": "q", "source": {"kind": "m", "formula": formula}, "sheet": "Sheet1", "cell": "A1"}));
+    assert_eq!(made["errors"], 1, "{made}");
+    let a = |s: &Session| (cell(s, "Sheet1", "A2"), cell(s, "Sheet1", "A3"));
+    assert_eq!(a(&s), (Value::number(1.0), Value::Empty));
+    run(&mut s, "home.deleteColumns", json!({"range": "B:B"}));
+    let again = run(&mut s, "query.refresh", json!({"name": "q"}));
+    assert_eq!((&again["range"], cell(&s, "Sheet1", "B1")), (&json!("A1:B3"), Value::text("C")));
+}
