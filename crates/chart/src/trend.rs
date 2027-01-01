@@ -5,6 +5,8 @@
 //! points where the transform is undefined (non-positive values) are skipped and R² is reported
 //! for the transformed fit. Polynomials solve the normal equations on centred, scaled x.
 
+use std::borrow::Cow;
+
 use gridcraft_model::{Trendline, TrendlineKind};
 
 /// A fitted regression trendline.
@@ -304,17 +306,19 @@ pub(crate) fn moving_average(pts: &[(f64, f64)], period: u32) -> Vec<(f64, f64)>
         .collect()
 }
 
-/// Excel's automatic trendline name for the legend, e.g. `Linear (Sales)`.
-pub(crate) fn auto_name(kind: TrendlineKind, series: &str) -> String {
-    let k = match kind {
-        TrendlineKind::Linear => "Linear".to_string(),
-        TrendlineKind::Exponential => "Expon.".into(),
-        TrendlineKind::Logarithmic => "Log.".into(),
-        TrendlineKind::Polynomial(_) => "Poly.".into(),
-        TrendlineKind::Power => "Power".into(),
-        TrendlineKind::MovingAverage(p) => format!("{} per. Mov. Avg.", p.clamp(2, 255)),
+/// The automatic name of a trendline of `series` in the legend, e.g. `Linear (Sales)`, with the
+/// workbook's word for its kind.
+pub(crate) fn auto_name(kind: TrendlineKind, series: &str, words: &[Cow<'static, str>; 6]) -> String {
+    let [linear, exponential, logarithmic, polynomial, power, average] = words;
+    let word = match kind {
+        TrendlineKind::Linear => linear,
+        TrendlineKind::Exponential => exponential,
+        TrendlineKind::Logarithmic => logarithmic,
+        TrendlineKind::Polynomial(_) => polynomial,
+        TrendlineKind::Power => power,
+        TrendlineKind::MovingAverage(p) => return format!("{} ({series})", average.replace("{}", &p.clamp(2, 255).to_string())),
     };
-    format!("{k} ({series})")
+    format!("{word} ({series})")
 }
 
 #[cfg(test)]

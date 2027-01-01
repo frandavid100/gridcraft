@@ -183,6 +183,8 @@ pub struct SeriesData {
 /// A trendline to draw: the model settings with the line colour resolved against the theme.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrendlineData {
+    /// What the legend calls it.
+    pub name: String,
     pub spec: Trendline,
     pub color: Rgba,
 }

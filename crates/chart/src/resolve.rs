@@ -6,6 +6,7 @@ use gridcraft_model::chart_look::{ChartLook, GroupKind};
 use gridcraft_model::{Chart, ChartKind, ErrorAmount, Theme, Workbook, style::apply_tint};
 use gridcraft_numfmt::{NumberFormat, format_value};
 
+use crate::trend::auto_name;
 use crate::{ChartData, ErrorData, Rgba, SeriesData, TrendlineData};
 
 /// Cap on points per series (keeps whole-column references from exploding).
@@ -672,6 +673,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             .iter()
             .take(trend_left)
             .map(|t| TrendlineData {
+                name: t.name.clone().unwrap_or_else(|| auto_name(t.kind, &name, &wb.trendline_names)),
                 spec: t.clone(),
                 color: t.color.as_ref().and_then(|c| c.resolve(&wb.theme)).map(|[r, g, b]| [r, g, b, 0xFF]).unwrap_or(color),
             })

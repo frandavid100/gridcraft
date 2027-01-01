@@ -66,7 +66,7 @@ fn the_point_budget_keeps_every_series_with_fewer_points() {
 
 #[test]
 fn trendlines_are_limited_per_chart() {
-    let line = |kind| TrendlineData { spec: Trendline { kind, ..Trendline::default() }, color: [1, 2, 3, 255] };
+    let line = |kind| TrendlineData { name: "Linear (Sales)".into(), spec: Trendline { kind, ..Trendline::default() }, color: [1, 2, 3, 255] };
     let mut d = data_of(3, 30);
     for s in &mut d.series {
         s.trendlines = vec![line(TrendlineKind::Linear); 10];

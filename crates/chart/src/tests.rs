@@ -1185,6 +1185,7 @@ fn fuzz_random_data_and_sizes() {
                 smooth: r.next().is_multiple_of(4),
                 trendlines: (0..r.next() % 3)
                     .map(|_| TrendlineData {
+                        name: "Linear (Sales)".into(),
                         spec: Trendline {
                             kind: [
                                 TrendlineKind::Linear,
@@ -1546,8 +1547,9 @@ fn moving_average_and_labels() {
     assert_eq!(crate::trend::num_text(0.000012345), "1.2345E-05");
     assert_eq!(crate::trend::num_text(-0.00001), "-1E-05");
     assert_eq!(crate::trend::num_text(1234.56789), "1234.5679");
-    assert_eq!(crate::trend::auto_name(TrendlineKind::MovingAverage(3), "Sales"), "3 per. Mov. Avg. (Sales)");
-    assert_eq!(crate::trend::auto_name(TrendlineKind::Exponential, "Sales"), "Expon. (Sales)");
+    let words = Workbook::new().trendline_names;
+    assert_eq!(crate::trend::auto_name(TrendlineKind::MovingAverage(3), "Sales", &words), "3 per. Mov. Avg. (Sales)");
+    assert_eq!(crate::trend::auto_name(TrendlineKind::Exponential, "Sales", &words), "Expon. (Sales)");
 }
 
 fn lines_of(prims: &[Prim], color: Rgba) -> Vec<&Vec<[f32; 2]>> {
@@ -1565,8 +1567,11 @@ fn line_chart_draws_trendline_forecast_and_labels() {
     let m = ApproxMeasure;
     let tc: Rgba = [1, 2, 3, 255];
     let mut s = series("Sales", &[9.0, 7.0, 5.0, 3.0], [10, 20, 30, 255], ChartKind::Line);
-    s.trendlines =
-        vec![TrendlineData { spec: Trendline { forward: 1.0, display_equation: true, display_r_squared: true, ..Trendline::default() }, color: tc }];
+    s.trendlines = vec![TrendlineData {
+        name: "Linear (Sales)".into(),
+        spec: Trendline { forward: 1.0, display_equation: true, display_r_squared: true, ..Trendline::default() },
+        color: tc,
+    }];
     let d =
         ChartData { category_levels: vec![], palette: vec![], categories: ["a", "b", "c", "d"].map(String::from).to_vec(), series: vec![s.clone()] };
     let mut c = chart(ChartKind::Line);
@@ -1605,12 +1610,21 @@ fn scatter_trendlines_use_x_values_and_stay_in_the_plot() {
     let colors: [Rgba; 3] = [[1, 0, 0, 255], [2, 0, 0, 255], [3, 0, 0, 255]];
     s.trendlines = vec![
         TrendlineData {
+            name: "Linear (Sales)".into(),
             spec: Trendline { kind: TrendlineKind::Power, backward: 0.5, display_equation: true, ..Trendline::default() },
             color: colors[0],
         },
         // A steep exponential leaves the plot box and is clipped to it.
-        TrendlineData { spec: Trendline { kind: TrendlineKind::Exponential, forward: 30.0, ..Trendline::default() }, color: colors[1] },
-        TrendlineData { spec: Trendline { kind: TrendlineKind::MovingAverage(2), ..Trendline::default() }, color: colors[2] },
+        TrendlineData {
+            name: "Linear (Sales)".into(),
+            spec: Trendline { kind: TrendlineKind::Exponential, forward: 30.0, ..Trendline::default() },
+            color: colors[1],
+        },
+        TrendlineData {
+            name: "Linear (Sales)".into(),
+            spec: Trendline { kind: TrendlineKind::MovingAverage(2), ..Trendline::default() },
+            color: colors[2],
+        },
     ];
     let d = ChartData { category_levels: vec![], palette: vec![], categories: vec![], series: vec![s] };
     let mut c = chart(ChartKind::Scatter);
@@ -2149,7 +2163,8 @@ fn a_huge_trendline_forecast_does_not_collapse_the_columns() {
     let tc: Rgba = [1, 2, 3, 255];
     let col: Rgba = [10, 20, 30, 255];
     let mut s = series("Sales", &[1.0, 3.0, 2.0, 5.0, 4.0], col, ChartKind::ColumnClustered);
-    s.trendlines = vec![TrendlineData { spec: Trendline { forward: 1e6, backward: 1e6, ..Trendline::default() }, color: tc }];
+    s.trendlines =
+        vec![TrendlineData { name: "Linear (Sales)".into(), spec: Trendline { forward: 1e6, backward: 1e6, ..Trendline::default() }, color: tc }];
     let d = ChartData { palette: vec![], category_levels: vec![], categories: ["a", "b", "c", "d", "e"].map(String::from).to_vec(), series: vec![s] };
     let mut c = chart(ChartKind::ColumnClustered);
     c.legend = LegendPos::None;
@@ -2754,4 +2769,20 @@ fn error_bars_go_from_the_points_to_their_amounts() {
     assert!(up.len() == 12 && up.iter().flatten().all(|p| p[1] > 0.0 && p[1] < 300.0));
     assert!(drawn(Line, vec![bars(ErrorAmount::Fixed(f64::INFINITY), true, false)]).is_empty());
     assert_eq!(drawn(Line, vec![bars(ErrorAmount::StandardError, false, false), bars(ErrorAmount::StandardDeviation(1.0), false, true)]).len(), 6);
+}
+
+#[test]
+fn trendlines_are_named_with_the_words_of_the_workbook() {
+    let mut wb = Workbook::new();
+    wb.trendline_names = ["Lineal", "Exponencial", "Logarítmica", "Polinómica", "Potencial", "Media móvil de {}"].map(Into::into);
+    let mut c = chart(ChartKind::Line);
+    let line = |kind, name: Option<&str>| Trendline { kind, name: name.map(Into::into), ..Trendline::default() };
+    c.series = vec![gridcraft_model::Series {
+        name: Some("Ventas".into()),
+        values: "{1,2,3}".into(),
+        trendlines: vec![line(TrendlineKind::Linear, None), line(TrendlineKind::MovingAverage(3), None), line(TrendlineKind::Power, Some("Mía"))],
+        ..Default::default()
+    }];
+    let names: Vec<String> = legend_entries(&c, &resolve(&wb, 0, &c)).into_iter().map(|e| e.0).collect();
+    assert_eq!(names, ["Ventas", "Lineal (Ventas)", "Media móvil de 3 (Ventas)", "Mía"]);
 }

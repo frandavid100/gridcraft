@@ -6,7 +6,7 @@ use gridcraft_model::chart_look::{ChartLook, GroupKind, MarkerLook, Paint, Stack
 use super::super::frame::Bx;
 use super::super::legend::cat_label;
 use super::super::trend::supports_trendline;
-use super::super::{Prim, Rgba, auto_name};
+use super::super::{Prim, Rgba};
 use super::points::marker;
 use super::{Chart, ChartData, Ctx, HAlign, LINE, VAlign, colored, draw_box, placed, put, segment, stroke, width, wrap};
 
@@ -101,8 +101,7 @@ fn entries(chart: &Chart, data: &ChartData, look: &ChartLook) -> Vec<(String, Ke
         }
         for s in data.series.iter().filter(|s| supports_trendline(s.kind)) {
             for t in &s.trendlines {
-                let name = t.spec.name.clone().unwrap_or_else(|| auto_name(t.spec.kind, &s.name));
-                out.push((name, Key::Line { line: Some((t.color, 1.5)), dash: &[2.0, 1.0], marker: None, color: t.color }));
+                out.push((t.name.clone(), Key::Line { line: Some((t.color, 1.5)), dash: &[2.0, 1.0], marker: None, color: t.color }));
             }
         }
     }

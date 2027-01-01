@@ -436,6 +436,10 @@ fn unnamed_series() -> std::borrow::Cow<'static, str> {
     "Series".into()
 }
 
+fn trendline_names() -> [std::borrow::Cow<'static, str>; 6] {
+    ["Linear", "Expon.", "Log.", "Poly.", "Power", "{} per. Mov. Avg."].map(Into::into)
+}
+
 /// How a CSV or text file encodes its text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CsvEncoding {
@@ -568,6 +572,11 @@ pub struct Workbook {
     /// the application. A runtime setting like [`Workbook::region`]: charts are only drawn with it.
     #[serde(skip, default = "unnamed_series")]
     pub unnamed_series: std::borrow::Cow<'static, str>,
+    /// What legends call the trendlines without a name, before their series (`Linear (Sales)`), in
+    /// the order of [`crate::TrendlineKind`]; `{}` is the period of a moving average. A runtime
+    /// setting like [`Workbook::unnamed_series`].
+    #[serde(skip, default = "trendline_names")]
+    pub trendline_names: [std::borrow::Cow<'static, str>; 6],
     /// The file this workbook reports as its own, which is what `CELL("filename")` returns.
     /// `None` = no file yet, which Excel reports as an empty string until the workbook has been
     /// saved once. Deliberately separate from `source_dir`: that one names the folder relative
@@ -954,6 +963,7 @@ impl Workbook {
             source_dir: None,
             region: gridcraft_core::region::default_region(),
             unnamed_series: unnamed_series(),
+            trendline_names: trendline_names(),
             source_path: None,
             external: crate::ExternalBooks::default(),
             recalc_on_open: false,
