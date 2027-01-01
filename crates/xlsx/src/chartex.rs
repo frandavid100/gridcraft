@@ -174,6 +174,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             .join("\n");
         (!text.trim().is_empty()).then_some(text)
     };
+    let value_axis = root.and_then(|r| r.path(&["chart", "plotArea"])).and_then(|p| p.kids("axis").find(|a| a.child("valScaling").is_some()));
     Some(Chart {
         id: 0,
         kind,
@@ -183,7 +184,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         legend,
         data_labels: dc.data_labels,
         data_table: None,
-        gridlines: dc.gridlines,
+        gridlines: value_axis.map_or(dc.gridlines, |a| a.child("majorGridlines").is_some()),
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
@@ -221,7 +222,7 @@ fn f_xml(wb: &Workbook, si: usize, f: &str, names: &mut Vec<String>) -> String {
 }
 
 /// A reference's sheet and range (for the row/column direction).
-fn ref_range(wb: &Workbook, si: usize, f: &str) -> Option<(usize, RangeRef)> {
+pub(crate) fn ref_range(wb: &Workbook, si: usize, f: &str) -> Option<(usize, RangeRef)> {
     let Ok(Expr::Ref(r)) = gridcraft_formula::parse(f) else { return None };
     let sheet = match &r.sheet {
         SheetSel::Current => si,

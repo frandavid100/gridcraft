@@ -580,6 +580,12 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
         out.charts += 1;
         let rid = if crate::chartex::is_chartex(ch.kind) {
             let n = out.charts;
+            if let Some(k) = crate::passthrough::kept_chartex(wb, si, sheet, ch) {
+                // The part it was read from, with what the model doesn't hold.
+                let rid = crate::passthrough::write_kept_chart(&k, &format!("xl/charts/chartEx{n}.xml"), &mut drels, out);
+                objs.push(Obj::Chart(ch, rid));
+                continue;
+            }
             let xml = crate::chartex::write_chartex(wb, si, ch, &mut out.chart_names);
             out.part(&format!("xl/charts/chartEx{n}.xml"), Some(crate::chartex::CT_CHARTEX), xml.into_bytes());
             out.part(&format!("xl/charts/style{n}.xml"), Some(crate::chartex::CT_STYLE), crate::chartex::style_xml().into_bytes());

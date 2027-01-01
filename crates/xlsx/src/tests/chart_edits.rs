@@ -224,6 +224,49 @@ fn scatter_series_stay_in_a_combination_chart() {
     assert_eq!((count(scatter, "val"), count(scatter, "ser"), count(scatter, "yVal")), (0, 2, 2));
 }
 
+/// The chart part of a saved book and the hidden names of its data, in order.
+fn saved_chartex(wb: &Workbook) -> (String, Vec<String>) {
+    let bytes = crate::write_xlsx(wb).unwrap();
+    let mut pkg = crate::package::Package::open(&bytes).unwrap();
+    let mut text = |name: &str| String::from_utf8(pkg.read(name).unwrap().unwrap()).unwrap();
+    let book = text("xl/workbook.xml");
+    let names = book.split("_xlchart.v1.").skip(1).map(|n| n.split(['>', '<']).nth(1).unwrap().to_string()).collect();
+    (text("xl/charts/chartEx1.xml"), names)
+}
+
+#[test]
+fn a_waterfall_keeps_its_xml() {
+    let bytes = super::fixtures::chartex_with_scoped_names("_xlchart.v1.2");
+    let (mut wb, _) = crate::read_xlsx(&bytes).unwrap();
+    let (xml, names) = saved_chartex(&wb);
+    assert_eq!(names, ["Data!$A$2:$A$5", "Data!$B$2:$B$5", "Data!$B$1"]);
+    for kept in [r#"<cx:idx val="3"/>"#, r#"pos="outEnd""#, r#"uniqueId="{1}""#, "<cx:f>_xlchart.v1.1</cx:f>"] {
+        assert!(xml.contains(kept), "{kept} in {xml}");
+    }
+    // The second save says the same.
+    let (again, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(saved_chartex(&again), (xml, names));
+
+    let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+    ch.title = Some("Puente".into());
+    ch.legend = LegendPos::Left;
+    ch.gridlines = false;
+    ch.y_title = Some("Euros".into());
+    ch.series[0].values = "Data!$B$3:$B$9".into();
+    let new = ch.clone();
+    let (xml, names) = saved_chartex(&wb);
+    assert_eq!(names, ["Data!$A$2:$A$5", "Data!$B$3:$B$9", "Data!$B$1"]);
+    for kept in [r#"<cx:idx val="3"/>"#, r#"pos="outEnd""#, r#"<cx:legend pos="l""#, "Puente", "Euros"] {
+        assert!(xml.contains(kept), "{kept} in {xml}");
+    }
+    let (again, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    let got = &again.sheet(0).unwrap().charts[0];
+    assert_eq!(
+        (&got.title, got.legend, got.gridlines, &got.y_title, &got.series),
+        (&new.title, new.legend, new.gridlines, &new.y_title, &new.series)
+    );
+}
+
 #[test]
 fn a_group_with_only_series_hidden_by_a_filter_stays() {
     let hidden = r#"<c:lineChart><c:grouping val="standard"/><c:axId val="11"/><c:axId val="22"/><c:extLst><c:ext uri="{02D57815-91ED-43cb-92C2-25804820EDAC}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:filteredLineSeries><c15:ser><c:idx val="9"/><c:order val="9"/></c15:ser></c15:filteredLineSeries></c:ext></c:extLst></c:lineChart></c:barChart>"#;

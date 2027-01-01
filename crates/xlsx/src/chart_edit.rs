@@ -192,7 +192,7 @@ fn says(data: &[u8], old: &Chart, new: &Chart, wb: &Workbook, si: usize) -> bool
 }
 
 /// Makes what can be said in several ways be said in one: colors by their RGB, names unquoted.
-fn plain(ch: &mut Chart, theme: &Theme) {
+pub(crate) fn plain(ch: &mut Chart, theme: &Theme) {
     let rgb = |c: &mut Color| {
         if let Some([r, g, b]) = c.resolve(theme) {
             *c = Color::rgb(r, g, b);
@@ -215,7 +215,7 @@ fn plain(ch: &mut Chart, theme: &Theme) {
     }
 }
 
-fn parse(xml: &[u8]) -> Option<El> {
+pub(crate) fn parse(xml: &[u8]) -> Option<El> {
     let limits = craft_xml::Limits {
         max_input: crate::package::MAX_PART as usize,
         max_depth: crate::xml::MAX_DEPTH,
@@ -302,12 +302,12 @@ fn on(e: &El, name: &str) -> bool {
     e.child(Local(name)).is_some_and(|c| c.attr_local("val").is_none_or(|v| matches!(v.trim(), "1" | "true" | "on" | "t")))
 }
 
-fn remove(e: &mut El, names: &[&str]) {
+pub(crate) fn remove(e: &mut El, names: &[&str]) {
     e.children.retain(|n| !matches!(n, Node::El(c) if names.contains(&c.local())));
 }
 
 /// Puts `new` where `order` has it among the children of `e`, in place of the ones of its name.
-fn put(e: &mut El, new: El, order: &[&str]) {
+pub(crate) fn put(e: &mut El, new: El, order: &[&str]) {
     let name = new.local().to_string();
     if let Some(first) = e.children.iter().position(|n| matches!(n, Node::El(c) if c.local() == name)) {
         let mut i = 0;
@@ -324,7 +324,7 @@ fn put(e: &mut El, new: El, order: &[&str]) {
 }
 
 /// The same, after the ones of its name.
-fn add(e: &mut El, new: El, order: &[&str]) {
+pub(crate) fn add(e: &mut El, new: El, order: &[&str]) {
     let rank = |name: &str| order.iter().position(|o| *o == name);
     let own = rank(new.local()).unwrap_or(order.len());
     let before = |n: &Node| matches!(n, Node::El(c) if rank(c.local()).is_some_and(|r| r <= own));

@@ -207,6 +207,15 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
         if !own.contains(&new) || !out.kept.written.insert(new.clone()) {
             continue;
         }
+        if p.content_type.eq_ignore_ascii_case(crate::chartex::CT_CHARTEX)
+            && let Some(data) = crate::chartex_edit::with_names(&p.data, &mut out.chart_names)
+        {
+            out.part(&new, Some(&p.content_type), data);
+            if !p.rels.is_empty() {
+                out.part(&rels_part_name(&new), None, part_rels_xml(&p.rels, &names).into_bytes());
+            }
+            continue;
+        }
         // The model database is found by extension, as Excel writes it (`Default
         // Extension="data"`). Another `.data` part with a different content type keeps its own
         // `Override`, because only one default per extension exists.
@@ -546,12 +555,29 @@ pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, ou
     Some(k)
 }
 
+/// The same for a chart of the newer kinds (histogram, treemap…).
+pub fn kept_chartex(wb: &Workbook, si: usize, sheet: &Sheet, ch: &Chart) -> Option<PreservedChart> {
+    let k = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == ch.id)?;
+    let part = k.parts.iter().position(|q| normalize(&q.name) == normalize(&k.part))?;
+    let (data, used) = crate::chartex_edit::edited(&k.parts.get(part)?.data, &k.chart, &unplaced(ch), wb, si)?;
+    let sheets = used.iter().flat_map(|f| sheet_names_in(f));
+    if !sheets.into_iter().all(|n| wb.sheets.iter().any(|w| same_sheet(&w.name, &n))) {
+        return None;
+    }
+    let mut k = k.clone();
+    k.parts.get_mut(part)?.data = data.into();
+    Some(k)
+}
+
 /// Writes a kept chart (see [`kept_chart`]): the chart part as `name` (the name GridCraft's writer
 /// gives that chart), the parts behind it under fresh names. Returns the id of the drawing's new
 /// relationship to it.
 pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels, out: &mut Out) -> String {
     write_parts_named(out, &k.parts, NameMap::from([(normalize(&k.part), name.to_string())]));
-    drawing_rels.add("chart", &format!("/{name}"))
+    match crate::chartex::is_chartex(k.chart.kind) {
+        true => drawing_rels.add_uri(crate::chartex::REL_CHARTEX, &format!("/{name}")),
+        false => drawing_rels.add("chart", &format!("/{name}")),
+    }
 }
 
 /// Writes the definition part of a kept PivotTable, whose cache the workbook has written.

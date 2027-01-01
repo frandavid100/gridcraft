@@ -634,7 +634,7 @@ fn drawing_with_picture_and_chart() {
     assert_eq!(sp.anchor.mode, gridcraft_model::AnchorMode::Absolute);
 }
 
-fn chartex_with_scoped_names(values: &str) -> Vec<u8> {
+pub(super) fn chartex_with_scoped_names(values: &str) -> Vec<u8> {
     let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
       <xdr:twoCellAnchor><xdr:from><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>10</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>15</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
         <mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1">
@@ -670,8 +670,10 @@ fn chartex_with_scoped_names(values: &str) -> Vec<u8> {
     let data = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData/><drawing r:id="rId1"/></worksheet>"#;
     let other = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
     let chartex = chartex.replace("<cx:f>_xlchart.v1.2</cx:f>", &format!("<cx:f>{values}</cx:f>"));
+    let types = super::CT
+        .replace("</Types>", r#"<Override PartName="/xl/charts/chartEx1.xml" ContentType="application/vnd.ms-office.chartex+xml"/></Types>"#);
     super::make_zip(&[
-        ("[Content_Types].xml", super::CT.as_bytes()),
+        ("[Content_Types].xml", types.as_bytes()),
         ("_rels/.rels", super::ROOT_RELS.as_bytes()),
         ("xl/workbook.xml", workbook.as_bytes()),
         ("xl/_rels/workbook.xml.rels", rels.as_bytes()),

@@ -16,6 +16,7 @@ mod chart;
 mod chart_edit;
 mod chart_look;
 mod chartex;
+mod chartex_edit;
 mod controls;
 mod crypto;
 mod csv;

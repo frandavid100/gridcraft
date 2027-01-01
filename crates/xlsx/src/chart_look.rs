@@ -39,6 +39,9 @@ thread_local! {
 /// How `chart`, one of `sheet`, looks in its file, with what was edited here. `None` for a chart
 /// made here, and for the kinds that are only drawn from the model.
 pub fn chart_look(wb: &Workbook, sheet: &Sheet, chart: &Chart) -> Option<Rc<ChartLook>> {
+    if crate::chartex::is_chartex(chart.kind) {
+        return None;
+    }
     let kept = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == chart.id)?;
     let data = &kept.parts.iter().find(|p| normalize(&p.name) == normalize(&kept.part))?.data;
     let now = crate::passthrough::unplaced(chart);

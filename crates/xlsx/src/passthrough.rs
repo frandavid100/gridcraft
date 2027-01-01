@@ -82,8 +82,8 @@ pub use slicers::{TableIds, finish_slicers, slicers_left_out, write_slicers};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
-    KeptOut, SheetIds, WorkbookKept, attach_links, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, object_ids,
-    workbook_elements, write_groups, write_kept_chart, write_kept_pivot, write_package_rels, write_workbook,
+    KeptOut, SheetIds, WorkbookKept, attach_links, finish_style_ids, kept_chart, kept_chartex, native_chart_sheet_omissions, native_workbook,
+    object_ids, workbook_elements, write_groups, write_kept_chart, write_kept_pivot, write_package_rels, write_workbook,
 };
 
 /// Most bytes kept for one workbook.

@@ -675,21 +675,18 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
 
     if !chart_names.is_empty() {
         for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {
-            let resolve = |f: &mut String| {
-                let workbook_name = f.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX);
-                let lookup = workbook_name.unwrap_or(f);
-                let find = |wanted| chart_names.iter().find(|(name, scope, _)| lookup.eq_ignore_ascii_case(name) && *scope == wanted);
-                let found = if workbook_name.is_some() { find(None) } else { find(Some(si)).or_else(|| find(None)) };
-                if let Some((_, _, range)) = found {
-                    *f = range.clone();
-                }
-            };
-            for ch in Arc::make_mut(sheet).charts.iter_mut() {
+            let resolve = |f: &mut String| chart_range(&chart_names, Some(si), f);
+            let in_chart = |ch: &mut gridcraft_model::Chart| {
                 for s in ch.series.iter_mut() {
                     resolve(&mut s.values);
                     s.categories.iter_mut().for_each(&resolve);
                     s.name.iter_mut().for_each(&resolve);
                 }
+            };
+            let sheet = Arc::make_mut(sheet);
+            sheet.charts.iter_mut().for_each(in_chart);
+            if let Some(p) = sheet.preserved.as_mut().filter(|p| p.charts.iter().any(|k| crate::chartex::is_chartex(k.chart.kind))) {
+                Arc::make_mut(p).charts.iter_mut().for_each(|k| in_chart(&mut k.chart));
             }
         }
     }
@@ -736,6 +733,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let table_ids = std::mem::take(&mut cx.table_ids);
     kept.slicers(&mut cx, &mut wb, &wb_part, &sheet_parts, &table_ids);
     kept.groups(&mut cx, &mut wb, groups);
+    ranges_in_kept_charts(&mut wb, &chart_names);
     crate::kept_controls::show(&mut wb);
     crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
@@ -792,4 +790,46 @@ pub fn parse_print_titles(text: &str) -> (TitleSpan, TitleSpan) {
         }
     }
     (rows, cols)
+}
+
+/// Hidden names of the newer charts' data: each one in lower case, with its sheet and its range.
+type ChartNames = [(String, Option<usize>, String)];
+
+/// Puts the range of a hidden chart name, seen from the sheet `si`, in place of it.
+fn chart_range(names: &ChartNames, si: Option<usize>, f: &mut String) {
+    let workbook_name = f.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+    let lookup = workbook_name.unwrap_or(f);
+    let find = |wanted| names.iter().find(|(name, scope, _)| lookup.eq_ignore_ascii_case(name) && *scope == wanted);
+    let found = if workbook_name.is_some() { find(None) } else { find(si).or_else(|| find(None)) };
+    if let Some((_, _, range)) = found {
+        *f = range.clone();
+    }
+}
+
+/// The kept charts of the newer kinds say their ranges: the names are made anew when saving.
+fn ranges_in_kept_charts(wb: &mut Workbook, names: &ChartNames) {
+    use gridcraft_model::{Preserved, PreservedPart};
+    let newer = |p: &PreservedPart| p.content_type.eq_ignore_ascii_case(crate::chartex::CT_CHARTEX);
+    let convert = |p: &mut Arc<Preserved>, si: Option<usize>| {
+        let own = |p: &Preserved| p.parts.iter().chain(p.charts.iter().flat_map(|k| &k.parts)).any(newer);
+        if !own(p) && !p.drawing.as_deref().is_some_and(own) {
+            return;
+        }
+        let p = Arc::make_mut(p);
+        let charts = p.charts.iter_mut().flat_map(|k| &mut k.parts);
+        let drawing = p.drawing.iter_mut().flat_map(|d| &mut d.parts);
+        for part in p.parts.iter_mut().chain(charts).chain(drawing).filter(|p| newer(p)) {
+            if let Some(data) = crate::chartex_edit::with_ranges(&part.data, |f| chart_range(names, si, f)) {
+                part.data = data.into();
+            }
+        }
+    };
+    if let Some(p) = &mut wb.preserved {
+        convert(p, None);
+    }
+    for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| s.preserved.is_some()) {
+        if let Some(p) = &mut Arc::make_mut(sheet).preserved {
+            convert(p, Some(si));
+        }
+    }
 }
