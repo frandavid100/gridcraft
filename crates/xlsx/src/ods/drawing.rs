@@ -7,26 +7,26 @@ use craft_odf::units::length_pt;
 use craft_xml::El;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
 use gridcraft_model::{
-    Anchor, AnchorMode, Color, FormControl, Image, LineIndex, NoteBox, NoteCorner, Preserved, PreservedChart, PreservedPart, Shape, ShapeFormat,
-    ShapeKind, ShapeTextAlign, ShapeTextAnchor, Workbook,
+    Anchor, AnchorMode, FormControl, Image, LineIndex, NoteBox, NoteCorner, Preserved, PreservedChart, PreservedPart, PreservedRel, Shape, Workbook,
 };
 
-use super::content::{Drawing, part, plain_text};
+use super::content::{Drawing, part};
 use super::control::{self, Control};
+use super::figure::{self, Frame};
 use super::style::Styles;
-use super::{chart, package_error};
+use super::{chart, package_error, view};
 use crate::chart::ChartReadBudget;
+use crate::drawing::{Keeper, Looks, shape_of};
+use crate::xls_shapes::{Area, user_shapes};
 use crate::{IoError, LeftOut, ReadReport};
 
 const GRAPHIC: &str = "style:graphic-properties";
+const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PX_PER_PT: f64 = 96.0 / 72.0;
-const EMU_PER_PT: f64 = 12_700.0;
+/// The longest address of a link.
+const MAX_LINK: usize = 8192;
 /// Groups inside groups.
 const MAX_DEPTH: usize = 32;
-/// The width of an outline that gives none, or zero: a hairline.
-const HAIRLINE: f64 = 0.25;
-/// The thickest line a block arrow is drawn as, in points.
-const ARROW: f64 = 3.0;
 
 /// The box of a drawing on the sheet, in pixels, and how far it is turned with the clock, in degrees.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -100,25 +100,26 @@ impl<'a, 'p> Reader<'a, 'p> {
                 Some(_) => AnchorMode::MoveOnly,
             };
             let (x, y) = d.cell.map_or((0.0, 0.0), |c| (grid.cols.start(c.col), grid.rows.start(c.row)));
-            self.drawing(wb, &grid, &d.el, Origin { x, y, mode }, MAX_DEPTH)?;
+            self.drawing(wb, &grid, &d.el, Origin { x, y, mode }, None, MAX_DEPTH)?;
         }
         Ok(())
     }
 
-    fn drawing(&mut self, wb: &mut Workbook, grid: &Grid, e: &El, at: Origin, depth: usize) -> Result<(), IoError> {
+    fn drawing(&mut self, wb: &mut Workbook, grid: &Grid, e: &El, at: Origin, link: Option<&PreservedRel>, depth: usize) -> Result<(), IoError> {
         match e.name.as_str() {
             "draw:g" | "draw:a" if depth > 0 => {
-                // The link of a picture has no place in the workbook.
-                self.report.leave(LeftOut::Links, u32::from(e.name == "draw:a"));
+                let own = e.attr("xlink:href").filter(|h| h.len() <= MAX_LINK && e.name == "draw:a");
+                let own = own.and_then(|h| view::target(h, self.sheets)).map(|(target, external)| figure::link(&target, external));
+                let link = own.as_ref().or(link);
                 for e in e.elements() {
-                    self.drawing(wb, grid, e, at, depth - 1)?;
+                    self.drawing(wb, grid, e, at, link, depth - 1)?;
                 }
             }
             "draw:control" => self.report.leave(LeftOut::Controls, 1),
-            "draw:frame" => self.frame(wb, grid, e, at)?,
-            n if n.starts_with("draw:") || n.starts_with("dr3d:") => match self.shape(e, at, grid) {
+            "draw:frame" => self.frame(wb, grid, e, at, link)?,
+            n if n.starts_with("draw:") || n.starts_with("dr3d:") => match self.shape(e, at, grid, link) {
                 Some(s) => self.push_shape(wb, grid, s),
-                None => self.report.leave(LeftOut::Shapes, 1),
+                None => self.report.leave(LeftOut::Shapes, u32::from(!figure::is_blank(e))),
             },
             _ => {}
         }
@@ -151,7 +152,7 @@ impl<'a, 'p> Reader<'a, 'p> {
         }
     }
 
-    fn frame(&mut self, wb: &mut Workbook, grid: &Grid, e: &El, at: Origin) -> Result<(), IoError> {
+    fn frame(&mut self, wb: &mut Workbook, grid: &Grid, e: &El, at: Origin, link: Option<&PreservedRel>) -> Result<(), IoError> {
         if let Some(object) = e.child("draw:object") {
             if self.chart(wb, grid, e, object, at)? {
                 return Ok(());
@@ -165,7 +166,7 @@ impl<'a, 'p> Reader<'a, 'p> {
             return Ok(());
         }
         if e.child("draw:image").is_none() {
-            match self.shape(e, at, grid) {
+            match self.shape(e, at, grid, link) {
                 Some(s) => self.push_shape(wb, grid, s),
                 None => self.report.leave(LeftOut::Shapes, 1),
             }
@@ -183,8 +184,21 @@ impl<'a, 'p> Reader<'a, 'p> {
             let Some(data) = i.attr("xlink:href").map(|h| self.picture(h)).transpose()?.flatten() else { continue };
             let text = |n: &str| e.child(n).map(|t| t.text().into_owned()).filter(|t| !t.is_empty());
             let alt = text("svg:desc").or_else(|| text("svg:title")).unwrap_or_default();
-            let anchor = grid.anchor(place(e, at), at.mode);
-            let image = Image { id: self.id(), anchor, data, mime, alt, source: Default::default() };
+            let (place, _) = placed(e, at);
+            let anchor = grid.anchor(place.as_turned(), at.mode);
+            let mut image = Image { id: self.id(), anchor, data, mime, alt, source: Default::default() };
+            let p = self.styles.graphic(e.attr("draw:style-name"));
+            let mirror = p.get(GRAPHIC, "style:mirror").unwrap_or("none");
+            let looks = Looks {
+                crop: figure::crop(&p, &image.data),
+                turns: figure::turns(place.turn, (mirror.contains("horizontal"), mirror.contains("vertical"))),
+                tones: figure::tones(&p),
+                line: figure::line(&p, self.styles, false),
+                link,
+            };
+            if !looks.is_plain() {
+                image.source = Keeper::framed(&image, &looks, (place.width, place.height));
+            }
             if let Some(sheet) = wb.sheet_mut(grid.si) {
                 sheet.images.push(image);
             }
@@ -215,8 +229,22 @@ impl<'a, 'p> Reader<'a, 'p> {
         let Ok(root) = part(&xml) else { return Ok(false) };
         let common = self.package.read(&format!("{folder}/styles.xml")).map_err(package_error)?.and_then(|x| part(&x).ok());
         let Some((mut chart, xml)) = chart::read(&root, common.as_ref(), wb, grid.si, self.sheets, &mut self.budget) else { return Ok(false) };
-        self.report.leave(LeftOut::Shapes, chart::element(&root).map_or(0, chart::shapes));
         self.charts += 1;
+        let mut rels = vec![];
+        let mut xml = xml;
+        let over = chart::element(&root).and_then(|c| self.over_chart(c, common.as_ref(), &root)).map(|data| {
+            let name = format!("xl/drawings/chartShapes{}.xml", self.charts);
+            rels.push(PreservedRel { id: "rId1".into(), rel_type: format!("{RELS}/chartUserShapes"), target: name.clone(), external: false });
+            if let Some(end) = xml.rfind("</c:chartSpace>") {
+                xml.insert_str(end, &format!("<c:userShapes xmlns:r=\"{RELS}\" r:id=\"rId1\"/>"));
+            }
+            PreservedPart {
+                name,
+                content_type: "application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml".into(),
+                data: data.into_bytes().into(),
+                ..PreservedPart::default()
+            }
+        });
         let part = format!("xl/charts/chart{}.xml", self.charts);
         let as_read = crate::passthrough::unplaced(&chart);
         chart.id = self.id();
@@ -225,12 +253,16 @@ impl<'a, 'p> Reader<'a, 'p> {
             id: chart.id,
             chart: as_read,
             part: part.clone(),
-            parts: vec![PreservedPart {
+            parts: [PreservedPart {
+                rels,
                 name: part,
                 content_type: crate::write::CT_CHART.into(),
                 data: xml.into_bytes().into(),
                 ..PreservedPart::default()
-            }],
+            }]
+            .into_iter()
+            .chain(over)
+            .collect(),
         };
         if let Some(sheet) = wb.sheet_mut(grid.si) {
             sheet.charts.push(chart);
@@ -241,103 +273,60 @@ impl<'a, 'p> Reader<'a, 'p> {
         Ok(true)
     }
 
-    /// A shape as the nearest the workbook has. `None` for a figure that nothing it has looks like.
-    fn shape(&self, e: &El, at: Origin, grid: &Grid) -> Option<Shape> {
-        let style = e.attr("draw:style-name");
-        let p = self.styles.graphic(style);
-        let get = |name: &str| p.get(GRAPHIC, name);
-        let color = |name: &str| get(name).and_then(craft_odf::units::rgb).map(Color::Rgb);
-        // A text box of a frame holds its paragraphs.
-        let body = e.child("draw:text-box").unwrap_or(e);
-        let paragraphs = paragraphs(body);
-        let lines: Vec<String> = paragraphs.iter().map(|p| plain_text(p)).collect();
-        let text = if lines.iter().all(|l| l.trim().is_empty()) { String::new() } else { lines.join("\n") };
-        let mut place = place(e, at);
-        let geometry = e.child("draw:enhanced-geometry");
-        let figure = geometry.and_then(|g| g.attr("draw:type")).unwrap_or("");
-        let mut kind = match e.name.as_str() {
-            "draw:line" | "draw:connector" => ShapeKind::Line,
-            "draw:rect" if e.attr("draw:corner-radius").and_then(length_pt).is_some_and(|r| r > 0.0) => ShapeKind::RoundedRectangle,
-            "draw:rect" => ShapeKind::Rectangle,
-            "draw:ellipse" | "draw:circle" if e.attr("draw:kind").is_none_or(|k| k == "full") => ShapeKind::Ellipse,
-            "draw:frame" | "draw:caption" => ShapeKind::TextBox,
-            "draw:custom-shape" => figure_kind(figure, e.attr("draw:name").unwrap_or("")).or((!text.is_empty()).then_some(ShapeKind::Rectangle))?,
-            _ if text.is_empty() => return None,
-            _ => ShapeKind::Rectangle,
-        };
-
-        let mut format = ShapeFormat { no_fill: get("draw:fill") == Some("none"), no_line: get("draw:stroke") == Some("none"), ..Default::default() };
-        let fill = self.styles.fill_color(&p).map(Color::Rgb);
-        format.no_fill |= fill.is_none();
-        let mut line = color("svg:stroke-color").unwrap_or_default();
-        format.line_width_pt =
-            Some(get("svg:stroke-width").and_then(length_pt).filter(|w| *w > 0.0).map_or(HAIRLINE, |w| (w * EMU_PER_PT).round() / EMU_PER_PT));
-
-        if matches!(kind, ShapeKind::Line | ShapeKind::Arrow) {
-            let block = block_arrow(figure);
-            let (from, to) = match block {
-                Some(turn) => {
-                    // A block arrow is a line through its middle, of its own color.
-                    line = fill.filter(|_| get("draw:fill") != Some("none")).unwrap_or(line);
-                    format.no_line = false;
-                    format.line_width_pt = Some((place.height.min(place.width) / PX_PER_PT / 3.0).clamp(HAIRLINE, ARROW));
-                    let (cx, cy) = (place.x + place.width / 2.0, place.y + place.height / 2.0);
-                    let (dx, dy) = if turn % 180 == 0 { (place.width / 2.0, 0.0) } else { (0.0, place.height / 2.0) };
-                    let sign = if turn >= 180 { -1.0 } else { 1.0 };
-                    ((cx - sign * dx, cy - sign * dy), (cx + sign * dx, cy + sign * dy))
-                }
-                None => ends(e, at, place, geometry),
-            };
-            let tip = |name: &str| {
-                get(name).is_some_and(|m| !m.is_empty() && m != "none") && get(&format!("{name}-width")).and_then(length_pt) != Some(0.0)
-            };
-            let (start, end) = (tip("draw:marker-start"), tip("draw:marker-end") || block.is_some());
-            kind = if start || end { ShapeKind::Arrow } else { ShapeKind::Line };
-            place = if start && !end { line_place(to, from, place.turn) } else { line_place(from, to, place.turn) };
+    /// The part with the shapes drawn over a chart.
+    fn over_chart(&mut self, chart: &El, common: Option<&El>, root: &El) -> Option<String> {
+        let shapes = chart::shapes(chart);
+        let (width, height) = chart::size(chart);
+        let size = (width * PX_PER_PT, height * PX_PER_PT);
+        if shapes.is_empty() || size.0 <= 0.0 || size.1 <= 0.0 {
+            self.report.leave(LeftOut::Shapes, shapes.len() as u32);
+            return None;
         }
-
-        // An outline that is not drawn has no look.
-        if format.no_line {
-            (line, format.line_width_pt) = (Color::Auto, None);
+        let styles = Styles::of_chart(common, root);
+        let mut drawn = vec![];
+        for e in shapes {
+            let (place, flips) = placed(e, Origin { x: 0.0, y: 0.0, mode: AnchorMode::Absolute });
+            let frame = Frame { size: (place.width, place.height), turn: place.turn, flips, link: None };
+            let box_ = place.as_turned();
+            match figure::xml(e, &styles, &frame).filter(|_| e.child("draw:image").is_none()) {
+                Some(xml) => drawn.push((xml, Area { x: box_.x, y: box_.y, w: box_.width, h: box_.height })),
+                None => self.report.leave(LeftOut::Shapes, u32::from(!figure::is_blank(e))),
+            }
         }
+        (!drawn.is_empty()).then(|| user_shapes(&drawn, size))
+    }
 
-        // The font of the first paragraph that says something stands for all.
-        let first = paragraphs.iter().find(|p| !p.deep_text().trim().is_empty());
-        let run = first.and_then(|p| p.find_all("text:span").find(|s| !s.deep_text().trim().is_empty())).or(first.copied());
-        let names = [e.attr("draw:text-style-name"), first.and_then(|p| p.attr("text:style-name"))];
-        let (font, align, rtl) = self.styles.drawn_text(style, names, run.filter(|r| r.name == "text:span").and_then(|r| r.attr("text:style-name")));
-        if !text.is_empty() {
-            format.font_size = Some(font.size);
-            format.bold = font.bold;
-            format.italic = font.italic;
-            format.text_color = (font.color != Color::Auto).then_some(font.color);
-            format.font = Some(font.name).filter(|n| !n.is_empty());
-            let centered = || get("draw:textarea-horizontal-align") == Some("center") && get("fo:wrap-option") == Some("no-wrap");
-            format.align = Some(match align.as_deref() {
-                Some("center") => ShapeTextAlign::Center,
-                Some("end" | "right") => ShapeTextAlign::Right,
-                _ if centered() => ShapeTextAlign::Center,
-                _ => ShapeTextAlign::Left,
-            });
-            format.anchor = Some(match get("draw:textarea-vertical-align") {
-                Some("middle") => ShapeTextAnchor::Middle,
-                Some("bottom") => ShapeTextAnchor::Bottom,
-                _ => ShapeTextAnchor::Top,
-            });
-            format.rtl = rtl;
+    /// A shape. `None` for a figure that can't be told.
+    fn shape(&self, e: &El, at: Origin, grid: &Grid, link: Option<&PreservedRel>) -> Option<Shape> {
+        let (place, flips) = placed(e, at);
+        let frame = Frame { size: (place.width, place.height), turn: place.turn, flips, link: link.map(|l| l.id.as_str()) };
+        let xml = figure::xml(e, self.styles, &frame)?;
+        let object = shape_of(&xml, grid.anchor(place.as_turned(), at.mode))?;
+        Some(Shape { source: Keeper::made(&xml, &object, link), ..object })
+    }
+}
+
+/// The box of a drawing, and whether it is mirrored across and down.
+fn placed(e: &El, at: Origin) -> (Place, (bool, bool)) {
+    let own = place(e, at);
+    if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (px(e, "svg:x1"), px(e, "svg:y1"), px(e, "svg:x2"), px(e, "svg:y2")) {
+        // A line goes from the top left corner of its box to the bottom right one.
+        let corner = Place { x: at.x + x1.min(x2), y: at.y + y1.min(y2), width: (x2 - x1).abs(), height: (y2 - y1).abs(), turn: own.turn };
+        return (corner, (x2 < x1, y2 < y1));
+    }
+    let mirrored = |name: &str| e.child("draw:enhanced-geometry").and_then(|g| g.attr(name)) == Some("true");
+    (own, (mirrored("draw:mirror-horizontal"), mirrored("draw:mirror-vertical")))
+}
+
+impl Place {
+    /// The box its anchor has: that of one nearer to lying on its side is the one it takes once
+    /// turned, as in Excel.
+    fn as_turned(self) -> Place {
+        if !(45.0..135.0).contains(&self.turn.rem_euclid(180.0)) {
+            return self;
         }
-        Some(Shape {
-            id: 0,
-            kind,
-            anchor: grid.anchor(place, at.mode),
-            fill: fill.filter(|_| !format.no_fill).unwrap_or_default(),
-            line,
-            text,
-            rotation: place.turn.rem_euclid(360.0) as f32,
-            format,
-            math: Default::default(),
-            source: Default::default(),
-        })
+        let (x, y) = (self.x + (self.width - self.height) / 2.0, self.y + (self.height - self.width) / 2.0);
+        Place { x, y, width: self.height, height: self.width, turn: self.turn }
     }
 }
 
@@ -414,77 +403,4 @@ fn transform(t: &str) -> Option<(f64, f64, f64)> {
         }
     }
     (angle.is_finite() && x.is_finite() && y.is_finite()).then_some((angle, x, y))
-}
-
-/// The ends of a line.
-fn ends(e: &El, at: Origin, p: Place, geometry: Option<&El>) -> ((f64, f64), (f64, f64)) {
-    if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (px(e, "svg:x1"), px(e, "svg:y1"), px(e, "svg:x2"), px(e, "svg:y2")) {
-        return ((at.x + x1, at.y + y1), (at.x + x2, at.y + y2));
-    }
-    let mirrored = |name: &str| geometry.and_then(|g| g.attr(name)) == Some("true");
-    let (mut a, mut b) = ((p.x, p.y), (p.x + p.width, p.y + p.height));
-    if mirrored("draw:mirror-horizontal") {
-        std::mem::swap(&mut a.0, &mut b.0);
-    }
-    if mirrored("draw:mirror-vertical") {
-        std::mem::swap(&mut a.1, &mut b.1);
-    }
-    (a, b)
-}
-
-/// The place of a line from `a` to `b`. A line is drawn from the top left corner of its box to the
-/// bottom right one, so one that runs another way is turned.
-fn line_place(a: (f64, f64), b: (f64, f64), turn: f64) -> Place {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let (width, height) = (dx.abs(), dy.abs());
-    let own = (dy.atan2(dx) - height.atan2(width)).to_degrees();
-    Place { x: a.0.min(b.0), y: a.1.min(b.1), width, height, turn: turn + own }
-}
-
-/// The paragraphs of a drawing's text, those of its lists included.
-fn paragraphs(e: &El) -> Vec<&El> {
-    e.elements()
-        .flat_map(|c| match c.name.as_str() {
-            "text:p" | "text:h" => vec![c],
-            "text:list" | "text:list-item" | "text:list-header" | "text:section" => paragraphs(c),
-            _ => vec![],
-        })
-        .collect()
-}
-
-/// Which way a block arrow points: to the right, down, to the left or up.
-fn block_arrow(figure: &str) -> Option<u32> {
-    Some(match figure {
-        "ooxml-rightArrow" | "right-arrow" | "mso-spt13" => 0,
-        "ooxml-downArrow" | "down-arrow" | "mso-spt67" => 90,
-        "ooxml-leftArrow" | "left-arrow" | "mso-spt66" => 180,
-        "ooxml-upArrow" | "up-arrow" | "mso-spt68" => 270,
-        _ => return None,
-    })
-}
-
-/// The shape a preset figure is, or is nearest to.
-fn figure_kind(figure: &str, name: &str) -> Option<ShapeKind> {
-    let plain = figure.strip_prefix("ooxml-").unwrap_or(figure);
-    Some(match plain {
-        "rect" | "rectangle" | "mso-spt1" | "mso-spt202" | "quadrat" => {
-            let name = name.to_ascii_lowercase();
-            if plain == "mso-spt202" || name.starts_with("textbox") || name.starts_with("text box") {
-                ShapeKind::TextBox
-            } else {
-                ShapeKind::Rectangle
-            }
-        }
-        "flowChartProcess" | "flowchart-process" => ShapeKind::Rectangle,
-        "roundRect" | "round-rectangle" | "round-quadrat" | "mso-spt2" => ShapeKind::RoundedRectangle,
-        "flowChartAlternateProcess" | "flowchart-alternate-process" | "flowChartTerminator" | "flowchart-terminator" => ShapeKind::RoundedRectangle,
-        "ellipse" | "circle" | "mso-spt3" | "flowChartConnector" | "flowchart-connector" => ShapeKind::Ellipse,
-        "triangle" | "isosceles-triangle" | "mso-spt5" | "flowChartExtract" | "flowchart-extract" => ShapeKind::Triangle,
-        "line" | "mso-spt20" | "mso-spt32" => ShapeKind::Line,
-        // A connector joins two points, whichever way it goes.
-        _ if ["straightConnector", "bentConnector", "curvedConnector"].iter().any(|c| plain.starts_with(c)) => ShapeKind::Line,
-        _ if block_arrow(figure).is_some() => ShapeKind::Arrow,
-        _ if plain.starts_with("fontwork-") => ShapeKind::WordArt,
-        _ => return None,
-    })
 }

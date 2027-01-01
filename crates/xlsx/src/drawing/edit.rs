@@ -462,7 +462,7 @@ mod tests {
     fn rich() -> Shape {
         let anchor = Anchor { width: 100.0, height: 100.0, ..Default::default() };
         let mut shape = shape_of(RICH, anchor).unwrap();
-        shape.source = super::super::source::Keeper::made(RICH, &shape);
+        shape.source = super::super::source::Keeper::made(RICH, &shape, None);
         shape
     }
 

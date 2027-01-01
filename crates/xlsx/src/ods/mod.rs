@@ -10,6 +10,7 @@ mod content;
 mod control;
 pub(crate) mod crypt;
 mod drawing;
+mod figure;
 mod formula;
 mod lines;
 pub(crate) mod links;
@@ -133,6 +134,13 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
             view::settings(&root, &mut wb, &sheet_names);
         }
     }
+    // A hidden sheet can't be the one on screen.
+    let visible = |s: &Arc<gridcraft_model::Sheet>| s.visibility == gridcraft_model::Visibility::Visible;
+    if !wb.sheets.get(wb.active_sheet()).is_some_and(visible)
+        && let Some(first) = wb.sheets.iter().position(visible)
+    {
+        wb.set_active_sheet(first);
+    }
     let Translator { documents, document_sheets, .. } = tr;
     links::add(&mut wb, &documents, &document_sheets, &copies);
     if !documents.is_empty() {
@@ -218,6 +226,16 @@ fn names_of(parts: &[El], scope: Option<usize>, tr: &mut Translator<'_>, report:
                     name: formula::name(name),
                     scope,
                     formula: rebase(f, base, CellRef::default()),
+                    comment: String::new(),
+                    hidden: e.attr("table:hidden") == Some("true") || e.attr("loext:hidden") == Some("true"),
+                });
+            }
+            // It points nowhere already: the cells it was of are gone.
+            Err(_) if text.to_ascii_lowercase().contains("#ref!") => {
+                out.push(DefinedName {
+                    name: formula::name(name),
+                    scope,
+                    formula: "#REF!".into(),
                     comment: String::new(),
                     hidden: e.attr("table:hidden") == Some("true") || e.attr("loext:hidden") == Some("true"),
                 });

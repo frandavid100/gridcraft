@@ -207,18 +207,32 @@ pub(super) fn element(root: &El) -> Option<&El> {
     root.child("office:body")?.child("office:chart")?.child("chart:chart")
 }
 
-/// How many shapes were drawn over the chart.
-pub(super) fn shapes(chart: &El) -> u32 {
-    let drawn = |e: &&El| e.name.starts_with("draw:") || e.name == "table:shapes";
-    let count = |e: &El| e.elements().filter(drawn).count() as u32;
-    count(chart) + chart.child("chart:plot-area").map_or(0, count)
+/// The shapes drawn over the chart, those of its groups one by one.
+pub(super) fn shapes(chart: &El) -> Vec<&El> {
+    fn add<'a>(e: &'a El, out: &mut Vec<&'a El>, depth: usize) {
+        for e in e.elements().filter(|e| e.name.starts_with("draw:") || e.name == "table:shapes") {
+            if matches!(e.name.as_str(), "table:shapes" | "draw:g" | "draw:a") {
+                if depth > 0 {
+                    add(e, out, depth - 1);
+                }
+            } else {
+                out.push(e);
+            }
+        }
+    }
+    let mut out = vec![];
+    add(chart, &mut out, 16);
+    if let Some(plot) = chart.child("chart:plot-area") {
+        add(plot, &mut out, 16);
+    }
+    out
 }
 
 fn length(e: &El, name: &str) -> Option<f64> {
     e.attr(name).and_then(length_pt).filter(|v| v.is_finite())
 }
 
-fn size(e: &El) -> (f64, f64) {
+pub(super) fn size(e: &El) -> (f64, f64) {
     let get = |name: &str| length(e, name).unwrap_or(0.0);
     (get("svg:width"), get("svg:height"))
 }
@@ -236,21 +250,21 @@ fn val(name: &str, v: impl std::fmt::Display) -> String {
     format!("<c:{name} val=\"{v}\"/>")
 }
 
-fn emu(width: &str) -> i64 {
+pub(super) fn emu(width: &str) -> i64 {
     // A width of zero is the thinnest line there is.
     length_pt(width).filter(|w| *w > 0.0).map_or(3175, |w| (w * EMU_PER_PT).round().clamp(1.0, 20_116_800.0) as i64)
 }
 
-fn solid(color: &str, opacity: Option<&str>) -> String {
+pub(super) fn solid(color: &str, opacity: Option<&str>) -> String {
     let alpha = opacity.and_then(percent).filter(|a| (0.0..1.0).contains(a)).map(|a| format!("<a:alpha val=\"{}\"/>", (a * 100_000.0).round()));
     format!("<a:solidFill><a:srgbClr val=\"{color}\">{}</a:srgbClr></a:solidFill>", alpha.unwrap_or_default())
 }
 
-fn color(p: &Properties, group: &str, name: &str) -> Option<String> {
+pub(super) fn color(p: &Properties, group: &str, name: &str) -> Option<String> {
     p.get(group, name).and_then(rgb).map(|c| format!("{c:06X}"))
 }
 
-fn gradient(g: &El) -> String {
+pub(super) fn gradient(g: &El) -> String {
     let get = |name: &str| g.attr(name).and_then(rgb).map_or("FFFFFF".into(), |c| format!("{c:06X}"));
     let (start, end) = (get("draw:start-color"), get("draw:end-color"));
     let stop = |at: u32, c: &str| format!("<a:gs pos=\"{at}\"><a:srgbClr val=\"{c}\"/></a:gs>");
@@ -265,7 +279,7 @@ fn gradient(g: &El) -> String {
 }
 
 /// The preset nearest to a dash given by the lengths of its strokes and gaps, as shares of the line's width.
-fn preset_dash(d: &El) -> &'static str {
+pub(super) fn preset_dash(d: &El) -> &'static str {
     let get = |name: &str| d.attr(name).and_then(percent).unwrap_or(0.0);
     let (first, gap) = (get("draw:dots1-length"), get("draw:distance"));
     let mixed = d.attr("draw:dots2").is_some_and(|n| n != "0");

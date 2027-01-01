@@ -51,8 +51,8 @@ pub(super) struct Styles {
     short_dates: HashMap<String, String>,
     /// The font LibreOffice measures indents with: the Normal style's.
     normal: Font,
-    /// The first color of each gradient.
-    gradients: HashMap<String, u32>,
+    /// The gradients and dashes drawings use, by name.
+    named: HashMap<String, El>,
 }
 
 impl Styles {
@@ -61,11 +61,7 @@ impl Styles {
         let mut s = Styles { odf: craft_odf::style::Styles::read(xml, None), pages: craft_odf::style::Styles::read(None, xml), ..Styles::default() };
         let common = xml.and_then(|x| x.child("office:styles"));
         s.dates(common);
-        for g in common.iter().flat_map(|c| c.children("draw:gradient")) {
-            if let (Some(name), Some(start)) = (g.attr("draw:name"), g.attr("draw:start-color").and_then(rgb)) {
-                s.gradients.insert(name.to_string(), start);
-            }
-        }
+        s.name(common);
         let normal = s.read("Default");
         s.normal = normal.font.clone();
         wb.styles = StyleTable::with_default(normal);
@@ -86,6 +82,27 @@ impl Styles {
             }
         }
         s
+    }
+
+    /// The styles of a document that is only drawn: a chart.
+    pub fn of_chart(common: Option<&El>, root: &El) -> Styles {
+        let mut s = Styles { odf: craft_odf::style::Styles::read(common, Some(root)), ..Styles::default() };
+        s.name(common.and_then(|c| c.child("office:styles")));
+        s
+    }
+
+    /// Notes what `common` names that is not a style.
+    fn name(&mut self, common: Option<&El>) {
+        for e in common.into_iter().flat_map(El::elements).filter(|e| matches!(e.name.as_str(), "draw:gradient" | "draw:stroke-dash")) {
+            if let Some(name) = e.attr("draw:name") {
+                self.named.insert(name.to_string(), e.clone());
+            }
+        }
+    }
+
+    /// The gradient or dash `name`.
+    pub fn named(&self, name: &str) -> Option<&El> {
+        self.named.get(name)
     }
 
     /// The fonts or automatic styles of `content.xml`, which come before the tables.
@@ -364,13 +381,18 @@ impl Styles {
         self.odf.resolve("graphic", name)
     }
 
+    /// The properties of a paragraph of a drawing.
+    pub fn paragraph(&self, name: &str) -> Properties {
+        self.odf.resolve("paragraph", Some(name))
+    }
+
     /// The color a drawing is filled with: the first of a gradient's. `None` for no fill.
     pub fn fill_color(&self, p: &Properties) -> Option<u32> {
         let get = |attr: &str| p.get("style:graphic-properties", attr);
         match get("draw:fill") {
             Some("none") => None,
             Some("gradient") => {
-                let start = get("draw:fill-gradient-name").and_then(|n| self.gradients.get(n)).copied();
+                let start = get("draw:fill-gradient-name").and_then(|n| self.named.get(n)).and_then(|g| g.attr("draw:start-color")).and_then(rgb);
                 start.or_else(|| get("draw:fill-color").and_then(rgb))
             }
             _ => get("draw:fill-color").and_then(rgb),

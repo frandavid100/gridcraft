@@ -17,6 +17,38 @@ const MAX_KEPT: usize = 64 * 1024 * 1024;
 
 pub(super) const FILLS: [&str; 6] = ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"];
 
+/// How a picture of another format shows.
+#[derive(Default)]
+pub struct Looks<'a> {
+    /// What is cut from its left, top, right and bottom, in thousandths of a percent.
+    pub crop: [i64; 4],
+    /// The attributes of its `a:xfrm` that turn it.
+    pub turns: Vec<(&'static str, String)>,
+    /// Children of its `a:blip`.
+    pub tones: String,
+    /// Its `a:ln`.
+    pub line: String,
+    pub link: Option<&'a PreservedRel>,
+}
+
+impl Looks<'_> {
+    pub fn is_plain(&self) -> bool {
+        self.crop == [0; 4]
+            && self.turns.is_empty()
+            && self.tones.is_empty()
+            && (self.line.is_empty() || self.line.contains("noFill"))
+            && self.link.is_none()
+    }
+}
+
+/// The elements `xml` has one after another.
+fn fragments(xml: &str) -> Vec<Node> {
+    if xml.is_empty() {
+        return vec![];
+    }
+    parse_craft_fragment(&format!("<a:x>{xml}</a:x>")).map(|e| e.children).unwrap_or_default()
+}
+
 /// Keeps the objects of one drawing part.
 pub struct Keeper {
     rels: HashMap<String, PreservedRel>,
@@ -38,15 +70,14 @@ impl Keeper {
         ObjectSource(self.keep_object(object, None, placed, read).map(Arc::new))
     }
 
-    /// What keeps how `image`, which has it nowhere else, is cut and turned: what goes from its left,
-    /// top, right and bottom, in thousandths of a percent, the attributes that turn it, and its size
-    /// in pixels before that.
-    pub fn framed(image: &Image, crop: [i64; 4], turns: &[(&'static str, String)], size: (f64, f64)) -> ObjectSource {
+    /// What keeps the looks of `image`, which has them nowhere else, and its size in pixels before it
+    /// is turned.
+    pub fn framed(image: &Image, looks: &Looks<'_>, size: (f64, f64)) -> ObjectSource {
         let at = craft_xlsx::Placement::OneCell { from: Default::default(), cx: 0, cy: 0 };
         let mut object = CraftAnchor::picture(at, 1, "Picture", &image.alt, "").object;
         let emu = |v: f64| (v * EMU_PER_PX).round() as i64;
         if let Some(xfrm) = object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")) {
-            for (name, value) in turns {
+            for (name, value) in &looks.turns {
                 xfrm.set_attr(name, value);
             }
             if let Some(ext) = xfrm.child_mut("a:ext") {
@@ -56,10 +87,17 @@ impl Keeper {
         }
         if let Some(blip) = blip_mut(&mut object) {
             blip.remove_attr("r:embed");
+            blip.children.extend(fragments(&looks.tones));
+        }
+        if let Some(sp) = object.child_mut("xdr:spPr") {
+            sp.children.extend(fragments(&looks.line));
+        }
+        if let Some((link, own)) = looks.link.zip(properties_mut(&mut object)) {
+            own.children.extend(fragments(&format!("<a:hlinkClick r:id=\"{}\"/>", link.id)));
         }
         if let Some(fill) = object.child_mut("xdr:blipFill") {
             let mut rect = El::new("a:srcRect");
-            for (side, cut) in ["l", "t", "r", "b"].into_iter().zip(crop).filter(|(_, cut)| *cut != 0) {
+            for (side, cut) in ["l", "t", "r", "b"].into_iter().zip(looks.crop).filter(|(_, cut)| *cut != 0) {
                 rect.set_attr(side, cut);
             }
             let after = fill.children.iter().position(|n| matches!(n, Node::El(e) if e.name == "a:blip")).map_or(0, |i| i + 1);
@@ -67,14 +105,20 @@ impl Keeper {
         }
         let read = ReadObject::Picture { data: image.data.clone(), alt: image.alt.clone() };
         let size = (image.anchor.width, image.anchor.height);
-        ObjectSource(Some(Arc::new(PreservedObject { xml: object.to_xml(), client_data: None, links: vec![], size, read })))
+        ObjectSource(Some(Arc::new(PreservedObject {
+            xml: object.to_xml(),
+            client_data: None,
+            links: looks.link.cloned().into_iter().collect(),
+            size,
+            read,
+        })))
     }
 
     /// What keeps a shape whose DrawingML was made from another format: see [`super::shape_of`].
-    pub fn made(xml: &str, shape: &Shape) -> ObjectSource {
+    pub fn made(xml: &str, shape: &Shape, link: Option<&PreservedRel>) -> ObjectSource {
         let size = (shape.anchor.width, shape.anchor.height);
         let read = ReadObject::Shape(Box::new(shape.clone()));
-        ObjectSource(Some(Arc::new(PreservedObject { xml: xml.into(), client_data: None, links: vec![], size, read })))
+        ObjectSource(Some(Arc::new(PreservedObject { xml: xml.into(), client_data: None, links: link.cloned().into_iter().collect(), size, read })))
     }
 
     fn object(&mut self, anchor: &CraftAnchor, placed: &Anchor, read: ReadObject) -> Option<PreservedObject> {

@@ -43,10 +43,19 @@ impl<'a> Items<'a> {
 /// and grid. `sheets` has the name the sheets got, by the file's.
 pub(super) fn settings(root: &El, wb: &mut Workbook, sheets: &HashMap<String, String>) {
     let named = |e: &&El, name: &str| e.attr("config:name") == Some(name);
-    let Some(view) = root
-        .elements()
-        .filter(|e| e.name == "office:settings")
-        .flat_map(|e| e.children("config:config-item-set"))
+    let sets = || root.elements().filter(|e| e.name == "office:settings").flat_map(|e| e.children("config:config-item-set"));
+    // What the document says for all its sheets stands for one that was never on screen.
+    let common = sets().find(|e| named(e, "ooo:configuration-settings")).map(Items::of);
+    if let Some(all) = &common {
+        for si in 0..wb.sheets.len() {
+            let Some(sheet) = wb.sheet_mut(si) else { continue };
+            sheet.show_gridlines = all.flag("ShowGrid").unwrap_or(true);
+            sheet.show_headings = all.flag("HasColumnRowHeaders").unwrap_or(true);
+            sheet.show_zeros = all.flag("ShowZeroValues").unwrap_or(true);
+            sheet.show_outline_symbols = all.flag("IsOutlineSymbolsSet").unwrap_or(true);
+        }
+    }
+    let Some(view) = sets()
         .filter(|e| named(e, "ooo:view-settings"))
         .flat_map(|e| e.children("config:config-item-map-indexed"))
         .find(|e| named(e, "Views"))
@@ -337,7 +346,7 @@ pub(super) fn links(links: Vec<Link>, sheets: &HashMap<String, String>, sheet: &
 }
 
 /// Where a link leads, as the model has it, and whether out of the workbook.
-fn target(href: &str, sheets: &HashMap<String, String>) -> Option<(String, bool)> {
+pub(super) fn target(href: &str, sheets: &HashMap<String, String>) -> Option<(String, bool)> {
     let href = href.trim();
     let Some(place) = href.strip_prefix('#') else {
         // The document is a folder to its own links.

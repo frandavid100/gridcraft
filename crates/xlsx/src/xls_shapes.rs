@@ -14,7 +14,7 @@ use gridcraft_model::{
     ShapeTextAlign, Sheet, Underline,
 };
 
-use crate::drawing::{Keeper, shape_of};
+use crate::drawing::{Keeper, Looks, shape_of};
 use crate::tables::EMU_PER_PX;
 use crate::xls_blips::Blips;
 use crate::xml::{esc, esc_attr};
@@ -113,11 +113,11 @@ impl Look<'_> {
 
 /// A box, in pixels of the sheet or in the units of a group.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Area {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
+pub(crate) struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
 }
 
 /// Where the units of a group are on the sheet.
@@ -306,21 +306,22 @@ pub(crate) fn over_chart(d: &Drawing, look: &Look<'_>, size: (f64, f64)) -> Opti
     let mut reader = Reader::new(d, look, sheet, next);
     reader.chart = Some(size);
     reader.level(&d.records, 0, None, 0);
-    if reader.drawn.is_empty() {
-        return None;
-    }
+    (!reader.drawn.is_empty()).then(|| (user_shapes(&reader.drawn, size), reader.drawn.len() as u32))
+}
+
+/// The part with the shapes drawn over a chart of this size, each with its box there.
+pub(crate) fn user_shapes(drawn: &[(String, Area)], size: (f64, f64)) -> String {
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:userShapes xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:cdr=\"http://schemas.openxmlformats.org/drawingml/2006/chartDrawing\">",
     );
-    for (n, (xml, a)) in (2..).zip(&reader.drawn) {
+    for (n, (xml, a)) in (2..).zip(drawn) {
         let corner = |x: f64, y: f64| format!("<cdr:x>{:.5}</cdr:x><cdr:y>{:.5}</cdr:y>", (x / size.0).clamp(0.0, 1.0), (y / size.1).clamp(0.0, 1.0));
         let (from, to) = (corner(a.x.min(a.x + a.w), a.y.min(a.y + a.h)), corner(a.x.max(a.x + a.w), a.y.max(a.y + a.h)));
         // Nothing inside of the text looks like a tag, so these are all of them.
         let xml = xml.replace("<xdr:", "<cdr:").replace("</xdr:", "</cdr:").replacen(" id=\"0\"", &format!(" id=\"{n}\""), 1);
         let _ = write!(s, "<cdr:relSizeAnchor><cdr:from>{from}</cdr:from><cdr:to>{to}</cdr:to>{xml}</cdr:relSizeAnchor>");
     }
-    s.push_str("</c:userShapes>");
-    Some((s, reader.drawn.len() as u32))
+    s + "</c:userShapes>"
 }
 
 struct Reader<'a> {
@@ -549,7 +550,7 @@ impl<'a> Reader<'a> {
         let crop = [0x0102, 0x0100, 0x0103, 0x0101].map(|side| f.signed(side).map_or(0, |v| (f64::from(v) / 65536.0 * 100_000.0).round() as i64));
         let turns = f.turns();
         if crop != [0; 4] || !turns.is_empty() {
-            image.source = Keeper::framed(&image, crop, &turns, f.size(area));
+            image.source = Keeper::framed(&image, &Looks { crop, turns, ..Looks::default() }, f.size(area));
         }
         self.sheet.images.push(image);
     }
@@ -557,7 +558,7 @@ impl<'a> Reader<'a> {
     fn made(&self, f: &Found<'_>, area: Area) -> Option<Shape> {
         let (xml, anchor) = (self.xml(f, area)?, self.anchor(f, area));
         let object = shape_of(&xml, anchor)?;
-        Some(Shape { source: Keeper::made(&xml, &object), ..object })
+        Some(Shape { source: Keeper::made(&xml, &object, None), ..object })
     }
 }
 
@@ -955,7 +956,7 @@ fn adjusted(f: &Found<'_>, (w, h): (f64, f64)) -> String {
 }
 
 /// The DrawingML name of a kind of shape ([MS-ODRAW] 2.4.24, ECMA-376 20.1.10.56).
-fn preset(kind: u16) -> &'static str {
+pub(crate) fn preset(kind: u16) -> &'static str {
     const FIRST: [&str; 135] = [
         "rect",
         "rect",

@@ -817,6 +817,14 @@ pub(super) fn plain_text(p: &El) -> String {
     text.out
 }
 
+/// The parts of a paragraph's text, each with the text style it names.
+pub(super) fn runs(p: &El) -> Vec<(String, Option<String>)> {
+    let mut text = CellText::default();
+    let _ = text.paragraph(p);
+    let mut chars = text.out.chars();
+    text.runs.into_iter().map(|(n, style)| (chars.by_ref().take(n as usize).collect(), style)).collect()
+}
+
 fn calculation_settings(wb: &mut Workbook, el: &El) {
     if el.child("table:null-date").and_then(|d| d.attr("table:date-value")).is_some_and(|d| d.starts_with("1904-01-01")) {
         wb.date_system = DateSystem::D1904;
@@ -970,6 +978,8 @@ struct CellText {
     started: bool,
     /// White space seen and not written yet.
     space: bool,
+    /// It is the text of a link, where LibreOffice writes the line breaks as they are.
+    linked: bool,
     /// Characters and the text style they name.
     runs: Vec<(u32, Option<String>)>,
     /// The text style of the span being read.
@@ -1023,7 +1033,9 @@ impl CellText {
                         if let Some(href) = e.attr("xlink:href").filter(|h| !h.is_empty() && h.len() <= MAX_LINK && !same(h)) {
                             self.links.push((href.to_string(), e.attr("office:title").filter(|t| !t.is_empty()).map(str::to_string)));
                         }
+                        let outer = std::mem::replace(&mut self.linked, true);
                         self.inline(e)?;
+                        self.linked = outer;
                     }
                     // Fields hold the text they show.
                     n if n.starts_with("text:") => self.inline(e)?,
@@ -1050,7 +1062,9 @@ impl CellText {
     fn text(&mut self, mut t: &str) -> Result<(), IoError> {
         while !t.is_empty() {
             let (blank, rest) = t.split_at(t.find(|c| !matches!(c, ' ' | '\t' | '\n' | '\r')).unwrap_or(t.len()));
-            if blank.contains(['\t', '\n', '\r']) {
+            if self.linked && blank.contains('\n') {
+                self.exact(&blank.replace(['\r', '\t'], ""))?;
+            } else if blank.contains(['\t', '\n', '\r']) {
                 self.space = self.started;
             } else if !blank.is_empty() {
                 self.exact(blank)?;

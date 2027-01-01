@@ -958,7 +958,7 @@ fn pictures_shapes_and_groups() {
             r#"<draw:custom-shape draw:style-name="gr1" svg:width="4cm" svg:height="2cm" {at}>{text}<draw:enhanced-geometry draw:type="{kind}"/></draw:custom-shape>"#
         )
     };
-    let text = r#"<text:p/><text:p text:style-name="P1"><text:span text:style-name="T1">Hola</text:span></text:p>"#;
+    let text = r#"<text:p text:style-name="P1"/><text:p text:style-name="P1"><text:span text:style-name="T1">Hola</text:span></text:p>"#;
     let tables = format!(
         r##"<table:table table:name="Uno"><table:shapes>{}<draw:line draw:style-name="gr2" svg:x1="1cm" svg:y1="3cm" svg:x2="4cm" svg:y2="1cm"/></table:shapes>
         <table:table-row><table:table-cell/><table:table-cell table:number-columns-repeated="2">
@@ -971,13 +971,13 @@ fn pictures_shapes_and_groups() {
     );
     let (wb, report) = read_ods(&package_with(STYLES, automatic, &tables, "", &[("Pictures/a.svm", "svm"), ("Pictures/a.png", "png")])).unwrap();
     use crate::LeftOut::*;
-    assert_eq!(report.left_out, [(Images, 1), (Shapes, 1)].into());
+    assert_eq!(report.left_out, [(Images, 1)].into());
     let s = &wb.sheets[0];
     let [image] = s.images.as_slice() else { panic!("{:?}", s.images) };
     assert_eq!((image.mime.as_str(), image.data.as_slice(), image.alt.as_str()), ("image/png", b"png".as_slice(), "Logo"));
     assert_eq!((image.anchor.cell, image.anchor.mode), (CellRef::new(0, 1), AnchorMode::MoveOnly));
     // Drawings without a place among the others are at the bottom, in the order of the file.
-    let [text, line, ellipse, diamond] = s.shapes.as_slice() else { panic!("{:?}", s.shapes) };
+    let [text, line, ellipse, brace, diamond] = s.shapes.as_slice() else { panic!("{:?}", s.shapes) };
     assert_eq!(
         (text.kind, text.text.as_str(), text.fill, text.anchor.mode),
         (ShapeKind::TextBox, "\nHola", Color::Rgb(0xFFEEDD), AnchorMode::Absolute)
@@ -985,18 +985,79 @@ fn pictures_shapes_and_groups() {
     let f = &text.format;
     assert_eq!((f.font_size, f.bold, f.text_color, f.no_line), (Some(14.0), true, Some(Color::Rgb(0xFF)), true));
     assert_eq!((f.align, f.anchor), (Some(ShapeTextAlign::Center), Some(ShapeTextAnchor::Middle)));
-    // A line that climbs is one that falls, turned.
+    let of = |s: &gridcraft_model::Shape| s.source.0.as_ref().unwrap().xml.clone();
+    // A line that climbs is one that falls, upside down.
     let px = 96.0 / 2.54;
     assert_eq!((line.kind, line.line, line.format.line_width_pt), (ShapeKind::Arrow, Color::Rgb(0xFF0000), Some(2.0)));
     assert!((line.anchor.width - 3.0 * px).abs() < 0.1 && (line.anchor.height - 2.0 * px).abs() < 0.1);
-    assert!((line.rotation - (360.0 - 2.0 * 2f32.atan2(3.0).to_degrees())).abs() < 0.1);
-    // A quarter with the clock about its corner: it hangs from there to the left.
-    let left = s.col_left(1) + 3.0 * f64::from(px) - 2.0 * f64::from(px) - f64::from(px);
+    assert!(of(line).contains(r#"<a:xfrm flipV="1">"#) && line.rotation == 0.0);
+    // A quarter with the clock about its corner: it hangs from there to the left, and its place is
+    // the one it takes so.
+    let left = s.col_left(1) + 3.0 * f64::from(px) - 2.0 * f64::from(px);
     let at = s.col_left(ellipse.anchor.cell.col) + f64::from(ellipse.anchor.dx);
     assert!((ellipse.kind, ellipse.rotation) == (ShapeKind::Ellipse, 90.0) && (at - left).abs() < 0.1, "{at} {left} {}", ellipse.rotation);
+    assert!(of(brace).contains(r#"prst="leftBrace""#) && of(diamond).contains(r#"prst="diamond""#));
     assert_eq!((diamond.kind, diamond.text.as_str()), (ShapeKind::Rectangle, "\nHola"));
     let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    assert_eq!((again.sheets[0].images.len(), again.sheets[0].shapes.len()), (1, 4));
+    assert_eq!((again.sheets[0].images.len(), again.sheets[0].shapes.len()), (1, 5));
+}
+
+/// A picture that is cut, with a frame and a link; a figure drawn by hand; text with parts of its
+/// own looks; and a name that pointed nowhere.
+#[test]
+fn drawings_look_as_the_file_says() {
+    let automatic = r##"
+      <style:style style:name="gr1" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-width="1pt" svg:stroke-color="#00ff00" draw:fill="none" fo:clip="rect(0cm, 0cm, 0cm, 24pt)" draw:image-opacity="50%" draw:color-mode="greyscale"/></style:style>
+      <style:style style:name="gr2" style:family="graphic"><style:graphic-properties draw:stroke="solid" draw:fill="solid" draw:fill-color="#000000" draw:opacity="40%" fo:padding-left="1pt"/></style:style>
+      <style:style style:name="T1" style:family="text"><style:text-properties fo:color="#0000ff" fo:font-weight="bold" fo:font-size="9pt"/></style:style>
+      <style:style style:name="T2" style:family="text"><style:text-properties style:text-underline-style="solid" style:text-position="super 58%"/></style:style>"##;
+    let figure = |name: &str, path: &str, text: &str| {
+        format!(
+            r#"<draw:custom-shape draw:name="{name}" draw:style-name="gr2" svg:width="4cm" svg:height="2cm">{text}<draw:enhanced-geometry svg:viewBox="0 0 0 0" draw:type="ooxml-non-primitive" draw:enhanced-path="{path}"/></draw:custom-shape>"#
+        )
+    };
+    let tables = format!(
+        r##"<table:table table:name="Uno"><table:shapes><draw:a xlink:href="#Uno.B2"><draw:frame draw:style-name="gr1" svg:width="2cm" svg:height="1cm"><draw:image xlink:href="Pictures/a.gif" draw:mime-type="image/gif"/></draw:frame></draw:a>{}{}
+        <draw:custom-shape draw:style-name="gr2" svg:width="4cm" svg:height="2cm"><text:p><text:span text:style-name="T1">Uno</text:span> y <text:span text:style-name="T2">dos</text:span></text:p><draw:enhanced-geometry draw:type="ooxml-roundRect" draw:modifiers="20000"/></draw:custom-shape></table:shapes><table:table-row><table:table-cell/></table:table-row></table:table>"##,
+        figure("Mano", "M 0 0 L 10 0 C 10 5 5 10 0 20 Z N", ""),
+        figure("Nada", "M", ""),
+    );
+    let names =
+        r##"<table:named-expressions><table:named-expression table:name="Rota" table:expression="[1]datos!#ref!"/></table:named-expressions>"##;
+    let (wb, report) =
+        read_ods(&package_with(STYLES, automatic, &format!("{tables}{names}"), "", &[("Pictures/a.gif", "GIF89a\x40\0\x20\0")])).unwrap();
+    assert!(report.left_out.is_empty(), "{:?}", report.left_out);
+    assert_eq!(wb.names.iter().map(|n| (n.name.as_str(), n.formula.as_str())).collect::<Vec<_>>(), [("Rota", "#REF!")]);
+    let s = &wb.sheets[0];
+    let [image] = s.images.as_slice() else { panic!("{:?}", s.images) };
+    let kept = image.source.0.as_ref().unwrap();
+    for part in [
+        r#"<a:srcRect l="50000"/>"#,
+        r#"<a:alphaModFix amt="50000"/>"#,
+        "<a:grayscl/>",
+        r#"<a:srgbClr val="00FF00"/>"#,
+        r#"<a:hlinkClick r:id="rId1"/>"#,
+    ] {
+        assert!(kept.xml.contains(part), "{part}: {}", kept.xml);
+    }
+    assert_eq!((kept.links[0].target.as_str(), kept.links[0].external), ("#Uno!B2", false));
+    let [hand, text] = s.shapes.as_slice() else { panic!("{:?}", s.shapes) };
+    let of = |s: &gridcraft_model::Shape| s.source.0.as_ref().unwrap().xml.clone();
+    assert!(of(hand).contains(r#"<a:path w="10" h="20"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo>"#), "{}", of(hand));
+    for part in [
+        r#"<a:gd name="adj" fmla="val 20000"/>"#,
+        r#"<a:alpha val="40000"/>"#,
+        r#" lIns="12700""#,
+        r#"sz="900" b="1" i="0"><a:solidFill><a:srgbClr val="0000FF"/>"#,
+        // Automatic text is white over a dark fill.
+        r#" u="sng" baseline="30000"><a:solidFill><a:srgbClr val="FFFFFF"/>"#,
+        "<a:t> y </a:t>",
+    ] {
+        assert!(of(text).contains(part), "{part}: {}", of(text));
+    }
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!((again.sheets[0].images.len(), again.sheets[0].shapes.len()), (1, 2));
+    assert!(again.sheets[0].images[0].source.0.as_ref().unwrap().xml.contains("srcRect"));
 }
 
 /// LibreOffice saves the results of an array formula in the cells it fills: they are the formula's.
@@ -1179,4 +1240,28 @@ fn form_controls_are_shown_and_saved() {
         assert_eq!(slide.link.as_deref(), Some("'A b'!$A$2"));
         assert_eq!((slide.anchor.width.round(), slide.anchor.height.round()), (96.0, 24.0));
     }
+}
+
+/// Documents made without a screen only say how their sheets show for all of them.
+#[test]
+fn what_a_document_says_for_all_its_sheets() {
+    let automatic = r#"<style:style style:name="ta1" style:family="table"><style:table-properties table:display="false"/></style:style>"#;
+    let row = r#"<table:table-row><table:table-cell office:value-type="string"><text:p><text:a xlink:href="mailto:a@example.com">Uno
+      dos</text:a></text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>Uno
+      dos</text:p></table:table-cell></table:table-row>"#;
+    let tables =
+        format!(r#"<table:table table:name="Oculta" table:style-name="ta1">{row}</table:table><table:table table:name="Vista">{row}</table:table>"#);
+    let item = |name: &str| format!(r#"<config:config-item config:name="{name}" config:type="boolean">false</config:config-item>"#);
+    let settings = format!(
+        r#"<config:config-item-set config:name="ooo:configuration-settings">{}{}{}</config:config-item-set>"#,
+        item("ShowGrid"),
+        item("HasColumnRowHeaders"),
+        item("ShowZeroValues")
+    );
+    let (wb, _) = read_ods(&package_with(STYLES, automatic, &tables, &settings, &[])).unwrap();
+    assert!(wb.sheets.iter().all(|s| !s.show_gridlines && !s.show_headings && !s.show_zeros && s.show_outline_symbols));
+    assert_eq!(wb.active_sheet(), 1);
+    // LibreOffice writes the line breaks of a link's text as they are, and those of a text not.
+    let text = |col: u32| wb.sheets[1].cells.get(CellRef::new(0, col)).unwrap().value.clone();
+    assert_eq!((text(0), text(1)), (Value::text("Uno\n      dos"), Value::text("Uno dos")));
 }
