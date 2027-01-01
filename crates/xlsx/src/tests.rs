@@ -30,6 +30,7 @@ mod literal_category_roundtrip;
 mod locale_numfmt;
 mod long_sheets;
 mod malformed;
+mod mashup_tests;
 mod multilevel_category_roundtrip;
 mod note_box;
 pub(crate) mod ods_tests;
