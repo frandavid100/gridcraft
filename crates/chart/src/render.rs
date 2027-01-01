@@ -11,6 +11,7 @@ use crate::trend::{auto_name, fit_trendline, moving_average};
 use crate::{ChartData, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
 
 mod cartesian;
+mod errors;
 mod frame;
 mod kinds;
 mod legend;
@@ -20,6 +21,7 @@ mod table;
 mod trend;
 
 use cartesian::{cartesian, scatter};
+pub use errors::supports_error_bars;
 use frame::{Bx, axis_titles, chart_title};
 #[cfg(test)]
 pub(crate) use kinds::UNMERGED;
@@ -162,6 +164,7 @@ pub(crate) fn sanitize(d: &ChartData) -> ChartData {
                 secondary: s.secondary,
                 smooth: s.smooth,
                 trendlines: s.trendlines.iter().take(MAX_TRENDLINES).cloned().collect(),
+                errors: s.errors.clone(),
                 number_format: s.number_format.clone(),
             })
             .collect(),

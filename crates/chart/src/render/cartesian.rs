@@ -1,3 +1,4 @@
+use super::errors;
 use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::lines::{decimate_area, draw_markers, draw_runs};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
@@ -262,11 +263,23 @@ fn axis_scales(data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option
         }
         let force_zero = members.iter().any(|i| fams.get(*i).is_some_and(|f| !is_line(*f)));
         let all100 = members.iter().all(|i| fams.get(*i).is_some_and(|f| is_100(*f)));
-        let range = value_range(members.iter().flat_map(|i| {
-            let line = fams.get(*i).is_some_and(|f| is_line(*f));
-            // Lines contribute only their top value, bars both ends (no per-point `Vec`).
-            spans.get(*i).into_iter().flatten().flatten().flat_map(move |(b, t)| [*b, *t].into_iter().skip(usize::from(line)))
-        }));
+        // The axis also takes in the error bars.
+        let ends: Vec<f64> = members
+            .iter()
+            .filter_map(|i| Some((fams.get(*i)?, data.series.get(*i)?, spans.get(*i)?)))
+            .filter(|(f, s, _)| !is_100(**f) && !s.errors.is_empty())
+            .flat_map(|(_, s, row)| errors::all_ends(s, false, &s.values, &|j| Some((row.get(j).copied().flatten()?.1, 1.0))))
+            .collect();
+        let range = value_range(
+            members
+                .iter()
+                .flat_map(|i| {
+                    let line = fams.get(*i).is_some_and(|f| is_line(*f));
+                    // Lines contribute only their top value, bars both ends (no per-point `Vec`).
+                    spans.get(*i).into_iter().flatten().flatten().flat_map(move |(b, t)| [*b, *t].into_iter().skip(usize::from(line)))
+                })
+                .chain(ends),
+        );
         let (lo, hi) = range.unwrap_or((0.0, 0.0));
         let (scale, fmt) = if all100 {
             (Scale { min: if lo < -1e-9 { -1.0 } else { 0.0 }, max: if hi > 1e-9 || lo >= -1e-9 { 1.0 } else { 0.0 }, step: 0.2 }, Fmt::new("0%"))
@@ -477,6 +490,41 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             ctx.text(x, y, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
         }
     }
+    for (i, s) in data.series.iter().enumerate().filter(|(_, s)| !s.errors.is_empty()) {
+        let (Some(fam), Some(row)) = (fams.get(i), spans.get(i)) else { continue };
+        let sc = scale_of(i);
+        let aside = if is_col(*fam) { (slot_of.get(i).copied().unwrap_or(0) as f32 + 0.5 - nslots / 2.0) * bw } else { 0.0 };
+        let xy = |(c, v): (f64, f64)| {
+            if horizontal {
+                [plot.x + v as f32 * plot.w, plot.bottom() - c as f32 * plot.h]
+            } else {
+                [plot.x + c as f32 * plot.w, plot.bottom() - v as f32 * plot.h]
+            }
+        };
+        let top = |j: usize| {
+            let (b, t) = row.get(j).copied().flatten()?;
+            let v = s.values.get(j).copied().flatten()?;
+            Some((
+                t,
+                if !is_100(*fam) {
+                    1.0
+                } else if v == 0.0 {
+                    0.0
+                } else {
+                    (t - b) / v
+                },
+            ))
+        };
+        for e in s.errors.iter().filter(|e| !e.spec.across) {
+            for (j, ends) in errors::ends(e, &s.values, &top).into_iter().enumerate() {
+                let Some((t, _)) = top(j) else { continue };
+                let c = f64::from(((j as f32 + 0.5) * cw + aside) / cat_len);
+                for to in ends.into_iter().flatten() {
+                    errors::bar(ctx, ((c, sc.frac(t).into()), (c, sc.frac(to).into())), e.spec.caps, &xy, &errors::line(e));
+                }
+            }
+        }
+    }
     // Trendlines on top: x is the category number 1..n.
     let mut trend_labels = Vec::new();
     for (i, s) in data.series.iter().enumerate() {
@@ -527,7 +575,18 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             xhi = xhi.max(hi + max_forward(s));
         }
     }
-    let Some((ylo, yhi)) = value_range(all.iter().flatten().flatten().map(|p| p.1)) else { return };
+    // And the axes take in the error bars.
+    let (x_of, y_of) = (|p: &Option<(f64, f64)>| p.map(|p| p.0), |p: &Option<(f64, f64)>| p.map(|p| p.1));
+    let ends = |across: bool| {
+        data.series.iter().zip(&all).filter(|(s, _)| !s.errors.is_empty()).flat_map(move |(s, pts)| {
+            let own: Vec<Option<f64>> = if across { pts.iter().map(x_of).collect() } else { pts.iter().map(y_of).collect() };
+            errors::all_ends(s, across, &own, &|j| Some((own.get(j).copied().flatten()?, 1.0)))
+        })
+    };
+    if let Some((lo, hi)) = value_range(ends(true)) {
+        (xlo, xhi) = (xlo.min(lo), xhi.max(hi));
+    }
+    let Some((ylo, yhi)) = value_range(all.iter().flatten().flatten().map(|p| p.1).chain(ends(false))) else { return };
     let xs = nice_scale(xlo, xhi, false);
     let ys = nice_scale(ylo, yhi, false);
     let fx = Fmt::new("General");
@@ -576,6 +635,22 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             for (p, raw) in px.iter().zip(pts) {
                 if let (Some(p), Some((_, y))) = (p, raw) {
                     ctx.text(p[0], p[1] - 6.0, &fy.format(*y, None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+                }
+            }
+        }
+    }
+    for (s, pts) in data.series.iter().zip(&all) {
+        for e in &s.errors {
+            let across = e.spec.across;
+            let own: Vec<Option<f64>> = if across { pts.iter().map(x_of).collect() } else { pts.iter().map(y_of).collect() };
+            let ends = errors::ends(e, &own, &|j| Some((own.get(j).copied().flatten()?, 1.0)));
+            for (p, ends) in pts.iter().zip(ends) {
+                let Some((x, y)) = p else { continue };
+                let frac = |x: f64, y: f64| (f64::from(xs.frac(x)), f64::from(ys.frac(y)));
+                let xy = |(fx, fy): (f64, f64)| [plot.x + fx as f32 * plot.w, plot.bottom() - fy as f32 * plot.h];
+                for to in ends.into_iter().flatten() {
+                    let to = if across { frac(to, *y) } else { frac(*x, to) };
+                    errors::bar(ctx, (frac(*x, *y), to), e.spec.caps, &xy, &errors::line(e));
                 }
             }
         }

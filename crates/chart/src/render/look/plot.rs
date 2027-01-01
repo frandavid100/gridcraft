@@ -2,6 +2,7 @@
 
 use gridcraft_model::chart_look::{AxesLook, Blanks, ChartLook, Crossing, GroupKind, GroupLook, Stacking};
 
+use super::super::errors;
 use super::super::frame::{Bx, value_range};
 use super::axes::{Axis, axis_across, axis_values, draw_axis, draw_grid, margins};
 use super::cats::Cats;
@@ -84,13 +85,28 @@ pub(super) fn piled(group: &GroupLook, data: &ChartData, base: Option<f64>) -> V
         .collect()
 }
 
+/// What a unit of the values of a group takes on its axis at point `j`: less than one where they
+/// are parts of a whole.
+pub(super) fn unit(group: &GroupLook, data: &ChartData, j: usize) -> f64 {
+    if group.stacking != Stacking::Percent {
+        return 1.0;
+    }
+    let total: f64 = group.series.iter().filter_map(|i| data.series.get(*i)?.values.get(j).copied().flatten()).map(f64::abs).sum();
+    if total > 0.0 { 1.0 / total } else { 0.0 }
+}
+
 fn span(groups: &[&GroupLook], data: &ChartData) -> Span {
     let percent = groups.iter().any(|g| g.stacking == Stacking::Percent);
     let mut from_zero = false;
     let mut all: Vec<f64> = vec![];
     for g in groups {
         from_zero |= g.stacking == Stacking::Stacked || g.kind == GroupKind::Area;
-        all.extend(piled(g, data, None).into_iter().flatten().flatten().map(|(_, v)| v));
+        let piles = piled(g, data, None);
+        // The axis also takes in the error bars.
+        for (s, pile) in g.series.iter().filter_map(|i| data.series.get(*i)).zip(&piles).filter(|(s, _)| !s.errors.is_empty()) {
+            all.extend(errors::all_ends(s, false, &s.values, &|j| Some((pile.get(j).copied().flatten()?.1, unit(g, data, j)))));
+        }
+        all.extend(piles.into_iter().flatten().flatten().map(|(_, v)| v));
     }
     let (lo, hi) = value_range(all.into_iter()).unwrap_or((0.0, 1.0));
     Span { lo, hi, from_zero, percent }
@@ -101,7 +117,12 @@ fn x_span(groups: &[&GroupLook], data: &ChartData) -> Span {
         let n = s.values.len();
         (0..n).filter(|j| s.values.get(*j).copied().flatten().is_some()).filter_map(move |j| points::x_of(s, j))
     });
-    let (lo, hi) = value_range(xs).unwrap_or((0.0, 1.0));
+    let ends = groups.iter().flat_map(|g| &g.series).filter_map(|i| data.series.get(*i)).filter(|s| !s.errors.is_empty()).flat_map(|s| {
+        let own: Vec<Option<f64>> =
+            (0..s.values.len()).map(|j| points::x_of(s, j).filter(|_| s.values.get(j).copied().flatten().is_some())).collect();
+        errors::all_ends(s, true, &own, &|j| Some((own.get(j).copied().flatten()?, 1.0)))
+    });
+    let (lo, hi) = value_range(xs.chain(ends)).unwrap_or((0.0, 1.0));
     Span { lo, hi, from_zero: false, percent: false }
 }
 

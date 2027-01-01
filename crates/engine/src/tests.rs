@@ -5838,6 +5838,64 @@ fn chart_trendlines_are_added_saved_and_removed() {
 }
 
 #[test]
+fn chart_error_bars_are_added_changed_saved_and_removed() {
+    use gridcraft_model::{ErrorAmount, ErrorBars, ErrorSides};
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:C7"})).unwrap();
+    let bars = |s: &Session, i: usize| s.doc().unwrap().wb.active().unwrap().charts[0].series[i].error_bars.clone();
+    let add = |s: &mut Session, mut p: serde_json::Value| {
+        p["element"] = json!("errorBars");
+        s.execute("chart.addElement", p)
+    };
+    add(&mut s, json!({})).unwrap();
+    assert_eq!((bars(&s, 0).len(), &bars(&s, 1)[0].amount), (1, &ErrorAmount::StandardError));
+    add(&mut s, json!({"series": 1, "type": "percentage", "value": 10})).unwrap();
+    assert_eq!((&bars(&s, 0)[0].amount, &bars(&s, 1)[0].amount), (&ErrorAmount::StandardError, &ErrorAmount::Percentage(10.0)));
+    add(&mut s, json!({"series": 0, "type": "cells", "plus": "=E2:E7"})).unwrap();
+    let cells = |plus: &str, minus: &str| ErrorAmount::Cells { plus: Some(plus.into()), minus: Some(minus.into()) };
+    assert_eq!(bars(&s, 0)[0].amount, cells("Sheet1!$E$2:$E$7", "Sheet1!$E$2:$E$7"));
+    for wrong in [
+        json!({"series": 9}),
+        json!({"series": "a"}),
+        json!({"type": "some"}),
+        json!({"type": "cells"}),
+        json!({"type": "cells", "plus": "D2:E7"}),
+        json!({"type": "cells", "plus": "E2:E7", "minus": "nothing"}),
+        json!({"type": "cells", "plus": "Nowhere!E2:E7"}),
+        json!({"type": "fixedValue", "value": -1}),
+        json!({"type": "fixedValue", "value": "1"}),
+    ] {
+        let before = (bars(&s, 0), bars(&s, 1));
+        assert!(add(&mut s, wrong.clone()).is_err(), "{wrong}");
+        assert_eq!((bars(&s, 0), bars(&s, 1)), before);
+    }
+    // They follow their cells, before and after the chart is one of a file.
+    s.execute("home.insertRows", json!({"rows": "2:2"})).unwrap();
+    assert_eq!(bars(&s, 0)[0].amount, cells("Sheet1!$E$3:$E$8", "Sheet1!$E$3:$E$8"));
+    let was = [bars(&s, 0), bars(&s, 1)];
+    reopen(&mut s);
+    assert_eq!([bars(&s, 0), bars(&s, 1)], was);
+    add(&mut s, json!({"series": 0, "type": "cells", "plus": "D3:D8", "minus": "E3:E8"})).unwrap();
+    add(&mut s, json!({"series": 1, "type": "standardDeviation", "value": 2})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    reopen(&mut s);
+    assert_eq!(bars(&s, 0), [ErrorBars { amount: cells("Sheet1!$D$4:$D$9", "Sheet1!$E$4:$E$9"), ..was[0][0].clone() }]);
+    assert_eq!((bars(&s, 1)[0].sides, &bars(&s, 1)[0].amount), (ErrorSides::Both, &ErrorAmount::StandardDeviation(2.0)));
+    add(&mut s, json!({"series": 0, "on": false})).unwrap();
+    assert_eq!((bars(&s, 0).len(), bars(&s, 1).len()), (0, 1));
+    reopen(&mut s);
+    assert_eq!((bars(&s, 0).len(), bars(&s, 1).len()), (0, 1));
+    add(&mut s, json!({"on": false})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(bars(&s, 1).len(), 1);
+    let mut s = self::s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "pie", "range": "A1:B7"})).unwrap();
+    assert!(add(&mut s, json!({})).is_err());
+}
+
+#[test]
 fn trendlines_are_refused_on_charts_that_cannot_show_them() {
     let mut s = s();
     chart_data(&mut s);

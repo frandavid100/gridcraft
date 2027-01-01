@@ -2,11 +2,11 @@
 
 use gridcraft_calc::evaluate;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
-use gridcraft_model::chart_look::{ChartLook, ErrorAmount, GroupKind};
-use gridcraft_model::{Chart, ChartKind, Theme, Workbook, style::apply_tint};
+use gridcraft_model::chart_look::{ChartLook, GroupKind};
+use gridcraft_model::{Chart, ChartKind, ErrorAmount, Theme, Workbook, style::apply_tint};
 use gridcraft_numfmt::{NumberFormat, format_value};
 
-use crate::{ChartData, Rgba, SeriesData, TrendlineData};
+use crate::{ChartData, ErrorData, Rgba, SeriesData, TrendlineData};
 
 /// Cap on points per series (keeps whole-column references from exploding).
 pub(crate) const MAX_POINTS: usize = 100_000;
@@ -232,6 +232,7 @@ pub fn has_volatile_series_with(wb: &Workbook, sheet: usize, ch: &Chart, names: 
         [s.name.as_deref(), s.categories.as_deref(), Some(s.values.as_str()), s.bubble_sizes.as_deref()]
             .into_iter()
             .flatten()
+            .chain(s.error_formulas().map(String::as_str))
             .any(|f| formula_volatile(wb, sheet, f, 0, &mut scan))
     })
 }
@@ -676,6 +677,20 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             })
             .collect::<Vec<_>>();
         trend_left = trend_left.saturating_sub(trendlines.len());
+        let each = |f: &Option<String>| f.as_deref().map(|f| nums(wb, sheet, f, limit)).unwrap_or_default();
+        let errors = s
+            .error_bars
+            .iter()
+            .take(2)
+            .map(|e| ErrorData {
+                spec: e.clone(),
+                color: e.color.as_ref().and_then(|c| c.resolve(&wb.theme)).map_or([0, 0, 0, 0xFF], |[r, g, b]| [r, g, b, 0xFF]),
+                each: match &e.amount {
+                    ErrorAmount::Cells { plus, minus } => [each(plus), each(minus)],
+                    _ => [vec![], vec![]],
+                },
+            })
+            .collect();
         series.push(SeriesData {
             name,
             values,
@@ -687,6 +702,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             secondary: s.secondary,
             smooth: s.smooth,
             trendlines,
+            errors,
             number_format: match &s.number_format {
                 Some(code) if s.values.trim_start().starts_with('{') => code.clone(),
                 _ => ref_format(wb, sheet, &s.values),
@@ -709,9 +725,6 @@ pub struct LookData {
     /// The categories that are numbers, and the number format of the first one.
     pub cat_numbers: Vec<Option<f64>>,
     pub cat_format: String,
-    /// For each series and each of its error bars, how far they go up and down when each point
-    /// has its own amount.
-    pub errors: Vec<Vec<[Vec<Option<f64>>; 2]>>,
 }
 
 /// Reads what `look` needs of the workbook. Points scattered over a chart of another kind get in
@@ -743,14 +756,9 @@ pub fn resolve_look(wb: &Workbook, sheet: usize, chart: &Chart, look: &ChartLook
         *c = color(i, n);
     }
     let categories = chart.series.iter().find_map(|s| s.categories.as_deref());
-    let each = |amount: &Option<ErrorAmount>| match amount {
-        Some(ErrorAmount::Each(f)) => nums(wb, sheet, f, limit),
-        _ => vec![],
-    };
     LookData {
         cat_numbers: categories.map(|f| nums(wb, sheet, f, limit)).unwrap_or_default(),
         cat_format: categories.map_or_else(|| "General".into(), |f| ref_format(wb, sheet, f)),
-        errors: look.series.iter().map(|s| s.errors.iter().map(|e| [each(&e.plus), each(&e.minus)]).collect()).collect(),
     }
 }
 

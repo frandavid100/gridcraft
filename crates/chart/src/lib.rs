@@ -20,12 +20,14 @@ mod trend;
 #[cfg(test)]
 mod tests;
 
-pub use gridcraft_model::{Chart, ChartKind, LegendPos, SparklineKind, Trendline, TrendlineKind};
+pub use gridcraft_model::{Chart, ChartKind, ErrorAmount, ErrorBars, ErrorSides, LegendPos, SparklineKind, Trendline, TrendlineKind};
 use serde::{Deserialize, Serialize};
 
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
-pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_look, render_with_labels, supports_trendline};
+pub use render::{
+    ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_look, render_with_labels, supports_error_bars, supports_trendline,
+};
 pub use resolve::{
     LookData, default_palette, formula_is_volatile, formula_is_volatile_with, has_volatile_name, has_volatile_series, has_volatile_series_with,
     resolve, resolve_look, series_color,
@@ -171,6 +173,9 @@ pub struct SeriesData {
     pub smooth: bool,
     /// Trendlines to fit and draw over this series.
     pub trendlines: Vec<TrendlineData>,
+    /// Error bars to draw on this series.
+    #[serde(default)]
+    pub errors: Vec<ErrorData>,
     /// Number format code of the source values ("General" by default).
     pub number_format: String,
 }
@@ -180,6 +185,15 @@ pub struct SeriesData {
 pub struct TrendlineData {
     pub spec: Trendline,
     pub color: Rgba,
+}
+
+/// Error bars to draw: the model settings with the line colour resolved against the theme.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ErrorData {
+    pub spec: ErrorBars,
+    pub color: Rgba,
+    /// How far they go up and down, when each point has its own amount.
+    pub each: [Vec<Option<f64>>; 2],
 }
 
 impl SeriesData {
@@ -202,6 +216,7 @@ impl Default for SeriesData {
             secondary: false,
             smooth: false,
             trendlines: vec![],
+            errors: vec![],
             number_format: "General".into(),
         }
     }

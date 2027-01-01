@@ -1,14 +1,15 @@
 //! Lines, areas, scattered points and bubbles, with their markers, error bars and trendlines.
 
 use gridcraft_model::ChartKind;
-use gridcraft_model::chart_look::{Blanks, ChartLook, ErrorAmount, GroupKind, GroupLook, LabelPlace, MarkerLook, MarkerShape, Paint, Stacking};
+use gridcraft_model::chart_look::{Blanks, ChartLook, GroupKind, GroupLook, LabelPlace, MarkerLook, MarkerShape, Paint, Stacking};
 
+use super::super::errors;
 use super::super::frame::Bx;
 use super::super::lines::{decimate, decimate_area, smooth_run};
 use super::super::trend::{clip_unit, draw_trend_labels, draw_trendlines};
 use super::super::{MAX_LINE_PTS, MAX_MARKERS, Prim, Rgba, SeriesData, TEXT};
 use super::labels::{self, Label};
-use super::plot::{Across, Pair, piled};
+use super::plot::{Across, Pair, piled, unit};
 use super::{ChartData, Ctx, HAlign, VAlign, colored, segment, stroke};
 use crate::LookData;
 
@@ -77,6 +78,7 @@ pub(super) fn areas(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>) {
     let g = scene.group;
     let piles = piled(g, scene.data, Some(scene.pair.base()));
     let clamp = |v: f64| scene.pair.val.at(v).clamp(0.0, 1.0);
+    let mut drawn = vec![];
     for (i, points) in g.series.iter().zip(&piles) {
         let Some(look) = scene.look.series.get(*i) else { continue };
         let tops = spots(scene, *i, points);
@@ -107,6 +109,10 @@ pub(super) fn areas(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>) {
             (s.c, (clamp(s.v) + clamp(from)) / 2.0)
         };
         write(scene, *i, &tops, out, (LabelPlace::Center, 0.0), &middle);
+        drawn.push((*i, tops));
+    }
+    for (i, tops) in drawn {
+        errors(ctx, scene, i, &tops);
     }
 }
 
@@ -270,68 +276,31 @@ pub(super) fn trends(ctx: &mut Ctx, scene: &Scene, i: usize, spots: &[Option<Spo
 
 /// Draws the error bars of a series.
 pub(super) fn errors(ctx: &mut Ctx, scene: &Scene, i: usize, spots: &[Option<Spot>]) {
-    let Some(look) = scene.look.series.get(i) else { return };
-    for (e, bars) in look.errors.iter().enumerate() {
-        let Some(line) = stroke(&bars.line, Some([0, 0, 0, 0xFF]), 1.0) else { continue };
-        let Across::Values(x) = &scene.pair.across else {
-            if !bars.across {
-                along(ctx, scene, spots, bars, (line, scene.more.errors.get(i).and_then(|s| s.get(e))), &|s| s.v, &|s, v| {
-                    (s.c, scene.pair.val.at(v))
-                });
+    let (Some(look), Some(s)) = (scene.look.series.get(i), scene.data.series.get(i)) else { return };
+    let spot = |j: usize| spots.get(j).copied().flatten();
+    let (val, xy) = (&scene.pair.val, |p| scene.pair.xy(scene.plot, p));
+    for e in &s.errors {
+        let style = look.errors.iter().find(|l| l.across == e.spec.across).map(|l| l.line.clone()).unwrap_or_default();
+        let Some(line) = stroke(&style, Some([0, 0, 0, 0xFF]), 1.0) else { continue };
+        let draw = |ctx: &mut Ctx, pts: Vec<[f32; 2]>| segment(ctx, pts, line, style.dash);
+        let ends = match (&scene.pair.across, e.spec.across) {
+            (Across::Values(x), true) => {
+                let xs: Vec<Option<f64>> = spots.iter().map(|s| s.map(|s| s.x)).collect();
+                let ends = errors::ends(e, &xs, &|j| spot(j).map(|s| (s.x, 1.0)));
+                ends.into_iter().map(|e| e.map(|to| to.map(|to| x.at(to)))).collect::<Vec<_>>()
             }
-            continue;
+            (Across::Cats(_), true) => continue,
+            (_, false) => {
+                let ends = errors::ends(e, &s.values, &|j| Some((spot(j)?.v, unit(scene.group, scene.data, j))));
+                ends.into_iter().map(|e| e.map(|to| to.map(|to| val.at(to)))).collect()
+            }
         };
-        let own = (line, scene.more.errors.get(i).and_then(|s| s.get(e)));
-        if bars.across {
-            along(ctx, scene, spots, bars, own, &|s| s.x, &|s, v| (x.at(v), scene.pair.val.at(s.v)));
-        } else {
-            along(ctx, scene, spots, bars, own, &|s| s.v, &|s, v| (s.c, scene.pair.val.at(v)));
-        }
-    }
-}
-
-type Each<'a> = Option<&'a [Vec<Option<f64>>; 2]>;
-
-fn along(
-    ctx: &mut Ctx,
-    scene: &Scene,
-    spots: &[Option<Spot>],
-    bars: &gridcraft_model::chart_look::ErrorLook,
-    (line, each): ((Rgba, f32), Each),
-    value: &dyn Fn(&Spot) -> f64,
-    at: &dyn Fn(&Spot, f64) -> (f64, f64),
-) {
-    let all: Vec<f64> = spots.iter().flatten().map(value).collect();
-    let n = all.len() as f64;
-    let mean = all.iter().sum::<f64>() / n.max(1.0);
-    let deviation = (all.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0)).sqrt();
-    let end = |amount: &Option<ErrorAmount>, own: Option<&Vec<Option<f64>>>, j: usize, v: f64, sign: f64| {
-        Some(match amount.as_ref()? {
-            ErrorAmount::Fixed(a) => v + sign * a,
-            ErrorAmount::Share(p) => v + sign * v.abs() * p,
-            ErrorAmount::Deviation(k) => mean + sign * k * deviation,
-            ErrorAmount::StandardError => v + sign * deviation / n.max(1.0).sqrt(),
-            // One amount can be for every point.
-            ErrorAmount::Each(_) => v + sign * own.and_then(|o| if o.len() == 1 { o.first() } else { o.get(j) }).copied().flatten()?,
-        })
-    };
-    for (j, s) in spots.iter().enumerate().take(MAX_MARKERS) {
-        let Some(s) = s else { continue };
-        let v = value(s);
-        let ends = [end(&bars.plus, each.map(|e| &e[0]), j, v, 1.0), end(&bars.minus, each.map(|e| &e[1]), j, v, -1.0)];
-        let from = at(s, v);
-        for to in ends.into_iter().flatten().filter(|to| *to != v) {
-            let to = at(s, to);
-            let inside = |p: (f64, f64)| (p.0.clamp(0.0, 1.0), p.1.clamp(0.0, 1.0));
-            if !((0.0..=1.0).contains(&from.0) || from.1 != to.1) {
-                continue;
-            }
-            let (p, q) = (scene.pair.xy(scene.plot, inside(from)), scene.pair.xy(scene.plot, inside(to)));
-            segment(ctx, vec![p, q], line, bars.line.dash);
-            if bars.caps && inside(to) == to {
-                let upright = (p[0] - q[0]).abs() < (p[1] - q[1]).abs();
-                let (dx, dy) = if upright { (4.0, 0.0) } else { (0.0, 4.0) };
-                segment(ctx, vec![[q[0] - dx, q[1] - dy], [q[0] + dx, q[1] + dy]], line, &[]);
+        for (s, ends) in spots.iter().zip(ends) {
+            let Some(s) = s else { continue };
+            let from = (s.c, val.at(s.v));
+            for to in ends.into_iter().flatten() {
+                let to = if e.spec.across { (to, from.1) } else { (from.0, to) };
+                errors::bar(ctx, (from, to), e.spec.caps, &xy, &draw);
             }
         }
     }

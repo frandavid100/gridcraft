@@ -4,7 +4,9 @@ use std::io::Read;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, LineDash, Series, Sheet, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{
+    Anchor, Chart, ChartKind, Color, ErrorAmount, ErrorBars, ErrorSides, LegendPos, LineDash, Series, Sheet, Trendline, TrendlineKind, Workbook,
+};
 
 use crate::{read_xlsx, write_xlsx};
 
@@ -40,6 +42,7 @@ fn chart(id: u32, kind: ChartKind, trendlines: Vec<Trendline>) -> Chart {
         anchor: Anchor { cell: CellRef::new(id * 16, 3), width: 480.0, height: 300.0, ..Anchor::default() },
         title: None,
         series: vec![Series {
+            error_bars: vec![],
             name: Some("Data!$B$1".into()),
             categories: Some("Data!$A$2:$A$6".into()),
             values: "Data!$B$2:$B$6".into(),
@@ -107,6 +110,37 @@ fn every_trendline_kind_round_trips_in_every_chart_group() {
     // A second save writes the same parts (nothing drifts on the way round).
     let again = write_xlsx(&back).unwrap();
     assert_eq!(chart_parts(&again), chart_parts(&bytes));
+}
+
+#[test]
+fn error_bars_round_trip_in_every_chart_group() {
+    let cells = |plus: Option<&str>, minus: Option<&str>| ErrorAmount::Cells { plus: plus.map(Into::into), minus: minus.map(Into::into) };
+    let all = [
+        ErrorBars::default(),
+        ErrorBars { caps: true, amount: ErrorAmount::StandardDeviation(1.5), ..ErrorBars::default() },
+        ErrorBars {
+            sides: ErrorSides::Plus,
+            amount: ErrorAmount::Percentage(5.0),
+            width: Some(1.5),
+            dash: Some(LineDash::Dash),
+            ..ErrorBars::default()
+        },
+        ErrorBars { sides: ErrorSides::Minus, amount: ErrorAmount::Fixed(0.25), color: Some(Color::Rgb(0xC00000)), ..ErrorBars::default() },
+        ErrorBars { amount: cells(Some("Data!$B$2:$B$6"), Some("{1,#N/A,0.5}")), ..ErrorBars::default() },
+        ErrorBars { sides: ErrorSides::Plus, amount: cells(Some("Data!$B$2"), None), ..ErrorBars::default() },
+    ];
+    for bars in all {
+        let mut wb = workbook();
+        let xy = |k: ChartKind| matches!(k, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+        for c in &mut Arc::make_mut(&mut wb.sheets[0]).charts {
+            c.series[0].error_bars = vec![bars.clone(), ErrorBars { across: true, ..bars.clone() }];
+        }
+        let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+        for (c, was) in back.sheets[0].charts.iter().zip(&wb.sheets[0].charts) {
+            let n = if xy(c.kind) { 2 } else { 1 };
+            assert_eq!(c.series[0].error_bars, was.series[0].error_bars[..n], "{:?}", c.kind);
+        }
+    }
 }
 
 fn chart_parts(bytes: &[u8]) -> Vec<String> {

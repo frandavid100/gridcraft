@@ -249,26 +249,11 @@ pub enum LabelPiece {
     Range,
 }
 
-/// How far an error bar goes.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ErrorAmount {
-    Fixed(f64),
-    /// In parts of the value.
-    Share(f64),
-    /// Standard deviations, about the mean.
-    Deviation(f64),
-    StandardError,
-    /// One for each point: the formula of its cells, or an array.
-    Each(String),
-}
-
+/// The line of error bars; [`crate::ErrorBars`] has the rest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ErrorLook {
     /// Along the x values, not the y ones.
     pub across: bool,
-    pub plus: Option<ErrorAmount>,
-    pub minus: Option<ErrorAmount>,
-    pub caps: bool,
     pub line: LineLook,
 }
 

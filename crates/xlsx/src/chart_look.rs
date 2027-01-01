@@ -8,9 +8,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use gridcraft_model::chart_look::{
-    AxesLook, AxisLook, Blanks, BoxLook, ChartLook, Crossing, DateUnit, ErrorAmount, ErrorLook, GroupKind, GroupLook, LabelLook, LabelPiece,
-    LabelPlace, LabelSide, LegendLook, LineLook, MarkerLook, MarkerShape, Paint, Place, PointLook, Rgba, SeriesLook, Stacking, TextLook, Ticks,
-    TitleLook,
+    AxesLook, AxisLook, Blanks, BoxLook, ChartLook, Crossing, DateUnit, ErrorLook, GroupKind, GroupLook, LabelLook, LabelPiece, LabelPlace,
+    LabelSide, LegendLook, LineLook, MarkerLook, MarkerShape, Paint, Place, PointLook, Rgba, SeriesLook, Stacking, TextLook, Ticks, TitleLook,
 };
 use gridcraft_model::{Chart, Sheet, Theme, Workbook};
 
@@ -460,36 +459,7 @@ impl Reader<'_> {
     }
 
     fn errors(&self, e: &El) -> ErrorLook {
-        let value = e.child_val("val").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
-        let each = |name: &str| {
-            let source = e.child(name)?;
-            if let Some(f) = source.path(&["numRef", "f"]) {
-                return Some(ErrorAmount::Each(crate::chart::chart_ref_from_file(&f.text)));
-            }
-            let literal = source.child("numLit")?;
-            let mut values = vec![];
-            for p in literal.kids("pt").take(10_000) {
-                let at = p.attr("idx")?.parse::<usize>().ok()?.min(10_000);
-                values.resize(values.len().max(at + 1), "0".to_string());
-                *values.get_mut(at)? = p.child("v")?.text.trim().parse::<f64>().ok()?.to_string();
-            }
-            (!values.is_empty()).then(|| ErrorAmount::Each(format!("{{{}}}", values.join(","))))
-        };
-        let amount = |name: &str| match e.child_val("errValType") {
-            Some("cust") => each(name),
-            Some("percentage") => Some(ErrorAmount::Share(value / 100.0)),
-            Some("stdDev") => Some(ErrorAmount::Deviation(value)),
-            Some("stdErr") => Some(ErrorAmount::StandardError),
-            _ => Some(ErrorAmount::Fixed(value)),
-        };
-        let bars = e.child_val("errBarType").unwrap_or("both");
-        ErrorLook {
-            across: e.child_val("errDir") == Some("x"),
-            plus: if bars == "minus" { None } else { amount("plus") },
-            minus: if bars == "plus" { None } else { amount("minus") },
-            caps: !e.child("noEndCap").is_some_and(|c| c.flag("val", true)),
-            line: self.line(e.path(&["spPr", "ln"])),
-        }
+        ErrorLook { across: e.child_val("errDir") == Some("x"), line: self.line(e.path(&["spPr", "ln"])) }
     }
 }
 

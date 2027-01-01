@@ -485,7 +485,8 @@ mod tests {
             s.new_workbook();
             for (i, v) in ["h", "x", "y", "x", "y"].iter().enumerate() {
                 for col in ["A", "B", "D", "E"] {
-                    s.execute("cell.set", json!({"cell": format!("{col}{}", i + 1), "input": format!("{v}{}", if i == 0 { col } else { "" })})).unwrap();
+                    s.execute("cell.set", json!({"cell": format!("{col}{}", i + 1), "input": format!("{v}{}", if i == 0 { col } else { "" })}))
+                        .unwrap();
                 }
             }
             s.execute("data.filter", json!({"range": "A1:B5"})).unwrap();

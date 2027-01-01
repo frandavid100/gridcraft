@@ -687,6 +687,9 @@ pub struct Series {
     /// Trendlines fitted to this series (Excel allows several per series).
     #[serde(default)]
     pub trendlines: Vec<Trendline>,
+    /// Error bars: one along the values and, on a chart with x values, one along those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_bars: Vec<ErrorBars>,
     /// Number format of literal values (an array constant, such as a PivotChart's cached
     /// points). Values that reference cells use the cells' format instead.
     #[serde(default)]
@@ -697,6 +700,71 @@ pub struct Series {
     /// cache of every level; a PivotChart reads that back with this flag set again.
     #[serde(default)]
     pub innermost_categories: bool,
+}
+
+impl Series {
+    /// The cells its error bars take their amounts from.
+    pub fn error_formulas(&self) -> impl Iterator<Item = &String> {
+        self.error_bars
+            .iter()
+            .flat_map(|e| match &e.amount {
+                ErrorAmount::Cells { plus, minus } => [plus.as_ref(), minus.as_ref()],
+                _ => [None, None],
+            })
+            .flatten()
+    }
+
+    pub fn error_formulas_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        self.error_bars
+            .iter_mut()
+            .flat_map(|e| match &mut e.amount {
+                ErrorAmount::Cells { plus, minus } => [plus.as_mut(), minus.as_mut()],
+                _ => [None, None],
+            })
+            .flatten()
+    }
+}
+
+/// The sides error bars have (`c:errBarType`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ErrorSides {
+    #[default]
+    Both,
+    Plus,
+    Minus,
+}
+
+/// How far error bars go (`c:errValType`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum ErrorAmount {
+    #[default]
+    StandardError,
+    /// This many standard deviations, about the mean.
+    StandardDeviation(f64),
+    /// This percentage of the value.
+    Percentage(f64),
+    Fixed(f64),
+    /// An amount for each point: a reference or an array constant.
+    Cells {
+        plus: Option<String>,
+        minus: Option<String>,
+    },
+}
+
+/// Error bars of a series (Add Chart Element ▸ Error Bars).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ErrorBars {
+    /// Along the x values, not the y ones.
+    pub across: bool,
+    pub sides: ErrorSides,
+    /// The bars end in a stroke across.
+    pub caps: bool,
+    pub amount: ErrorAmount,
+    /// Line colour; `None` = black.
+    pub color: Option<Color>,
+    /// Line width in points; `None` = default.
+    pub width: Option<f32>,
+    pub dash: Option<LineDash>,
 }
 
 /// Regression a trendline fits (`c:trendlineType`).

@@ -1,9 +1,10 @@
 //! Edits of charts read from a file: what each one changes in their XML, and nothing else.
 
 use craft_xml::{El, Local};
-use gridcraft_model::{Chart, ChartKind, Color, LegendPos, Trendline, Workbook};
+use gridcraft_model::{Chart, ChartKind, Color, ErrorAmount, ErrorBars, ErrorSides, LegendPos, Trendline, Workbook};
 
-const NS: &str = r#"xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+const NS: &str =
+    r#"xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
 
 fn series(i: usize, name: &str, more: &str) -> String {
     format!(
@@ -86,11 +87,33 @@ fn each_edit_changes_only_its_part() {
     });
     assert_eq!((ch.legend, ch.gridlines, ch.y_title.as_deref(), ch.x_title.as_deref()), (LegendPos::Top, false, Some("Dólares"), Some("Meses")));
     assert_eq!((ch.series[1].color, ch.series[0].values.as_str(), ch.series[2].trendlines.len()), (Some(Color::Theme(5, -250)), "S!$B$9:$F$9", 1));
-    for (name, was) in [("gapWidth", "42"), ("overlap", "7"), ("max", "500"), ("min", "5"), ("majorUnit", "25"), ("dispBlanksAs", "span"), ("errValType", "stdErr")] {
+    for (name, was) in
+        [("gapWidth", "42"), ("overlap", "7"), ("max", "500"), ("min", "5"), ("majorUnit", "25"), ("dispBlanksAs", "span"), ("errValType", "stdErr")]
+    {
         assert_eq!(all(&e, name), [was], "{name}");
     }
     assert_eq!(all(&e, "dLblPos"), ["inEnd"; 3]);
     assert_eq!(all(&e, "formatCode"), ["0.00%"; 3], "other cells keep the format of the values");
+}
+
+#[test]
+fn error_bars_change_in_the_line_they_had() {
+    let look = r#"<c:spPr><a:ln w="777"><a:solidFill><a:srgbClr val="112233"/></a:solidFill><a:headEnd type="oval"/></a:ln></c:spPr></c:errBars>"#;
+    let xml = chart().replace("</c:errBars>", look);
+    let (ch, e) = edited(&xml, |c| {
+        assert_eq!((c.series[0].error_bars[0].caps, c.series[0].error_bars[0].color), (false, Some(Color::rgb(0x11, 0x22, 0x33))));
+        c.series[0].error_bars[0].amount = ErrorAmount::Percentage(7.0);
+        c.series[1].error_bars.push(ErrorBars { sides: ErrorSides::Minus, amount: ErrorAmount::Fixed(3.0), ..ErrorBars::default() });
+    });
+    assert_eq!((&ch.series[0].error_bars[0].amount, ch.series[0].error_bars[0].caps), (&ErrorAmount::Percentage(7.0), false));
+    assert_eq!((ch.series[1].error_bars.len(), ch.series[2].error_bars.len()), (1, 0));
+    assert_eq!(
+        (all(&e, "errBarType"), all(&e, "errValType")),
+        (vec!["both".into(), "minus".into()], vec!["percentage".into(), "fixedVal".to_string()])
+    );
+    assert_eq!((count(&e, "headEnd"), count(&e, "errDir"), all(&e, "gapWidth")), (1, 0, vec!["42".to_string()]));
+    let (ch, e) = edited(&xml, |c| c.series[0].error_bars.clear());
+    assert_eq!((ch.series[0].error_bars.len(), count(&e, "errBars"), all(&e, "gapWidth")), (0, 0, vec!["42".to_string()]));
 }
 
 #[test]
@@ -109,7 +132,7 @@ fn series_come_and_go_with_what_is_theirs() {
         new.color = None;
         c.series.push(new);
     });
-    assert_eq!((ch.series.len(), count(&e, "errBars")), (4, 1));
+    assert_eq!((ch.series.len(), count(&e, "errBars")), (4, 2), "the new one is a copy of the first, bars and all");
     let mut indexes: Vec<_> = e.find_all(Local("ser")).map(|s| s.child(Local("idx")).unwrap().attr("val").unwrap().to_string()).collect();
     indexes.dedup();
     assert_eq!(indexes.len(), 4);
@@ -140,7 +163,13 @@ fn another_kind_keeps_the_axes_the_texts_and_the_error_bars() {
 
 #[test]
 fn a_chart_with_other_prefixes_is_edited_too() {
-    let xml = chart().replace("<c:", "<").replace("</c:", "</").replace("xmlns:c=", "xmlns=").replace("<a:", "<d:").replace("</a:", "</d:").replace("xmlns:a=", "xmlns:d=");
+    let xml = chart()
+        .replace("<c:", "<")
+        .replace("</c:", "</")
+        .replace("xmlns:c=", "xmlns=")
+        .replace("<a:", "<d:")
+        .replace("</a:", "</d:")
+        .replace("xmlns:a=", "xmlns:d=");
     let (ch, e) = edited(&xml, |c| {
         c.title = Some("Otro".into());
         c.series[0].color = Some(Color::rgb(1, 2, 3));

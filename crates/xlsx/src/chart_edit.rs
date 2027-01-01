@@ -115,7 +115,8 @@ const LABELS: &[&str] = &[
     "leaderLines",
     "extLst",
 ];
-const LINE: &[&str] = &["noFill", "solidFill", "gradFill", "pattFill", "prstDash", "custDash", "round", "bevel", "miter", "headEnd", "tailEnd", "extLst"];
+const LINE: &[&str] =
+    &["noFill", "solidFill", "gradFill", "pattFill", "prstDash", "custDash", "round", "bevel", "miter", "headEnd", "tailEnd", "extLst"];
 const SHAPE: &[&str] = &["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln", "effectLst"];
 const FILLS: [&str; 6] = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"];
 
@@ -186,7 +187,7 @@ fn says(data: &[u8], old: &Chart, new: &Chart, wb: &Workbook, si: usize) -> bool
         && (n > 0 || got.kind == new.kind || got.kind == made.kind)
         && got.series.iter().zip(&new.series).zip(&made.series).enumerate().all(|(j, ((got, new), made))| {
             let old = own(j).and_then(|i| old.series.get(i));
-            either!(old, got, new, made, point_colors name categories values bubble_sizes color secondary smooth trendlines number_format innermost_categories)
+            either!(old, got, new, made, point_colors name categories values bubble_sizes color secondary smooth trendlines error_bars number_format innermost_categories)
         })
 }
 
@@ -202,6 +203,9 @@ fn plain(ch: &mut Chart, theme: &Theme) {
         s.point_colors.iter_mut().for_each(|(_, c)| rgb(c));
         for t in &mut s.trendlines {
             t.color.iter_mut().for_each(rgb);
+        }
+        for e in &mut s.error_bars {
+            e.color.iter_mut().for_each(rgb);
         }
         if let Some(n) = &mut s.name
             && let Some(text) = n.strip_prefix('"').and_then(|t| t.strip_suffix('"'))
@@ -278,8 +282,7 @@ impl Names {
 
 /// A color as DrawingML has it: one of the theme's stays so.
 fn color_xml(c: &Color, theme: &Theme) -> Option<String> {
-    const SLOTS: [&str; 12] =
-        ["bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
+    const SLOTS: [&str; 12] = ["bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
     let Color::Theme(i, tint) = c else { return crate::drawing::srgb(c, theme) };
     let Some(slot) = SLOTS.get(usize::from(*i)) else { return crate::drawing::srgb(c, theme) };
     let tint = i32::from(*tint) * 100;
@@ -514,7 +517,13 @@ impl Edit<'_> {
         let (x, y) = self.primary()?;
         let made_titles: Vec<Option<El>> = ["1", "2"]
             .into_iter()
-            .map(|id| self.made(&["chart", "plotArea"])?.elements().find(|a| a.local().ends_with("Ax") && val(a, "axId") == Some(id))?.child(Local("title")).cloned())
+            .map(|id| {
+                self.made(&["chart", "plotArea"])?
+                    .elements()
+                    .find(|a| a.local().ends_with("Ax") && val(a, "axId") == Some(id))?
+                    .child(Local("title"))
+                    .cloned()
+            })
             .collect();
         let grid = El::new(format!("{}majorGridlines", self.names.chart));
         for ((at, (old, new)), made) in [x, y].into_iter().zip(titles).zip(made_titles) {
@@ -619,7 +628,13 @@ impl Edit<'_> {
             // The model has the scatter series of a combination chart as lines.
             let xy = matches!(plot.children.get(at.0), Some(Node::El(g)) if g.is(Local("scatterChart"))) && !is_xy(from);
             let bare = e.child(Local("spPr")).and_then(|s| s.child(Local("ln"))).is_some_and(|l| l.child(Local("noFill")).is_some());
-            let own = if !xy { from } else if bare { ChartKind::Scatter } else { ChartKind::ScatterLines };
+            let own = if !xy {
+                from
+            } else if bare {
+                ChartKind::Scatter
+            } else {
+                ChartKind::ScatterLines
+            };
             self.one(&mut e, old.series.get(i)?, s, &made, (own, if from == kind { own } else { kind }))?;
             done.push((e, Some(i)));
         }
@@ -732,6 +747,9 @@ impl Edit<'_> {
         }
         if old.trendlines != new.trendlines {
             self.trendlines(e, old, new, made);
+        }
+        if old.error_bars != new.error_bars {
+            self.error_bars(e, old, new, made);
         }
         Some(())
     }
@@ -922,7 +940,19 @@ impl Edit<'_> {
                 if let Some(o) = old.trendlines.get(k).filter(|_| known && !same.contains(&Some(k)))
                     && let Some(was) = own.get_mut(k).and_then(Option::take)
                 {
-                    const ORDER: &[&str] = &["name", "spPr", "trendlineType", "order", "period", "forward", "backward", "intercept", "dispRSqr", "dispEq", "trendlineLbl"];
+                    const ORDER: &[&str] = &[
+                        "name",
+                        "spPr",
+                        "trendlineType",
+                        "order",
+                        "period",
+                        "forward",
+                        "backward",
+                        "intercept",
+                        "dispRSqr",
+                        "dispEq",
+                        "trendlineLbl",
+                    ];
                     if (o.color, o.width, o.dash) == (t.color, t.width, t.dash)
                         && let Some(sp) = was.child(Local("spPr"))
                     {
@@ -937,6 +967,36 @@ impl Edit<'_> {
                 made
             });
             add(e, line, SERIES);
+        }
+    }
+
+    fn error_bars(&self, e: &mut El, old: &Series, new: &Series, made: &El) {
+        let own: Vec<El> = e.children(Local("errBars")).cloned().collect();
+        let known = own.len() == old.error_bars.len();
+        let made: Vec<&El> = made.children(Local("errBars")).collect();
+        remove(e, &["errBars"]);
+        for (k, bars) in new.error_bars.iter().enumerate() {
+            let was = old.error_bars.iter().zip(&own).filter(|_| known).find(|(o, _)| o.across == bars.across);
+            let one = match was {
+                Some((o, was)) if o == bars => Some(was.clone()),
+                // Another amount, in the same line.
+                was => made.get(k).map(|made| {
+                    let mut one = (*made).clone();
+                    if let Some((_, was)) = was.filter(|(o, _)| (o.color, o.width, o.dash) == (bars.color, bars.width, bars.dash)) {
+                        const ORDER: &[&str] = &["errDir", "errBarType", "errValType", "noEndCap", "plus", "minus", "val", "spPr", "extLst"];
+                        remove(&mut one, &["spPr", "errDir"]);
+                        for name in ["errDir", "spPr"] {
+                            if let Some(own) = was.child(Local(name)) {
+                                put(&mut one, own.clone(), ORDER);
+                            }
+                        }
+                    }
+                    one
+                }),
+            };
+            if let Some(one) = one {
+                add(e, one, SERIES);
+            }
         }
     }
 
@@ -962,7 +1022,8 @@ impl Edit<'_> {
             let mut group = e.clone();
             // The group it was: the same element, drawn the same way.
             let way = |g: &El| (plane(g.local()), val(g, "barDir").map(str::to_string));
-            let was = old_groups.iter().copied().find(|g| way(g) == way(e)).or_else(|| old_groups.iter().copied().find(|g| plane(g.local()) == e.local()));
+            let was =
+                old_groups.iter().copied().find(|g| way(g) == way(e)).or_else(|| old_groups.iter().copied().find(|g| plane(g.local()) == e.local()));
             let stacking = |g: &El| val(g, "grouping").unwrap_or("").to_string();
             if let Some(was) = was {
                 for name in ["varyColors", "gapWidth", "dropLines", "hiLowLines", "upDownBars"] {
@@ -999,7 +1060,8 @@ impl Edit<'_> {
         let (x, y) = (at(x), at(y));
         let id = |a: Option<&El>| a.and_then(|a| val(a, "axId")).map(str::to_string);
         let second_y = old_axes.iter().map(|(_, a)| *a).find(|a| a.is(Local("valAx")) && id(Some(a)) != id(y) && id(Some(a)) != id(x));
-        let second_x = old_axes.iter().map(|(_, a)| *a).find(|a| second_y.is_some_and(|y| val(y, "crossAx") == val(a, "axId")) && id(Some(a)) != id(x));
+        let second_x =
+            old_axes.iter().map(|(_, a)| *a).find(|a| second_y.is_some_and(|y| val(y, "crossAx") == val(a, "axId")) && id(Some(a)) != id(x));
         for (axis, own) in axes.iter_mut().zip([x, y, second_x, second_y]) {
             let Some(own) = own else { continue };
             let values = |a: &El| a.is(Local("valAx"));

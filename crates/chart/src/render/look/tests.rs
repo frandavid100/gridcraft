@@ -1,11 +1,11 @@
 use gridcraft_model::chart_look::{
-    AxesLook, AxisLook, Blanks, BoxLook, ChartLook, Crossing, ErrorAmount, ErrorLook, GroupKind, GroupLook, LabelLook, LineLook, Paint, Place,
-    SeriesLook, Stacking,
+    AxesLook, AxisLook, Blanks, BoxLook, ChartLook, Crossing, ErrorLook, GroupKind, GroupLook, LabelLook, LineLook, Paint, Place, SeriesLook,
+    Stacking,
 };
 
 use super::*;
 use crate::tests::chart;
-use crate::{ApproxMeasure, ChartKind, LegendPos, SeriesData};
+use crate::{ApproxMeasure, ChartKind, ErrorAmount, ErrorBars, ErrorData, ErrorSides, LegendPos, SeriesData};
 
 const RED: Rgba = [255, 0, 0, 255];
 const BLUE: Rgba = [0, 0, 255, 255];
@@ -98,8 +98,10 @@ fn an_axis_stands_where_it_crosses_the_other_one() {
 fn labels_and_error_bars_go_on_the_values() {
     let mut l = look(group(GroupKind::Column, 1));
     l.series[0].labels = Some(LabelLook { value: true, series: true, format: Some("0.0".into()), ..Default::default() });
-    l.series[0].errors = vec![ErrorLook { across: false, plus: Some(ErrorAmount::Share(0.5)), minus: None, caps: false, line: LineLook::default() }];
-    let prims = draw(&l, vec![series(&[Some(4.0)], RED)]);
+    l.series[0].errors = vec![ErrorLook { across: false, line: LineLook::default() }];
+    let spec = ErrorBars { sides: ErrorSides::Plus, amount: ErrorAmount::Percentage(50.0), ..Default::default() };
+    let errors = vec![ErrorData { spec, color: RED, each: Default::default() }];
+    let prims = draw(&l, vec![SeriesData { errors, ..series(&[Some(4.0)], RED) }]);
     assert!(prims.iter().any(|p| matches!(p, Prim::Text { text, .. } if text == "S, 4.0")));
     assert_eq!(lines(&prims), [vec![[100.0, 58.0], [100.0, 42.0]]]);
 }

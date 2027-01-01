@@ -67,6 +67,7 @@ pub(crate) fn chart(kind: ChartKind) -> Chart {
 
 fn series(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesData {
     SeriesData {
+        errors: vec![],
         name: name.into(),
         values: values.iter().map(|v| Some(*v)).collect(),
         x: Some(values.iter().enumerate().map(|(i, _)| Some(i as f64 * 1.5 + 2.0)).collect()),
@@ -739,6 +740,7 @@ fn resolve_from_workbook() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.series = vec![
         Series {
+            error_bars: vec![],
             name: Some("Sales!$B$1".into()),
             categories: Some("Sales!$A$2:$A$4".into()),
             values: "Sales!$B$2:$B$4".into(),
@@ -755,6 +757,7 @@ fn resolve_from_workbook() {
             innermost_categories: false,
         },
         Series {
+            error_bars: vec![],
             name: None,
             categories: None,
             values: "=Sales!$C$2:$C$4".into(),
@@ -770,6 +773,7 @@ fn resolve_from_workbook() {
             innermost_categories: false,
         },
         Series {
+            error_bars: vec![],
             name: Some("Literal".into()),
             categories: None,
             values: "{1,2,3,4}".into(),
@@ -813,6 +817,7 @@ fn resolve_from_workbook() {
     let mut c = chart(ChartKind::Combo);
     c.series = vec![
         Series {
+            error_bars: vec![],
             name: None,
             categories: None,
             values: "Sales!B2:B4".into(),
@@ -828,6 +833,7 @@ fn resolve_from_workbook() {
             innermost_categories: false,
         },
         Series {
+            error_bars: vec![],
             name: None,
             categories: None,
             values: "Sales!B2:B4".into(),
@@ -848,6 +854,7 @@ fn resolve_from_workbook() {
     assert_eq!(d.series[1].kind, ChartKind::Line);
     let mut c = chart(ChartKind::Bubble);
     c.series = vec![Series {
+        error_bars: vec![],
         name: None,
         categories: Some("Sales!B2:B4".into()),
         values: "Sales!B2:B4".into(),
@@ -869,6 +876,7 @@ fn resolve_from_workbook() {
     // Bad formulas never panic.
     let mut c = chart(ChartKind::Line);
     c.series = vec![Series {
+        error_bars: vec![],
         name: Some("=Nope!A1".into()),
         categories: Some("((".into()),
         values: "Missing!A1:A3".into(),
@@ -1165,6 +1173,7 @@ fn fuzz_random_data_and_sizes() {
         };
         let series: Vec<SeriesData> = (0..nser)
             .map(|i| SeriesData {
+                errors: vec![],
                 point_colors: vec![],
                 name: format!("S{i}"),
                 values: (0..npts).map(|_| val(&mut r)).collect(),
@@ -1806,6 +1815,7 @@ fn pie_points_follow_workbook_theme() {
     wb.theme.colors[5] = 0x8AA1B8;
     let mut c = chart(ChartKind::Pie);
     c.series = vec![Series {
+        error_bars: vec![],
         name: None,
         categories: None,
         values: "{5,3}".into(),
@@ -2294,6 +2304,7 @@ fn volatile_series_formulas_are_detected() {
     let with = |values: &str, name: Option<&str>| {
         let mut c = chart(ChartKind::Line);
         c.series.push(Series {
+            error_bars: vec![],
             name: name.map(Into::into),
             categories: None,
             values: values.into(),
@@ -2327,6 +2338,7 @@ fn volatile_defined_names_are_followed() {
     let with = |values: &str| {
         let mut c = chart(ChartKind::Line);
         c.series.push(Series {
+            error_bars: vec![],
             name: None,
             categories: None,
             values: values.into(),
@@ -2701,4 +2713,45 @@ fn slices_with_their_own_colors_and_percentages() {
     d.series[0].point_colors = vec![(3, RED)];
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some(RED), .. } | Prim::Polygon { fill: RED, .. })).count(), 1);
+}
+
+#[test]
+fn error_bars_go_from_the_points_to_their_amounts() {
+    use crate::{ErrorAmount, ErrorBars, ErrorData, ErrorSides};
+    const INK: Rgba = [1, 2, 3, 0xFF];
+    let bars = |amount: ErrorAmount, caps: bool, across: bool| ErrorData {
+        spec: ErrorBars { across, caps, amount, sides: ErrorSides::Both, ..ErrorBars::default() },
+        color: INK,
+        each: [vec![Some(1.0), None, Some(3.0)], vec![Some(2.0)]],
+    };
+    let drawn = |kind: ChartKind, errors: Vec<ErrorData>| {
+        let one = SeriesData { errors, ..series("A", &[10.0, 20.0, 30.0], [9, 9, 9, 0xFF], kind) };
+        let data = ChartData { categories: vec!["a".into(), "b".into(), "c".into()], series: vec![one], ..ChartData::default() };
+        let prims = render(&chart(kind), &data, 400.0, 300.0, &ApproxMeasure);
+        prims.into_iter().filter_map(|p| if let Prim::Line { pts, color: INK, .. } = p { Some(pts) } else { None }).collect::<Vec<_>>()
+    };
+    use ChartKind::*;
+    let kinds =
+        [ColumnClustered, ColumnStacked, ColumnStacked100, BarClustered, BarStacked100, Line, LineStacked100, Area, AreaStacked, Scatter, Bubble];
+    for kind in kinds {
+        let lines = drawn(kind, vec![bars(ErrorAmount::Fixed(5.0), false, false)]);
+        // Nothing goes over the whole.
+        let sides = if matches!(kind, ColumnStacked100 | BarStacked100 | LineStacked100) { 1 } else { 2 };
+        assert_eq!(lines.len(), 3 * sides, "{kind:?}");
+        let long = |l: &[[f32; 2]]| (l[0][0] - l[1][0]).abs() + (l[0][1] - l[1][1]).abs();
+        if sides == 2 {
+            assert!(lines.iter().all(|l| (long(l) - long(&lines[0])).abs() < 0.01 && long(l) > 5.0), "{kind:?}");
+        }
+        let flat = matches!(kind, BarClustered | BarStacked100);
+        assert!(lines.iter().all(|l| (l[0][1] == l[1][1]) == flat), "{kind:?}");
+        assert_eq!(drawn(kind, vec![bars(ErrorAmount::Fixed(5.0), true, false)]).len(), 6 * sides, "{kind:?}");
+        assert_eq!(drawn(kind, vec![bars(ErrorAmount::Fixed(5.0), false, true)]).len(), if matches!(kind, Scatter | Bubble) { 6 } else { 0 });
+    }
+    // The second point has no amount up, and one amount down is for all of them.
+    assert_eq!(drawn(Line, vec![bars(ErrorAmount::Cells { plus: None, minus: None }, false, false)]).len(), 5);
+    // The axis makes room for them.
+    let up = drawn(ColumnClustered, vec![bars(ErrorAmount::Percentage(400.0), true, false)]);
+    assert!(up.len() == 12 && up.iter().flatten().all(|p| p[1] > 0.0 && p[1] < 300.0));
+    assert!(drawn(Line, vec![bars(ErrorAmount::Fixed(f64::INFINITY), true, false)]).is_empty());
+    assert_eq!(drawn(Line, vec![bars(ErrorAmount::StandardError, false, false), bars(ErrorAmount::StandardDeviation(1.0), false, true)]).len(), 6);
 }

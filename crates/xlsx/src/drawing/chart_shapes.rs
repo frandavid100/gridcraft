@@ -93,7 +93,7 @@ fn read(kept: &PreservedChart, from: &PreservedPart, (w, h): (f32, f32)) -> Vec<
 /// The names of a chart's drawing (`cdr:sp`) as those of a sheet's.
 fn as_sheet_objects(e: &mut El) {
     if let Some(local) = e.name.strip_prefix("?:").or_else(|| e.name.strip_prefix("cdr:")) {
-        e.name = format!("xdr:{local}").into();
+        e.name = format!("xdr:{local}");
     }
     e.elements_mut().for_each(as_sheet_objects);
 }

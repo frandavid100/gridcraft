@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    CellRef, Chart, Color, EngineError, Json, LegendPos, RangeRef, Result, Series, Session, Trendline, TrendlineKind, bad, bool_param, cell_param_on, edit,
-    f64_param, json, split_sheet, str_param, u32_param,
+    CellRef, Chart, Color, EngineError, ErrorAmount, ErrorBars, Json, LegendPos, RangeRef, Result, Series, Session, Trendline, TrendlineKind, bad,
+    bool_param, cell_param_on, edit, f64_param, json, split_sheet, str_param, u32_param,
 };
 
 fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
@@ -28,6 +28,7 @@ fn with_chart(s: &mut Session, p: &Json, f: impl FnOnce(&mut Chart) -> Result<()
 pub(super) fn add_element(s: &mut Session, p: &Json) -> Result<Json> {
     let el = str_param(p, "element").unwrap_or("title").to_string();
     let on = bool_param(p, "on").unwrap_or(true);
+    let amount = if el == "errorBars" && on { error_amount(s, p)? } else { ErrorAmount::default() };
     let pos = str_param(p, "position").map(str::to_string);
     with_chart(s, p, |c| {
         match el.as_str() {
@@ -88,10 +89,92 @@ pub(super) fn add_element(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                 }
             }
+            "errorBars" => {
+                let only = p.get("series").filter(|v| !v.is_null()).map(|v| v.as_u64().and_then(|i| usize::try_from(i).ok()).unwrap_or(usize::MAX));
+                if only.is_some_and(|i| i >= c.series.len()) {
+                    return Err(bad("chart.addElement", "no such series"));
+                }
+                let kinds = c.series_kinds();
+                let can = |i: usize| kinds.get(i).is_some_and(|k| gridcraft_chart::supports_error_bars(*k));
+                let mut some = false;
+                for (_, se) in c.series.iter_mut().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i) && (!on || can(*i))) {
+                    some = true;
+                    set_error_bars(se, on.then(|| amount.clone()));
+                }
+                if !some && on {
+                    return Err(bad("chart.addElement", "error bars need a 2-D column, bar, line, area, scatter or bubble series"));
+                }
+            }
             other => return Err(bad("chart.addElement", format!("unknown element `{other}`"))),
         }
         Ok(())
     })
+}
+
+/// Gives the values of `se` error bars of this amount in place of those they have, whose sides, caps
+/// and line stay, or takes them. Those along the x values stay as they are.
+fn set_error_bars(se: &mut Series, amount: Option<ErrorAmount>) {
+    let Some(amount) = amount else { return se.error_bars.retain(|e| e.across) };
+    match se.error_bars.iter_mut().find(|e| !e.across) {
+        Some(e) => e.amount = amount,
+        // The line Excel gives to new ones.
+        None => {
+            se.error_bars.push(ErrorBars { amount, caps: true, color: Some(Color::rgb(0x59, 0x59, 0x59)), width: Some(0.75), ..ErrorBars::default() })
+        }
+    }
+}
+
+/// How far the error bars of `chart.addElement` go (the error amounts of Excel's Format Error Bars
+/// pane).
+fn error_amount(s: &Session, p: &Json) -> Result<ErrorAmount> {
+    const CMD: &str = "chart.addElement";
+    let (si, ci) = find_chart(s, p)?;
+    // (The model has the 3-D charts of a file as flat ones.)
+    let solid = s.doc()?.wb.sheet(si).and_then(|sh| {
+        let id = sh.charts.get(ci)?.id;
+        let kept = sh.preserved.as_ref()?.charts.iter().find(|k| k.id == id)?;
+        let part = kept.parts.iter().find(|p| p.name == kept.part)?;
+        Some(part.data.windows(7).any(|w| w == b"3DChart"))
+    });
+    if solid == Some(true) {
+        return Err(bad(CMD, "a 3-D chart has no error bars"));
+    }
+    let value = |default: f64| match p.get("value").filter(|v| !v.is_null()) {
+        None => Ok(default),
+        Some(v) => v.as_f64().filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| bad(CMD, "`value` must be a number, zero or more")),
+    };
+    Ok(match str_param(p, "type").unwrap_or("standardError") {
+        "standardError" => ErrorAmount::StandardError,
+        "standardDeviation" => ErrorAmount::StandardDeviation(value(1.0)?),
+        "percentage" => ErrorAmount::Percentage(value(5.0)?),
+        "fixedValue" => ErrorAmount::Fixed(value(0.1)?),
+        "cells" => {
+            let cells = |name: &str| {
+                let text = str_param(p, name).map(|t| t.trim().trim_start_matches('=').trim()).filter(|t| !t.is_empty());
+                text.map(|t| line_of_cells(s, t).ok_or_else(|| bad(CMD, format!("`{name}` must be cells in a row or a column")))).transpose()
+            };
+            let (plus, minus) = (cells("plus")?, cells("minus")?);
+            if plus.is_none() && minus.is_none() {
+                return Err(bad(CMD, "missing `plus` or `minus`"));
+            }
+            ErrorAmount::Cells { minus: minus.or_else(|| plus.clone()), plus }
+        }
+        other => return Err(bad(CMD, format!("unknown error bars type `{other}`"))),
+    })
+}
+
+/// The reference, with its sheet, of cells in a row or a column written as `text`.
+fn line_of_cells(s: &Session, text: &str) -> Option<String> {
+    let d = s.doc().ok()?;
+    let (sheet, body) = split_sheet(text);
+    let si = match sheet {
+        Some(n) => d.wb.sheet_index(&n)?,
+        None => d.wb.active_sheet(),
+    };
+    let r = RangeRef::parse(body).filter(|r| (r.width() == 1 || r.height() == 1) && r.count() <= 1_000_000)?;
+    let abs = |c: CellRef| format!("${}${}", gridcraft_core::col_to_letters(c.col), c.row + 1);
+    let name = gridcraft_formula::quote_sheet(&d.wb.sheet(si)?.name);
+    Some(if r.count() == 1 { format!("{name}!{}", abs(r.start)) } else { format!("{name}!{}:{}", abs(r.start), abs(r.end)) })
 }
 
 /// The trendline described by `chart.addElement`'s trendline parameters (Excel's Add Chart

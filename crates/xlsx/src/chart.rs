@@ -10,7 +10,10 @@ use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, PieLabels, Series, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{
+    Chart, ChartDataTable, ChartKind, Color, ErrorAmount, ErrorBars, ErrorSides, LegendPos, LineDash, PieLabels, Series, Trendline, TrendlineKind,
+    Workbook,
+};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, esc_attr, num};
@@ -176,9 +179,55 @@ fn map_trendline(t: &DmlTrendline, el: Option<&El>) -> Trendline {
         display_equation: el.and_then(|e| e.child("dispEq")).map_or(t.disp_eq, |c| c.flag("val", true)),
         display_r_squared: el.and_then(|e| e.child("dispRSqr")).map_or(t.disp_r_sqr, |c| c.flag("val", true)),
         color: ln.and_then(|l| l.child("solidFill")).and_then(dml_color),
-        width: ln.and_then(|l| l.attr_f64("w")).map(|w| (w / EMU_PER_PT) as f32).filter(|w| w.is_finite() && *w >= 0.0),
-        dash: ln.and_then(|l| l.child("prstDash")).and_then(|d| d.attr("val")).and_then(|v| DASHES.iter().find(|(_, n)| *n == v).map(|(d, _)| *d)),
+        width: line_width(ln),
+        dash: line_dash(ln),
     }
+}
+
+fn error_bars(e: &El) -> ErrorBars {
+    let value = e.child_val("val").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
+    let cells = |name: &str| {
+        let source = e.child(name)?;
+        if let Some(f) = source.path(&["numRef", "f"]).or_else(|| source.path(&["strRef", "f"])) {
+            return Some(chart_ref_from_file(&f.text));
+        }
+        let literal = source.child("numLit")?;
+        let mut values = vec![];
+        for p in literal.kids("pt").take(10_000) {
+            let at = p.attr("idx")?.parse::<usize>().ok()?.min(10_000);
+            values.resize(values.len().max(at + 1), "#N/A".to_string());
+            *values.get_mut(at)? = num(p.child("v")?.text.trim().parse::<f64>().ok().filter(|v| v.is_finite())?);
+        }
+        (!values.is_empty()).then(|| format!("{{{}}}", values.join(",")))
+    };
+    let ln = e.path(&["spPr", "ln"]);
+    ErrorBars {
+        across: e.child_val("errDir") == Some("x"),
+        sides: match e.child_val("errBarType") {
+            Some("plus") => ErrorSides::Plus,
+            Some("minus") => ErrorSides::Minus,
+            _ => ErrorSides::Both,
+        },
+        caps: !e.child("noEndCap").is_some_and(|c| c.flag("val", true)),
+        amount: match e.child_val("errValType") {
+            Some("cust") => ErrorAmount::Cells { plus: cells("plus"), minus: cells("minus") },
+            Some("percentage") => ErrorAmount::Percentage(value),
+            Some("stdDev") => ErrorAmount::StandardDeviation(value),
+            Some("stdErr") => ErrorAmount::StandardError,
+            _ => ErrorAmount::Fixed(value),
+        },
+        color: ln.and_then(|l| l.child("solidFill")).and_then(dml_color),
+        width: line_width(ln),
+        dash: line_dash(ln),
+    }
+}
+
+fn line_width(ln: Option<&El>) -> Option<f32> {
+    ln.and_then(|l| l.attr_f64("w")).map(|w| (w / EMU_PER_PT) as f32).filter(|w| w.is_finite() && *w >= 0.0)
+}
+
+fn line_dash(ln: Option<&El>) -> Option<LineDash> {
+    ln.and_then(|l| l.child("prstDash")).and_then(|d| d.attr("val")).and_then(|v| DASHES.iter().find(|(_, n)| *n == v).map(|(d, _)| *d))
 }
 
 const MAX_CHART_CACHED_POINTS: usize = 16_777_216;
@@ -606,7 +655,8 @@ pub(crate) fn primary_axes<'a>(plot: &'a El, drawing: &[(&'a El, ChartKind)]) ->
     let primary = |a: &El| a.child_val("axId").is_some_and(|id| primary_axes.contains(&id));
     let shown = |a: &El| !a.child("delete").is_some_and(|c| c.flag("val", true));
     let first_of = |tags: &[&str], pos: &[&str]| -> Option<usize> {
-        let fits = |(_, a): &(usize, &El)| tags.contains(&a.name.as_str()) && (pos.is_empty() || a.child_val("axPos").is_some_and(|p| pos.contains(&p)));
+        let fits =
+            |(_, a): &(usize, &El)| tags.contains(&a.name.as_str()) && (pos.is_empty() || a.child_val("axPos").is_some_and(|p| pos.contains(&p)));
         let axes = plot.children.iter().enumerate().filter(fits);
         let ranked: [&dyn Fn(&El) -> bool; 4] = [&|a| primary(a) && shown(a), &shown, &primary, &|_| true];
         ranked.into_iter().find_map(|r| axes.clone().find(|(_, a)| r(a))).map(|(i, _)| i)
@@ -654,12 +704,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 Some((el, sec, k)) => (Some(el), sec, k),
                 None => (None, s.secondary_axis, s.kind.map_or(first_kind, |k| map_chart_type(k, plot))),
             };
-            let color = s
-                .fill
-                .as_ref()
-                .and_then(fill_color)
-                .or_else(|| s.line.as_ref().and_then(|l| l.fill.as_ref()).and_then(fill_color))
-                .or_else(|| {
+            let color =
+                s.fill.as_ref().and_then(fill_color).or_else(|| s.line.as_ref().and_then(|l| l.fill.as_ref()).and_then(fill_color)).or_else(|| {
                     // A series of markers, which can be hollow.
                     let sp = sel.and_then(|e| e.path(&["marker", "spPr"]))?;
                     let of = if sp.child("noFill").is_some() { sp.child("ln")? } else { sp };
@@ -706,6 +752,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 quartiles: Default::default(),
                 smooth: sel.map_or(s.smooth, |e| e.child("smooth").is_some_and(|c| c.flag("val", true))),
                 trendlines: s.trendlines.iter().map(|t| map_trendline(t, trendline_els.next())).collect(),
+                error_bars: sel.into_iter().flat_map(|e| e.kids("errBars").take(4)).map(error_bars).collect(),
                 number_format: values_el
                     .filter(|v| v.child("numRef").is_none())
                     .and_then(|v| v.path(&["numLit", "formatCode"]))
@@ -1183,6 +1230,10 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
         for t in &s.trendlines {
             x.push_str(&trendline_xml(t, wb));
         }
+        let xy = matches!(g, G::Scatter { .. } | G::Bubble);
+        for e in s.error_bars.iter().filter(|e| xy || !e.across) {
+            x.push_str(&error_bars_xml(e, xy, wb, si));
+        }
     }
     match g {
         G::Scatter { .. } | G::Bubble => {
@@ -1211,6 +1262,62 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
     x
 }
 
+/// The `<c:spPr>` of a line with this color, width and dash; nothing for an automatic one.
+fn line_xml((color, width, dash): (Option<&Color>, Option<f32>, Option<LineDash>), cap: &str, wb: &Workbook) -> String {
+    let color = color.and_then(|c| srgb(c, &wb.theme));
+    if color.is_none() && width.is_none() && dash.is_none() {
+        return String::new();
+    }
+    let mut x = String::from("<c:spPr><a:ln");
+    if let Some(w) = width.filter(|w| w.is_finite()) {
+        // ST_LineWidth: 0..=20116800 EMU.
+        let _ = write!(x, " w=\"{}\"", (f64::from(w) * EMU_PER_PT).round().clamp(0.0, 20_116_800.0) as i64);
+    }
+    let _ = write!(x, " cap=\"{cap}\">");
+    if let Some(c) = &color {
+        let _ = write!(x, "<a:solidFill>{c}</a:solidFill>");
+    }
+    if let Some(d) = dash.and_then(|d| DASHES.iter().find(|(k, _)| *k == d)) {
+        let _ = write!(x, "<a:prstDash val=\"{}\"/>", d.1);
+    }
+    x.push_str("</a:ln></c:spPr>");
+    x
+}
+
+/// `<c:errBars>`; only charts with x values say the direction.
+fn error_bars_xml(e: &ErrorBars, xy: bool, wb: &Workbook, si: usize) -> String {
+    let mut x = String::from("<c:errBars>");
+    if xy {
+        let _ = write!(x, "<c:errDir val=\"{}\"/>", if e.across { "x" } else { "y" });
+    }
+    let sides = match e.sides {
+        ErrorSides::Both => "both",
+        ErrorSides::Plus => "plus",
+        ErrorSides::Minus => "minus",
+    };
+    let (kind, value) = match &e.amount {
+        ErrorAmount::StandardError => ("stdErr", None),
+        ErrorAmount::StandardDeviation(v) => ("stdDev", Some(*v)),
+        ErrorAmount::Percentage(v) => ("percentage", Some(*v)),
+        ErrorAmount::Fixed(v) => ("fixedVal", Some(*v)),
+        ErrorAmount::Cells { .. } => ("cust", None),
+    };
+    let _ = write!(x, "<c:errBarType val=\"{sides}\"/><c:errValType val=\"{kind}\"/><c:noEndCap val=\"{}\"/>", u8::from(!e.caps));
+    if let ErrorAmount::Cells { plus, minus } = &e.amount {
+        for (tag, f) in [("plus", plus), ("minus", minus)] {
+            if let Some(f) = f {
+                x.push_str(&num_data(tag, Some(f), None, wb, si));
+            }
+        }
+    }
+    if let Some(v) = value.filter(|v| v.is_finite()) {
+        let _ = write!(x, "<c:val val=\"{}\"/>", num(v));
+    }
+    x.push_str(&line_xml((e.color.as_ref(), e.width, e.dash), "flat", wb));
+    x.push_str("</c:errBars>");
+    x
+}
+
 /// `<c:trendline>` with children in schema order: name, spPr, trendlineType, order, period,
 /// forward, backward, intercept, dispRSqr, dispEq, trendlineLbl.
 fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
@@ -1218,22 +1325,7 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
     if let Some(n) = &t.name {
         let _ = write!(x, "<c:name>{}</c:name>", esc(n));
     }
-    let color = t.color.as_ref().and_then(|c| srgb(c, &wb.theme));
-    if color.is_some() || t.width.is_some() || t.dash.is_some() {
-        x.push_str("<c:spPr><a:ln");
-        if let Some(w) = t.width.filter(|w| w.is_finite()) {
-            // ST_LineWidth: 0..=20116800 EMU.
-            let _ = write!(x, " w=\"{}\"", (f64::from(w) * EMU_PER_PT).round().clamp(0.0, 20_116_800.0) as i64);
-        }
-        x.push_str(" cap=\"rnd\">");
-        if let Some(c) = &color {
-            let _ = write!(x, "<a:solidFill>{c}</a:solidFill>");
-        }
-        if let Some(d) = t.dash.and_then(|d| DASHES.iter().find(|(k, _)| *k == d)) {
-            let _ = write!(x, "<a:prstDash val=\"{}\"/>", d.1);
-        }
-        x.push_str("</a:ln></c:spPr>");
-    }
+    x.push_str(&line_xml((t.color.as_ref(), t.width, t.dash), "rnd", wb));
     let ty = match t.kind {
         TrendlineKind::Linear => "linear",
         TrendlineKind::Exponential => "exp",

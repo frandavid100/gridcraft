@@ -165,6 +165,9 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     for t in [&mut se.categories, &mut se.name, &mut se.bubble_sizes].into_iter().flatten() {
                         fix(t);
                     }
+                    for t in se.error_formulas_mut() {
+                        fix(t);
+                    }
                 }
                 if let Some(t) = ch.source.as_mut() {
                     fix(t);
