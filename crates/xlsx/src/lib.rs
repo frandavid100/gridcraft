@@ -53,6 +53,7 @@ mod xls_blips;
 mod xls_chart;
 mod xls_more;
 mod xls_pivot;
+mod xls_rules;
 mod xls_shapes;
 mod xlsb;
 mod xml;

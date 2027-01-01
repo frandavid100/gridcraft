@@ -87,7 +87,15 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     let mut report = ReadReport::default();
     // What the second pass reads or counts (see `xls_more`) is not worth a warning here.
     let counted = |w: &x::Warning| {
-        matches!(w, x::Warning::Hyperlinks | x::Warning::Charts | x::Warning::ChartSheet | x::Warning::PivotTables | x::Warning::PicturesSkipped)
+        matches!(
+            w,
+            x::Warning::Hyperlinks
+                | x::Warning::Charts
+                | x::Warning::ChartSheet
+                | x::Warning::PivotTables
+                | x::Warning::PicturesSkipped
+                | x::Warning::ConditionalFormatting12
+        )
     };
     for w in read.warnings.iter().filter(|w| !counted(w)) {
         report.warn(warning(w));
@@ -343,7 +351,7 @@ fn pictures(s: &mut x::Sheet, sheet: &mut Sheet, objects: &mut u32) {
 
 /// A conditional format. Excel 2003 looked at no rule after the first that was true;
 /// `xls_more` says it where a later Excel wrote otherwise.
-fn cond_format_of(c: &x::ConditionalFormat, priority: u32) -> CondFormat {
+pub(crate) fn cond_format_of(c: &x::ConditionalFormat, priority: u32) -> CondFormat {
     let style = Box::new(differential(&c.format));
     let rule = match &c.rule {
         x::ConditionRule::CellIs { operator, formula1, formula2 } => {

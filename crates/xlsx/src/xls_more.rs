@@ -10,12 +10,13 @@ use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::sheet::SplitPane;
 use gridcraft_model::{
     Anchor, Color, ErrorPrintMode, FilterCriterion, Font, Hyperlink, NotePrintMode, Orientation, PageOrder, PasswordHash, PrintSettings, RichText,
-    Sheet, SheetProtection, SheetViewMode, SheetViewZooms, TextRun, Underline, VertAlign, Workbook,
+    Sheet, SheetProtection, SheetViewMode, SheetViewZooms, TextRun, Theme, Underline, VertAlign, Workbook,
 };
 
 use crate::xls_blips::Blips;
 use crate::xls_chart::{At, Book, Refs, Tree};
 use crate::xls_pivot::{Caches, Tables};
+use crate::xls_rules::{Place, Rule12};
 use crate::xls_shapes::{Control, Drawing, Look, Text};
 use crate::{LeftOut, ReadReport};
 
@@ -138,7 +139,7 @@ impl<'a> Data<'a> {
     }
 
     /// A Ref8U: first and last row, first and last column. `None` when it isn't on the grid.
-    fn range(&mut self) -> Option<RangeRef> {
+    pub fn range(&mut self) -> Option<RangeRef> {
         let (r0, r1, c0, c1) = (self.u16()?, self.u16()?, self.u16()?, self.u16()?);
         (r0 <= r1 && c0 <= c1 && c1 < 256).then(|| RangeRef::new(CellRef::new(r0.into(), c0.into()), CellRef::new(r1.into(), c1.into())))
     }
@@ -189,6 +190,7 @@ struct Globals {
     refs: Refs,
     blips: Blips,
     pivots: Caches,
+    theme: Theme,
     protected: bool,
     password: Option<PasswordHash>,
 }
@@ -221,13 +223,14 @@ pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport)
     let mut next = 0;
     let mut charts = vec![];
     let mut pivots = Tables::default();
+    let mut rules = vec![];
     let mut before = 0;
     for s in &g.sheets {
         match wb.sheet_index(&s.name).filter(|_| s.kind == 0) {
             Some(si) => {
                 before = si + 1;
                 if let Some(sheet) = wb.sheet_mut(si) {
-                    let own = worksheet(&stream, s.at, &g, &mut next, (si, &mut pivots), sheet, report);
+                    let own = worksheet(&stream, s.at, &g, &mut next, (si, &mut pivots, &mut rules), sheet, report);
                     charts.extend(own.into_iter().map(|(at, tree)| (At::Sheet(si, at), tree)));
                 }
             }
@@ -239,6 +242,7 @@ pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport)
             None => {}
         }
     }
+    crate::xls_rules::add(rules, &stream, &g.palette, &g.theme, wb, report);
     pivots.place(&g.pivots, bytes, &g.formats, wb, report);
     // Once every sheet is read, as a chart may show the cells of any.
     let book = Book { refs: &g.refs, look: Look { fonts: &g.fonts, palette: &g.palette }, formats: &g.formats };
@@ -254,6 +258,7 @@ fn stream(bytes: &[u8]) -> Option<Vec<u8>> {
 /// `None` when the workbook is encrypted.
 fn globals(stream: &[u8]) -> Option<Globals> {
     let mut g = Globals { palette: craft_xls::DEFAULT_PALETTE.to_vec(), ..Globals::default() };
+    g.theme.colors = crate::xls_rules::OFFICE_2007;
     // The colours of the palette are known once every record is read.
     let mut fonts = vec![];
     let mut kept = 0;
@@ -290,6 +295,7 @@ fn globals(stream: &[u8]) -> Option<Globals> {
             0x0018 => g.refs.names.push(defined_name(&mut d).unwrap_or_default()),
             0x00EB => g.blips.add(&d.parts),
             0x0051 | 0x0052 | 0x00CD | 0x00D5 | 0x00DC | 0x00E3 => g.pivots.record(id, &mut d).unwrap_or_default(),
+            0x0896 => g.theme = crate::xls_rules::theme(&mut d).unwrap_or(g.theme),
             0x0012 => g.protected = d.u16() == Some(1),
             0x0013 => g.password = password(&mut d),
             _ => {}
@@ -302,14 +308,14 @@ fn globals(stream: &[u8]) -> Option<Globals> {
 }
 
 /// A sheet as the workbook lists it: where its records are, its state and its kind.
-struct BoundSheet {
+pub(crate) struct BoundSheet {
     at: usize,
     state: u8,
     kind: u8,
-    name: String,
+    pub name: String,
 }
 
-fn bound_sheet(d: &mut Data<'_>) -> Option<BoundSheet> {
+pub(crate) fn bound_sheet(d: &mut Data<'_>) -> Option<BoundSheet> {
     let at = d.u32()? as usize;
     let (state, kind) = (d.u8()? & 3, d.u8()?);
     let n = usize::from(d.u8()?);
@@ -371,7 +377,7 @@ fn palette(d: &mut Data<'_>, palette: &mut [u32]) {
     }
 }
 
-fn indexed(icv: u16, palette: &[u32]) -> Color {
+pub(crate) fn indexed(icv: u16, palette: &[u32]) -> Color {
     palette.get(usize::from(icv)).map_or(Color::Auto, |rgb| Color::Rgb(*rgb))
 }
 
@@ -457,6 +463,10 @@ struct Found {
     tips: HashMap<RangeRef, String>,
     /// The rules of each conditional format, by its number in the file.
     formats: Vec<(u16, Vec<Rule>)>,
+    /// The cells of each, those whose rules are all of Excel 2007, and the rules of this.
+    places: HashMap<u16, Place>,
+    place: Option<Place>,
+    rules: Vec<Rule12>,
     pictures: u32,
     drawing: Drawing,
 }
@@ -467,7 +477,7 @@ fn worksheet(
     at: usize,
     g: &Globals,
     next: &mut u32,
-    (si, pivots): (usize, &mut Tables),
+    (si, pivots, rules): (usize, &mut Tables, &mut Vec<(String, Vec<Rule12>)>),
     sheet: &mut Sheet,
     report: &mut ReadReport,
 ) -> Vec<((u32, Anchor), Option<Tree>)> {
@@ -497,6 +507,7 @@ fn worksheet(
             }
         }
     }
+    rules.push((sheet.name.clone(), std::mem::take(&mut f.rules)));
     let charts = finish(f, g, next, sheet, report);
     let placed: Vec<_> = charts.into_iter().map(|(at, id, anchor)| ((id, anchor), trees.remove(&at))).collect();
     // The ones no shape of the drawing holds.
@@ -662,14 +673,24 @@ fn record(id: u16, d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet, f: &mut Fou
         0x01B0 => {
             d.u16()?;
             // The bit under the number says that it needs calculating.
-            f.formats.push((d.u16()? >> 1, vec![]));
+            let number = d.u16()? >> 1;
+            f.formats.push((number, vec![]));
+            f.places.extend(crate::xls_rules::place(d).map(|p| (number, p)));
+        }
+        0x0879 => {
+            f.place = None;
+            d.skip(16)?;
+            f.place = crate::xls_rules::place(d);
         }
         0x01B1 => f.formats.last_mut()?.1.push(Rule::default()),
         0x087B => {
             d.skip(12)?;
             let twelve = d.u32()? != 0;
             let number = d.u16()?;
-            if !twelve {
+            if twelve {
+                // The rule is in the next record.
+                f.place = f.places.get(&number).cloned();
+            } else {
                 let rule = usize::from(d.u16()?);
                 d.skip(2)?;
                 let priority = d.u16()?;
@@ -678,7 +699,10 @@ fn record(id: u16, d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet, f: &mut Fou
                 *rules.get_mut(rule)? = Rule { priority: Some(priority), goes_on: flags & 0x02 == 0 };
             }
         }
-        0x087A => report.leave(LeftOut::ConditionalFormats, 1),
+        0x087A => match f.place.as_ref().and_then(|p| crate::xls_rules::rule(d, p)) {
+            Some(r) => f.rules.push(r),
+            None => report.leave(LeftOut::ConditionalFormats, 1),
+        },
         0x005D => {
             let _ = object(d, f, &g.refs, &sheet.name);
             f.drawing.go_on(d.parts.get(1..)?);
