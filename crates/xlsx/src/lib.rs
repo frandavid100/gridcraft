@@ -79,7 +79,7 @@ pub use header_pictures::{HeaderPicture, header_pictures};
 pub use ods::{read_ods, read_ods_with};
 pub use package::MAX_PART;
 pub use passthrough::{ChartSheet, chart_sheets, native_chart_sheet_omissions, native_workbook, rebase_links, slicers_left_out, with_chart_sheets};
-pub use pivot::kept_report_cells;
+pub use pivot::{kept_cache_is_stale, kept_report_cells};
 pub use pivot_model::{
     ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotFilter, ModelPivotLayout, ModelPivotMeasure, ModelPivotPartInfo,
     ModelPivotRelationship, ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_kept_model_pivots,

@@ -1145,7 +1145,7 @@ fn pivot_tables_can_be_refreshed_and_saved() {
 
     let saved = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap().0;
     let again = &saved.sheets[0].pivots[0];
-    assert_eq!((again.source.as_str(), again.anchor, again.last_range, &again.filters), ("Data!$A$1:$C$2", pt.anchor, pt.last_range, &pt.filters));
+    assert_eq!((again.source.as_str(), again.anchor, again.last_range, &again.filters), ("Data!$A:$C", pt.anchor, pt.last_range, &pt.filters));
 }
 
 #[test]

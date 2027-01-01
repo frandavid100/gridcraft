@@ -12,8 +12,9 @@ use gridcraft_core::date::datetime_from_serial;
 pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
-    BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
-    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Sheet, Style, StyleId, Workbook,
+    BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PIVOT_MONTHS, PIVOT_QUARTERS, PivotDataCell, PivotDateGroup,
+    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShape, PivotShowAs, PivotSort, PivotTable, PivotValue,
+    PivotWords, Series, Sheet, Style, StyleId, Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -21,6 +22,7 @@ use crate::pivot_calc::CalcSet;
 mod charts;
 mod compute;
 mod items;
+mod keep;
 mod output;
 
 use charts::rebind_charts;
@@ -44,8 +46,6 @@ pub const MAX_VALUE_FIELDS: usize = 256;
 /// reports are rejected).
 pub const MAX_INDEXED_CELLS: usize = 1_000_000;
 
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
 // ---------------------------------------------------------------- source
 
 /// The source list: header names, per-column number formats and the records.
@@ -60,7 +60,8 @@ pub struct Source {
     /// Numeric with a date number format.
     pub dates: Vec<bool>,
     pub rows: Vec<Vec<Value>>,
-    /// The sheet row of each record (blank rows are skipped).
+    /// The sheet row of each record. Like Excel, a blank row among the others is a record of
+    /// blanks, and the blank rows at the end of the range are a single one.
     pub record_rows: Vec<u32>,
 }
 
@@ -167,8 +168,10 @@ fn resolve_inner(
         };
         let sh = wb.sheet(si).ok_or_else(|| INVALID.to_string())?;
         let r = if r.is_full_cols() || r.is_full_rows() {
+            // One row past the last used one, for the blank record whole columns end with.
             let used = sh.used_range().ok_or_else(|| INVALID.to_string())?;
-            r.intersection(&used).ok_or_else(|| INVALID.to_string())?
+            let past = CellRef::new((used.end.row + 1).min(MAX_ROWS - 1), used.end.col);
+            r.intersection(&RangeRef::new(used.start, past)).ok_or_else(|| INVALID.to_string())?
         } else {
             r
         };
@@ -234,10 +237,17 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     let mut numeric = vec![true; w];
     let mut any = vec![false; w];
     if r.end.row > r.start.row {
+        // The blank rows after the last record read.
+        let mut blank: Vec<u32> = Vec::new();
         for row in r.start.row + 1..=r.end.row {
             let rec: Vec<Value> = (r.start.col..=r.end.col).map(|c| sh.value(CellRef::new(row, c)).scalar()).collect();
             if rec.iter().all(Value::is_empty) {
+                blank.push(row);
                 continue;
+            }
+            for row in blank.drain(..) {
+                record_rows.push(row);
+                rows.push(vec![Value::Empty; w]);
             }
             for (i, v) in rec.iter().enumerate() {
                 if !v.is_empty() {
@@ -253,6 +263,10 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
             }
             record_rows.push(row);
             rows.push(rec);
+        }
+        if let Some(&row) = blank.first() {
+            record_rows.push(row);
+            rows.push(vec![Value::Empty; w]);
         }
     }
     for (n, a) in numeric.iter_mut().zip(any.iter()) {
@@ -272,6 +286,9 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
+    if let Some(what) = &pt.not_modelled {
+        return Err(format!("This PivotTable can't be refreshed here because it uses {what}. It stays as it is."));
+    }
     let src = read_source(wb, &pt.source, sheet)?;
     let out = compute_from(wb, &pt, &src, None)?;
     // The headers as read, a repeated one not numbered, so a save can tell a numbered copy from a
@@ -327,7 +344,23 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
             ));
         }
     }
-    // Styles first (the style table is workbook-wide).
+    // Styles first (the style table is workbook-wide). A report that came in a file keeps its look.
+    let kept = keep::Kept::new(wb, sh, &pt);
+    let same_rows = kept.as_ref().map(|k| k.rows(&out)).unwrap_or_default();
+    let old_cols = kept.as_ref().map(|k| k.columns(&out)).unwrap_or_default();
+    let known = kept.as_ref().map(|k| k.known(&out)).unwrap_or_default();
+    let mut styles: Vec<Option<Vec<(StyleId, Option<Style>)>>> = Vec::new();
+    for (ri, row) in out.grid.iter().enumerate() {
+        styles.push(kept.as_ref().and_then(|k| Some((k, k.row(wb, &out, ri, same_rows.get(ri).copied().flatten())?))).map(|(k, (at, same))| {
+            let of = |(ci, oc): (usize, &OutCell)| {
+                let filter = out.row_kinds.get(ri) == Some(&RowKind::Filter);
+                let col = if filter { ci as u32 } else { old_cols.get(ci).copied().unwrap_or(0) };
+                k.style(wb, CellRef::new(at.row, at.col + col), same, oc, known.get(ci) != Some(&false))
+            };
+            row.iter().enumerate().map(of).collect()
+        }));
+    }
+    let keeps = kept.is_some();
     let lk = look(&pt.style);
     let header_last = out.row_kinds.iter().rposition(|k| *k == RowKind::Header);
     let mut cache: HashMap<Style, StyleId> = HashMap::new();
@@ -349,16 +382,26 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
                 RowKind::Filter => ci == 0,
                 _ => false,
             };
-            let st = cell_style(&lk, rk, oc, flag);
-            let id = match cache.get(&st) {
-                Some(id) => *id,
-                None => {
+            let old = styles.get(ri).and_then(Option::as_ref).and_then(|r| r.get(ci));
+            let st = match old {
+                Some((_, Some(st))) => st.clone(),
+                Some((id, None)) => wb.styles.get(*id).clone(),
+                // The report had nothing like it: a plain cell.
+                None if keeps => Style::default(),
+                None => cell_style(&lk, rk, oc, flag),
+            };
+            let id = match (old, cache.get(&st)) {
+                (Some((id, None)), _) | (_, Some(id)) => *id,
+                _ => {
                     let id = wb.styles.intern(st.clone());
                     cache.insert(st, id);
                     id
                 }
             };
-            if oc.value.is_empty() && id == StyleId::default() {
+            // An empty cell is stored when it doesn't look like its row or column.
+            let at = CellRef::new(origin.row + ri as u32, origin.col + ci as u32);
+            let plain = if keeps { wb.sheet(sheet).map(|s| s.inherited_style_id(at)).unwrap_or_default() } else { StyleId::default() };
+            if oc.value.is_empty() && id == plain {
                 continue;
             }
             cells.push((
@@ -380,12 +423,17 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
         *e = e.max(wpt.min(320.0));
     }
     let shm = wb.sheet_mut(sheet).ok_or("There's no such sheet.")?;
-    if let Some(old) = pt.last_range {
+    for old in
+        pt.last_range.into_iter().flat_map(|old| keep::replaced(old, pt.anchor)).chain(keep::replaced(area, CellRef::new(origin.row + k, origin.col)))
+    {
         shm.take_cells(old);
     }
-    shm.take_cells(area);
     for (c, cell) in cells {
-        shm.set_cell(c, cell);
+        if cell.value.is_empty() {
+            shm.cells.keep(c, cell);
+        } else {
+            shm.set_cell(c, cell);
+        }
     }
     for (col, wpt) in widths {
         if wpt > shm.col_width(col) && !shm.is_col_hidden(col) {
@@ -394,6 +442,13 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     }
     if let Some(p) = shm.pivots.get_mut(idx) {
         p.last_range = Some(area);
+        p.shape = keeps.then(|| PivotShape {
+            header_rows: out.row_kinds.iter().filter(|k| **k == RowKind::Header).count() as u32,
+            label_cols: out.label_cols,
+            grand_row: out.row_kinds.last() == Some(&RowKind::Grand),
+            grand_col: out.grand_col,
+            values: p.values.clone(),
+        });
         p.cache_fields = header_texts;
     }
     let sheet_name = shm.name.clone();
@@ -411,6 +466,12 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
 /// index (a workbook just opened from XLSX): what the file says each row and column of the report
 /// is, whatever its source has now, or else what [`index_from_source`] finds.
 pub fn index_cells(wb: &Workbook, sheet: usize, pt: &PivotTable) -> Result<Vec<PivotDataCell>, String> {
+    // A cache to refresh on open can have been saved after a refresh here, which leaves the file's
+    // list of rows and columns as it was: the source knows better, if it still gives the report.
+    let source_first = gridcraft_xlsx::kept_cache_is_stale(wb, sheet, pt);
+    if source_first && let Ok(cells) = index_from_source(wb, sheet, pt) {
+        return Ok(cells);
+    }
     gridcraft_xlsx::kept_report_cells(wb, sheet, pt).map_or_else(|| index_from_source(wb, sheet, pt), Ok)
 }
 

@@ -30,15 +30,15 @@
 //! A modelled PivotTable keeps its parts as well, and they are written back in place of new ones
 //! while the model still has it as it was read (see `kept`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use gridcraft_core::date::{datetime_from_serial, iso_ymd, serial_from_iso_ymd};
 use gridcraft_core::{CellRef, DateSystem, RangeRef, Value, number_to_text};
 use gridcraft_formula::quote_sheet;
 use gridcraft_model::{
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    Workbook,
+    Cell, PIVOT_MONTHS, PIVOT_QUARTERS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShape,
+    PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
 };
 
 use crate::read::Ctx;
@@ -56,7 +56,7 @@ pub use kept::{KeptPivots, note_sources};
 #[cfg(test)]
 pub(crate) use names::cached_names;
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
-pub use report::kept_report_cells;
+pub use report::{kept_cache_is_stale, kept_report_cells};
 pub use write::{PivotWriter, recover_cache_texts};
 
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
@@ -103,8 +103,6 @@ const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/m
 /// written as `subtotal="count"` as a Distinct Count (see the module documentation).
 const EXT_GC_DATA_FIELD: &str = "{80B1AD42-0C9F-45FF-B109-D57FB0F4F0B4}";
 const NS_GC: &str = "https://github.com/storytold/gridcraft/ns/pivot/2026";
-
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // ================================================================ shared helpers
 
@@ -189,13 +187,7 @@ fn group_by_name(g: PivotDateGroup) -> &'static str {
 }
 
 fn group_caption(g: PivotDateGroup) -> &'static str {
-    match g {
-        PivotDateGroup::Years => "Years",
-        PivotDateGroup::Quarters => "Quarters",
-        PivotDateGroup::Months => "Months",
-        PivotDateGroup::Days => "Days",
-        PivotDateGroup::None => "Group",
-    }
+    g.caption()
 }
 
 /// `2024-03-05T00:00:00` for a date serial; a time alone is on `1899-12-30` (see [`iso_ymd`]).

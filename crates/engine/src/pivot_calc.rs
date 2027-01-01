@@ -215,7 +215,7 @@ impl CalcSet {
     }
 
     pub fn index(&self, name: &str) -> Option<usize> {
-        self.names.iter().position(|n| n.eq_ignore_ascii_case(name.trim()))
+        self.names.iter().position(|n| n.trim().eq_ignore_ascii_case(name.trim()))
     }
 
     /// The compile error of a calculated field, if any.

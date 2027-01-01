@@ -37,6 +37,29 @@ pub enum PivotDateGroup {
     Days,
 }
 
+impl PivotDateGroup {
+    /// The name Excel gives the field a grouping adds beside the date field itself.
+    pub fn caption(self) -> &'static str {
+        match self {
+            PivotDateGroup::Years => "Years",
+            PivotDateGroup::Quarters => "Quarters",
+            PivotDateGroup::Months => "Months",
+            PivotDateGroup::Days => "Days",
+            PivotDateGroup::None => "Group",
+        }
+    }
+    /// From the finest (days) to the coarsest (years), then the ungrouped field.
+    pub fn fineness(self) -> u8 {
+        match self {
+            PivotDateGroup::Days => 0,
+            PivotDateGroup::Months => 1,
+            PivotDateGroup::Quarters => 2,
+            PivotDateGroup::Years => 3,
+            PivotDateGroup::None => 4,
+        }
+    }
+}
+
 /// An item of a field on the other axis that a sort by value takes its values from (e.g. the
 /// "Apples" column). The field is named by source column and date grouping, so two levels
 /// grouped from one date column (Years and Quarters) stay apart.
@@ -85,6 +108,8 @@ pub struct PivotField {
     pub subtotal: Option<bool>,
     /// Repeat the item labels on every row (Outline/Tabular, Repeat Item Labels).
     pub repeat_labels: bool,
+    /// Show the items without records too (Field Settings › Show items with no data).
+    pub show_empty: bool,
     /// Number format of the item labels (Field Settings > Number Format); `None` = the source
     /// column's format.
     pub number_format: Option<String>,
@@ -150,6 +175,12 @@ pub struct PivotFilter {
     pub source_col: String,
     /// Item labels shown; `None` = all.
     pub selected: Option<Vec<String>>,
+    /// Custom name shown for a report filter's field; `None` = the source column name.
+    pub caption: Option<String>,
+    /// Renamed items of a report filter's field: (item label, caption shown instead).
+    pub item_captions: Vec<(String, String)>,
+    /// A filter the report doesn't show, as a slicer over a field that is in no area sets.
+    pub off_report: bool,
 }
 
 /// A PivotTable: its definition, where its output was last written, and the source header names
@@ -196,6 +227,14 @@ pub struct PivotTable {
     /// Show the Values row: a header row with `data_caption` above the value captions
     /// (Outline/Tabular, several values and no column field). Excel's default is on.
     pub show_values_row: bool,
+    /// Whether the report does have the Values row, as the file says; `None` = by the options.
+    pub values_row: Option<bool>,
+    /// What the report uses that isn't modelled, so a refresh would change it: it is left as it is.
+    pub not_modelled: Option<String>,
+    /// Where the parts of the report that the file brought are on its sheet, so a refresh gives the
+    /// new cells the look of the old ones. `None` = the report has the look of its `style`.
+    #[serde(default)]
+    pub shape: Option<PivotShape>,
     /// Classic PivotTable layout (fields dragged in the grid): with one value field and no
     /// column field, the value caption sits above the row headers and the column reads "Total".
     pub classic_layout: bool,
@@ -218,7 +257,7 @@ pub struct PivotTable {
     pub cache_fields: Vec<String>,
 }
 
-/// Everything but `cache_fields`, which a load fills in from the file, not from the definition. The
+/// Everything but `cache_fields` and `shape`, which a load fills in from the file, not from the definition. The
 /// fields are listed without `..`, so a new one does not compile until it is compared here.
 impl PartialEq for PivotTable {
     fn eq(&self, other: &Self) -> bool {
@@ -246,6 +285,9 @@ impl PartialEq for PivotTable {
             grand_total_caption,
             empty_caption,
             show_values_row,
+            values_row,
+            not_modelled,
+            shape: _,
             classic_layout,
             calculated_fields,
             data_index,
@@ -276,11 +318,94 @@ impl PartialEq for PivotTable {
             && *grand_total_caption == other.grand_total_caption
             && *empty_caption == other.empty_caption
             && *show_values_row == other.show_values_row
+            && *values_row == other.values_row
+            && *not_modelled == other.not_modelled
             && *classic_layout == other.classic_layout
             && *calculated_fields == other.calculated_fields
             && *data_index == other.data_index
             && *values_on_rows == other.values_on_rows
             && *values_position == other.values_position
+    }
+}
+
+/// The parts of a report on its sheet.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PivotShape {
+    /// Rows from the anchor to the first value.
+    pub header_rows: u32,
+    /// Columns from the anchor to the first value.
+    pub label_cols: u32,
+    /// The last row is the grand total.
+    pub grand_row: bool,
+    /// The last column is the grand total.
+    pub grand_col: bool,
+    /// The value fields that it shows: one that changes gets its number format on its cells.
+    pub values: Vec<PivotValue>,
+}
+
+/// The words a report writes by itself, in the language of the program, as in Excel. A definition
+/// (chosen items, their order, names) always has the English ones, so it means the same in any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PivotWords {
+    /// A report filter with every item.
+    pub all: String,
+    pub multiple_items: String,
+    /// The item of the blank cells.
+    pub blank: String,
+    pub row_labels: String,
+    pub column_labels: String,
+    pub values: String,
+    pub grand_total: String,
+    /// The only column of a report without column fields.
+    pub total: String,
+    /// The subtotal of an item; `{}` is its name.
+    pub item_total: String,
+    /// The grand total of one of several values; `{}` is the value's name.
+    pub value_total: String,
+    /// The fields that group dates: years, quarters, months and days.
+    pub groups: [String; 4],
+    pub quarters: [String; 4],
+    pub months: [String; 12],
+}
+
+/// The quarters as a definition names them.
+pub const PIVOT_QUARTERS: [&str; 4] = ["Qtr1", "Qtr2", "Qtr3", "Qtr4"];
+/// The months as a definition names them.
+pub const PIVOT_MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+impl Default for PivotWords {
+    fn default() -> Self {
+        let own = |s: &str| s.to_string();
+        Self {
+            all: own("(All)"),
+            multiple_items: own("(Multiple Items)"),
+            blank: own("(blank)"),
+            row_labels: own("Row Labels"),
+            column_labels: own("Column Labels"),
+            values: own("Values"),
+            grand_total: own("Grand Total"),
+            total: own("Total"),
+            item_total: own("{} Total"),
+            value_total: own("Total {}"),
+            groups: ["Years", "Quarters", "Months", "Days"].map(own),
+            quarters: PIVOT_QUARTERS.map(own),
+            months: PIVOT_MONTHS.map(own),
+        }
+    }
+}
+
+impl PivotWords {
+    /// What to show for the item that a definition calls `label`, when it isn't the same.
+    pub fn item(&self, label: &str, group: PivotDateGroup) -> Option<String> {
+        let month = |m: &str| PIVOT_MONTHS.iter().position(|x| *x == m).and_then(|i| self.months.get(i)).cloned();
+        let shown = match group {
+            _ if label == "(blank)" => Some(self.blank.clone()),
+            PivotDateGroup::Quarters => PIVOT_QUARTERS.iter().position(|q| *q == label).and_then(|i| self.quarters.get(i)).cloned(),
+            PivotDateGroup::Months => month(label),
+            PivotDateGroup::Days => label.split_once('-').and_then(|(day, m)| Some(format!("{day}-{}", month(m)?))),
+            PivotDateGroup::None | PivotDateGroup::Years => None,
+        };
+        shown.filter(|s| s != label)
     }
 }
 
@@ -457,6 +582,9 @@ impl Default for PivotTable {
             grand_total_caption: None,
             empty_caption: None,
             show_values_row: true,
+            values_row: None,
+            not_modelled: None,
+            shape: None,
             classic_layout: false,
             calculated_fields: vec![],
             data_index: PivotLookup::default(),

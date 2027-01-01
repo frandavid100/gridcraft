@@ -8,6 +8,7 @@ use gridcraft_formula::{BinOp, Expr, SheetSel};
 use serde::{Deserialize, Serialize};
 
 use crate::cell::Formula;
+use crate::features::PivotWords;
 use crate::sheet::Sheet;
 use crate::style::{StyleTable, Theme};
 
@@ -577,6 +578,10 @@ pub struct Workbook {
     /// setting like [`Workbook::unnamed_series`].
     #[serde(skip, default = "trendline_names")]
     pub trendline_names: [std::borrow::Cow<'static, str>; 6],
+    /// The words of PivotTable reports, in the language of the application. A runtime setting
+    /// like [`Workbook::unnamed_series`].
+    #[serde(skip)]
+    pub pivot_words: PivotWords,
     /// The file this workbook reports as its own, which is what `CELL("filename")` returns.
     /// `None` = no file yet, which Excel reports as an empty string until the workbook has been
     /// saved once. Deliberately separate from `source_dir`: that one names the folder relative
@@ -969,6 +974,7 @@ impl Workbook {
             source_dir: None,
             region: gridcraft_core::region::default_region(),
             unnamed_series: unnamed_series(),
+            pivot_words: PivotWords::default(),
             trendline_names: trendline_names(),
             source_path: None,
             external: crate::ExternalBooks::default(),

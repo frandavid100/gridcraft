@@ -71,6 +71,8 @@ struct CField {
     stats: Stats,
     /// Shared items (written when `itemized`).
     items: Vec<Value>,
+    /// What each item shows, with the format of the field.
+    shown: Vec<String>,
     index: HashMap<Key, u32>,
     itemized: bool,
     group: Option<Group>,
@@ -80,11 +82,23 @@ struct CField {
 
 impl CField {
     /// Item captions the PivotTable's `<item x>` indices refer to.
-    fn item_labels(&self) -> Vec<String> {
+    fn item_labels(&self) -> Vec<ItemLabel> {
         match &self.group {
-            Some(g) => g.items.clone(),
-            None => self.items.iter().map(label).collect(),
+            Some(g) => g.items.iter().map(|i| ItemLabel { plain: i.clone(), shown: None }).collect(),
+            None => self.items.iter().zip(&self.shown).map(|(v, s)| ItemLabel { plain: label(v), shown: v.is_number().then(|| s.clone()) }).collect(),
         }
+    }
+}
+
+/// The names of an item: a definition can call a number as it is or as the field shows it.
+struct ItemLabel {
+    plain: String,
+    shown: Option<String>,
+}
+
+impl ItemLabel {
+    fn is(&self, name: &str) -> bool {
+        same(&self.plain, name) || self.shown.as_ref().is_some_and(|s| same(s, name))
     }
 }
 
@@ -277,8 +291,17 @@ pub(super) fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, de
             None => default_sheet,
         };
         let sh = wb.sheet(si)?;
-        let r = if r.is_full_cols() || r.is_full_rows() { r.intersection(&sh.used_range()?)? } else { r };
-        return Some(Source { sheet: si, range: r, attrs: range_source(&sh.name, r) });
+        // Whole columns stay whole in the file; what is read of them ends one row past the last
+        // used one, for the blank record they end with.
+        let attrs = range_source(&sh.name, r);
+        let r = if r.is_full_cols() || r.is_full_rows() {
+            let used = sh.used_range()?;
+            let past = CellRef::new((used.end.row + 1).min(gridcraft_core::MAX_ROWS - 1), used.end.col);
+            r.intersection(&RangeRef::new(used.start, past))?
+        } else {
+            r
+        };
+        return Some(Source { sheet: si, range: r, attrs });
     }
     if sheet.is_none()
         && let Some(n) = wb.name(t, default_sheet)
@@ -291,7 +314,8 @@ pub(super) fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, de
 }
 
 fn range_source(sheet: &str, r: RangeRef) -> Vec<(&'static str, String)> {
-    vec![("ref", r.a1()), ("sheet", sheet.chars().take(31).collect())]
+    let r = format!("{}:{}", r.start.a1(), r.end.a1());
+    vec![("ref", r), ("sheet", sheet.chars().take(31).collect())]
 }
 
 /// After a read, while each cache and its source still agree: every pivot's `cache_fields` as the
@@ -346,6 +370,7 @@ fn cache_fields(headers: &[String], cached: &[String]) -> Vec<CField> {
             col: Some(k as u32),
             stats: Stats::default(),
             items: vec![],
+            shown: vec![],
             index: HashMap::new(),
             itemized: false,
             group: None,
@@ -381,15 +406,8 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
             None => groupings.push((b, vec![pf.date_group])),
         }
     }
-    let fineness = |g: &PivotDateGroup| match g {
-        PivotDateGroup::Days => 0,
-        PivotDateGroup::Months => 1,
-        PivotDateGroup::Quarters => 2,
-        PivotDateGroup::Years => 3,
-        PivotDateGroup::None => 4,
-    };
     for (b, list) in groupings.iter_mut() {
-        list.sort_by_key(fineness);
+        list.sort_by_key(|g| g.fineness());
         let (min, max) = fields.get(*b).map(|f| (f.stats.min, f.stats.max)).unwrap_or((0.0, 0.0));
         let (start, end) = (min.floor(), max.floor() + 1.0);
         let make = |by: PivotDateGroup| Group { by, base: *b, par: None, start, end, items: group_items(date_system, by, start, end) };
@@ -417,6 +435,7 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
                 col: None,
                 stats: Stats::default(),
                 items: vec![],
+                shown: vec![],
                 index: HashMap::new(),
                 itemized: false,
                 group: Some(make(*by)),
@@ -442,15 +461,21 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: Ce
     let mut fields = cache_fields(&headers, &pt.cache_fields);
     let find = find_db_field;
 
-    // Records (rows that aren't entirely blank), read once.
+    // Records, read once. As when refreshing, a blank row is one too, and those at the end of the
+    // range are a single one.
     let mut rows: Vec<u32> = Vec::new();
+    let mut blank_rows: Vec<u32> = Vec::new();
     if r.end.row > r.start.row {
         for row in r.start.row + 1..=r.end.row {
             let blank = (r.start.col..=r.end.col).all(|c| sh.value(CellRef::new(row, c)).scalar().is_empty());
-            if !blank {
+            if blank {
+                blank_rows.push(row);
+            } else {
+                rows.append(&mut blank_rows);
                 rows.push(row);
             }
         }
+        rows.extend(blank_rows.first());
     }
     for &row in &rows {
         for f in fields.iter_mut() {
@@ -500,7 +525,13 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: Ce
             f.itemized = true;
         }
     }
-    // Shared items, in order of first appearance.
+    // Shared items, in order of first appearance. A field has the format of its first cell.
+    let mut scratch = Sheet::new("");
+    let mut text_of = |v: &Value, col: u32| {
+        let style = sh.style_id(CellRef::new(r.start.row.saturating_add(1), col));
+        scratch.set_cell(CellRef::default(), Cell { value: v.clone(), style, ..Cell::default() });
+        cell_text(wb, &scratch, CellRef::default())
+    };
     for &row in &rows {
         for f in fields.iter_mut().filter(|f| f.itemized) {
             let c = r.start.col + f.col.unwrap_or(0);
@@ -508,6 +539,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: Ce
             let k = key(&v);
             if !f.index.contains_key(&k) && f.items.len() < MAX_ITEMS {
                 f.index.insert(k, f.items.len() as u32);
+                f.shown.push(if v.is_number() { text_of(&v, c) } else { String::new() });
                 f.items.push(v);
             }
         }
@@ -550,6 +582,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: Ce
             col: None,
             stats: Stats::default(),
             items: vec![],
+            shown: vec![],
             index: HashMap::new(),
             itemized: false,
             group: None,
@@ -557,6 +590,19 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: Ce
         });
     }
     Some(Cache { fields, axis_map, source_xml, records })
+}
+
+/// What the quarters, months or days of the year are called in a definition, in order.
+pub(super) fn group_names(by: PivotDateGroup) -> Vec<String> {
+    const DAYS: [u32; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    match by {
+        PivotDateGroup::Years => vec![],
+        PivotDateGroup::Quarters => PIVOT_QUARTERS.map(String::from).into(),
+        PivotDateGroup::Months => PIVOT_MONTHS.map(String::from).into(),
+        PivotDateGroup::Days | PivotDateGroup::None => {
+            PIVOT_MONTHS.iter().zip(DAYS).flat_map(|(m, n)| (1..=n).map(move |d| format!("{d}-{m}"))).collect()
+        }
+    }
 }
 
 fn group_items(sys: DateSystem, by: PivotDateGroup, start: f64, end: f64) -> Vec<String> {
@@ -569,16 +615,7 @@ fn group_items(sys: DateSystem, by: PivotDateGroup, start: f64, end: f64) -> Vec
                 v.push(y.to_string());
             }
         }
-        PivotDateGroup::Quarters => v.extend((1..=4).map(|q| format!("Qtr{q}"))),
-        PivotDateGroup::Months => v.extend(MONTHS.iter().map(ToString::to_string)),
-        PivotDateGroup::Days | PivotDateGroup::None => {
-            const DAYS: [u32; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-            for (m, n) in MONTHS.iter().zip(DAYS) {
-                for d in 1..=n {
-                    v.push(format!("{d}-{m}"));
-                }
-            }
-        }
+        by => v.extend(group_names(by)),
     }
     v.push(format!(">{}", mdy(sys, end)));
     v
@@ -695,14 +732,17 @@ fn cache_xml(c: &Cache, records_rid: Option<&str>, sys: DateSystem, refresh_on_l
 
 /// A field's `<items>` order (cache item indexes): its manual order when it isn't auto-sorted
 /// (unlisted items after), else cache order.
-fn written_order(labels: &[String], af: Option<&PivotField>) -> Vec<usize> {
+fn written_order(labels: &[ItemLabel], af: Option<&PivotField>) -> Vec<usize> {
     let mut order: Vec<usize> = (0..labels.len()).collect();
     if let Some(af) = af.filter(|f| f.sort == PivotSort::None && !f.item_order.is_empty()) {
         let mut rank: HashMap<String, usize> = HashMap::with_capacity(af.item_order.len());
         for (r, o) in af.item_order.iter().enumerate() {
             rank.entry(o.to_lowercase()).or_insert(r);
         }
-        order.sort_by_cached_key(|x| labels.get(*x).and_then(|l| rank.get(&l.to_lowercase()).copied()).unwrap_or(usize::MAX));
+        order.sort_by_cached_key(|x| {
+            let rank_of = |l: &String| rank.get(&l.to_lowercase()).copied();
+            labels.get(*x).and_then(|l| rank_of(&l.plain).or_else(|| rank_of(l.shown.as_ref()?))).unwrap_or(usize::MAX)
+        });
     }
     order
 }
@@ -731,7 +771,9 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
                 }
             }
             None => {
-                if let Some(i) = find_db(&f.source_col)
+                if let Some(i) = find_db(&f.source_col).filter(|_| f.off_report) {
+                    hidden.entry(i).or_insert(f);
+                } else if let Some(i) = find_db(&f.source_col)
                     && !pages.iter().any(|(j, _)| *j == i)
                 {
                     pages.push((i, f));
@@ -806,9 +848,8 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     let col_values = (k > 1 && !pt.values_on_rows).then_some(layout.column_fields.len());
     // The engine shows the Values row and the classic caption row only with field headers on.
     let values_row = layout.column_fields.is_empty()
-        && !compact
-        && pt.show_headers
-        && ((col_values.is_some() && pt.show_values_row) || (k == 1 && pt.classic_layout));
+        && ((col_values.is_some() && pt.values_row.unwrap_or(!compact && pt.show_headers && pt.show_values_row))
+            || (k == 1 && pt.classic_layout && !compact && pt.show_headers));
     let first_data_row = if layout.column_fields.is_empty() {
         1 + usize::from(values_row)
     } else {
@@ -910,7 +951,11 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         let is_page = axis == Some("axisPage");
         // Hidden items; never hide every item (a field needs one visible item).
         let mut hide: Vec<bool> = match filter.and_then(|f| f.selected.as_ref()) {
-            Some(sel) if !(is_page && sel.len() == 1) => labels.iter().map(|l| !sel.iter().any(|x| same(x, l))).collect(),
+            Some(sel) if !(is_page && sel.len() == 1 && only_item(&labels, sel).is_some()) => {
+                let sel: HashSet<String> = sel.iter().map(|x| x.to_lowercase()).collect();
+                let has = |l: &String| sel.contains(&l.to_lowercase());
+                labels.iter().map(|l| !has(&l.plain) && !l.shown.as_ref().is_some_and(has)).collect()
+            }
             _ => vec![false; labels.len()],
         };
         if !hide.is_empty() && hide.iter().all(|h| *h) {
@@ -919,17 +964,17 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         if is_page && hide.iter().any(|h| *h) {
             s.push_str(" multipleItemSelectionAllowed=\"1\"");
         }
-        s.push_str(" showAll=\"0\"");
         let af = axis_field(pt, c, i);
+        let _ = write!(s, " showAll=\"{}\"", u8::from(af.is_some_and(|f| f.show_empty)));
         if let Some(af) = af {
             match af.sort {
                 PivotSort::Asc => s.push_str(" sortType=\"ascending\""),
                 PivotSort::Desc => s.push_str(" sortType=\"descending\""),
                 PivotSort::None => {}
             }
-            if let Some(c) = &af.caption {
-                let _ = write!(s, " name=\"{}\"", esc_attr(c));
-            }
+        }
+        if let Some(c) = af.map_or_else(|| filter.and_then(|f| f.caption.as_ref()), |f| f.caption.as_ref()) {
+            let _ = write!(s, " name=\"{}\"", esc_attr(c));
         }
         let subtotals = af.and_then(|f| f.subtotal).unwrap_or(pt.subtotals);
         if !subtotals {
@@ -938,9 +983,9 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         if !pt.subtotals_top {
             s.push_str(" subtotalTop=\"0\"");
         }
-        if axis.is_some() {
+        if axis.is_some() || filter.is_some() {
             let collapsed: &[String] = af.map(|f| f.collapsed_items.as_slice()).unwrap_or(&[]);
-            let captions: &[(String, String)] = af.map(|f| f.item_captions.as_slice()).unwrap_or(&[]);
+            let captions: &[(String, String)] = af.map(|f| f.item_captions.as_slice()).or(filter.map(|f| f.item_captions.as_slice())).unwrap_or(&[]);
             // Items in display order: the manual order (unlisted items after), else cache order.
             let order = written_order(&labels, af);
             let count = labels.len() + usize::from(subtotals);
@@ -948,14 +993,14 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
             for x in order {
                 let Some(l) = labels.get(x) else { continue };
                 let _ = write!(s, "<item");
-                if let Some((_, n)) = captions.iter().find(|(il, _)| same(il, l)) {
+                if let Some((_, n)) = captions.iter().find(|(il, _)| l.is(il)) {
                     let _ = write!(s, " n=\"{}\"", esc_attr(n));
                 }
                 let _ = write!(s, " x=\"{x}\"");
                 if hide.get(x).copied().unwrap_or(false) {
                     s.push_str(" h=\"1\"");
                 }
-                if collapsed.iter().any(|cl| same(cl, l)) {
+                if collapsed.iter().any(|cl| l.is(cl)) {
                     s.push_str(" sd=\"0\"");
                 }
                 s.push_str("/>");
@@ -996,7 +1041,7 @@ fn write_auto_sort_scope(s: &mut String, pt: &PivotTable, c: &Cache, vals: &[(us
             let Some(j) = c.axis_map.get(base + q).copied().flatten() else { continue };
             let Some(e) = af.sort_scope.iter().find(|e| e.is_of(o)) else { break };
             let labels = c.fields.get(j).map(CField::item_labels).unwrap_or_default();
-            match written_order(&labels, Some(o)).iter().position(|x| labels.get(*x).is_some_and(|l| same(l, &e.item))) {
+            match written_order(&labels, Some(o)).iter().position(|x| labels.get(*x).is_some_and(|l| l.is(&e.item))) {
                 Some(pos) => refs.push((j.to_string(), pos)),
                 None => {
                     refs.truncate(1);
@@ -1012,6 +1057,13 @@ fn write_auto_sort_scope(s: &mut String, pt: &PivotTable, c: &Cache, vals: &[(us
     s.push_str("</references></pivotArea></autoSortScope>");
 }
 
+/// The only item that a filter leaves. Two numbers that look the same are two items.
+fn only_item(labels: &[ItemLabel], selected: &[String]) -> Option<usize> {
+    let [one] = selected else { return None };
+    let mut found = labels.iter().enumerate().filter(|(_, l)| l.is(one)).map(|(x, _)| x);
+    found.next().filter(|_| found.next().is_none())
+}
+
 fn write_page_fields(s: &mut String, c: &Cache, layout: &PivotTableLayout<'_>) {
     if layout.page_fields.is_empty() {
         return;
@@ -1020,9 +1072,7 @@ fn write_page_fields(s: &mut String, c: &Cache, layout: &PivotTableLayout<'_>) {
     for (i, filter) in &layout.page_fields {
         let _ = write!(s, "<pageField fld=\"{i}\"");
         if let Some(selected) = &filter.selected
-            && selected.len() == 1
-            && let Some(one) = selected.first()
-            && let Some(x) = c.fields.get(*i).and_then(|field| field.item_labels().iter().position(|label| same(label, one)))
+            && let Some(x) = c.fields.get(*i).and_then(|field| only_item(&field.item_labels(), selected))
         {
             let _ = write!(s, " item=\"{x}\"");
         }
