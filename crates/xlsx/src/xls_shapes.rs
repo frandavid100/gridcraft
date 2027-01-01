@@ -497,6 +497,7 @@ impl<'a> Reader<'a> {
                     over: true,
                     print: c.print,
                     control: Some(Box::new(control)),
+                    slicer: None,
                 });
                 return;
             }

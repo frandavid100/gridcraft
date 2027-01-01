@@ -1281,6 +1281,7 @@ fn groups_and_diagrams_count_for_the_printed_range() {
         over: false,
         print: true,
         control: None,
+        slicer: None,
     });
     let range = print_range(&wb, &sh).unwrap();
     assert_eq!(range.start, CellRef::new(0, 0));

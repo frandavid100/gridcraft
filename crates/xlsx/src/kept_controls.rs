@@ -120,7 +120,7 @@ fn object(sheet: &Sheet, pr: Option<&El>, shape: Option<&El>, picture: Option<&P
     let field = |name: &str| data.and_then(|d| d.child(name)).map(|e| e.text.trim());
     let off = |v: &str| v.eq_ignore_ascii_case("false") || v == "0";
     let print = pr.and_then(|p| p.attr_bool("print")).unwrap_or(!field("PrintObject").is_some_and(off));
-    let kept = |parts, control| KeptObject { element: 0, anchor, read: anchor, parts, over: true, print, control };
+    let kept = |parts, control| KeptObject { element: 0, anchor, read: anchor, parts, over: true, print, control, slicer: None };
     if let Some(picture) = picture {
         let data = Arc::new(picture.data.to_vec());
         let mime = match mime_for(&picture.name) {

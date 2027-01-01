@@ -32,8 +32,9 @@ pub use features::*;
 pub use macros::*;
 pub use password::PasswordHash;
 pub use preserved::{
-    DroppedPart, GroupPart, KeptControl, KeptControlKind, KeptObject, ObjectSource, Preserved, PreservedChart, PreservedObject, PreservedPart,
-    PreservedPivot, PreservedRel, PreservedSheet, PreservedSlicerCache, PreservedXml, ReadObject, SlicerTarget,
+    DroppedPart, GroupPart, KeptControl, KeptControlKind, KeptObject, KeptSlicer, KeptSlicerItem, KeptSlicerItems, ObjectSource, Preserved,
+    PreservedChart, PreservedObject, PreservedPart, PreservedPivot, PreservedRel, PreservedSheet, PreservedSlicerCache, PreservedXml, ReadObject,
+    SlicerFace, SlicerLook, SlicerTarget,
 };
 pub use python::{PyCode, PyOutput};
 pub use query::{Query, QuerySource, QueryStep, StepOp};

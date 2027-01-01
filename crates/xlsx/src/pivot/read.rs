@@ -108,6 +108,11 @@ impl CachesIn {
         CachesIn { by_id, parsed: HashMap::new(), next_id: 1, connections: HashMap::new() }
     }
 
+    /// The parts of the caches, by their id.
+    pub fn parts(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.by_id.iter().map(|(id, part)| (*id, part.as_str()))
+    }
+
     /// Reads the ids of the workbook's data connections (`xl/connections.xml`), which caches on a
     /// connection or the Data Model name by `connectionId`.
     pub fn read_connections(&mut self, cx: &mut Ctx<'_>, wb_rels: &[crate::package::Rel]) {

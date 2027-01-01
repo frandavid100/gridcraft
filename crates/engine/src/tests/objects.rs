@@ -417,7 +417,7 @@ fn a_copied_sheet_does_not_show_the_slicers_it_has_not() {
     let element = |xml: &str| PreservedXml { slot: "group".into(), xml: xml.into() };
     let kept = |element| {
         let at = Anchor { cell: at("B2"), ..Anchor::default() };
-        KeptObject { element, anchor: at.clone(), read: at, parts: vec![], over: false, print: true, control: None }
+        KeptObject { element, anchor: at.clone(), read: at, parts: vec![], over: false, print: true, control: None, slicer: None }
     };
     let drawing = Preserved { elements: vec![element("<a><slicer name=\"Kind\"/></a>"), element("<a><grpSp/></a>")], ..Preserved::default() };
     let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();

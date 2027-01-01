@@ -210,6 +210,60 @@ pub struct KeptObject {
     pub print: bool,
     /// The form control it is: its parts change with the cells it shows.
     pub control: Option<Box<KeptControl>>,
+    /// The slicer or timeline it is: its parts change with the cells it filters.
+    pub slicer: Option<Box<KeptSlicer>>,
+}
+
+/// What a slicer or a timeline that is only shown shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptSlicer {
+    /// `None` when its header is hidden.
+    pub caption: Option<String>,
+    pub columns: u32,
+    /// The height of its buttons, in pixels.
+    pub row: f32,
+    /// The items scrolled out above.
+    pub start: u32,
+    pub items: KeptSlicerItems,
+    pub look: SlicerLook,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeptSlicerItems {
+    /// The items of a PivotTable's field, as the file has them.
+    Listed(Vec<KeptSlicerItem>),
+    /// The values in a column of a table ([`SlicerTarget::Table`]), which the cells say.
+    Column { target: SlicerTarget, descending: bool },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptSlicerItem {
+    pub value: gridcraft_core::Value,
+    /// The number is a date.
+    pub date: bool,
+    pub chosen: bool,
+    /// Something is left of it with the other filters.
+    pub data: bool,
+}
+
+/// The colours of a slicer, from its style.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlicerLook {
+    pub whole: SlicerFace,
+    /// Its `line` goes under the caption.
+    pub header: SlicerFace,
+    /// The size of the letters in points: of the caption and of the items.
+    pub sizes: [f32; 2],
+    /// Chosen with data, chosen without it, not chosen with data, not chosen without it.
+    pub items: [SlicerFace; 4],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlicerFace {
+    pub fill: Option<crate::Color>,
+    pub line: Option<crate::Color>,
+    pub ink: crate::Color,
+    pub bold: bool,
 }
 
 /// The form controls that are only shown.

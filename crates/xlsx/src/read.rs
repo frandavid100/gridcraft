@@ -740,6 +740,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     kept.groups(&mut cx, &mut wb, groups);
     ranges_in_kept_charts(&mut wb, &chart_names);
     crate::kept_controls::show(&mut wb);
+    let styles_part = find_rel(&wb_rels, "styles").map(|r| r.target.as_str());
+    crate::kept_slicers::show(&mut cx, &mut wb, &pivot_caches, styles_part);
     crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
     remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));

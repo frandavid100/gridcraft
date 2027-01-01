@@ -77,8 +77,8 @@ pub use chart_sheets::{ChartSheet, chart_sheets, with_chart_sheets};
 pub(crate) use edit::{Attrs, edit, set};
 pub use read::{DrawingGroups, KeptKind, KeptReader, link_rels};
 pub use rebase::{SheetKept, rebase_links};
-pub(crate) use slicers::is_slicer_extension;
-pub use slicers::{TableIds, finish_slicers, shows_slicer, slicers_left_out, write_slicers};
+pub use slicers::{TableIds, finish_slicers, shows_slicer, slicer_column, slicers_left_out, write_slicers};
+pub(crate) use slicers::{frames, is_slicer_extension};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{

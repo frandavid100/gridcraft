@@ -1,4 +1,4 @@
-//! Slicers and timelines are not shown, but a save writes them back while what they filter is
+//! Slicers and timelines are only shown, and a save writes them back while what they filter is
 //! still there. Packages are built in code.
 
 use std::collections::BTreeMap;
@@ -233,4 +233,47 @@ fn an_edited_pivot_table_stays_with_its_slicer() {
         items(&table, &["pivotFields", "pivotField", "items"], "item").iter().filter(|i| i.flag("h", false)).map(|i| i.attr_u32("x")).collect();
     let out: Vec<_> = chosen(&slicer).into_iter().filter(|(_, s)| !s).map(|(x, _)| x).collect();
     assert_eq!((hidden.len(), &hidden), (1, &out));
+}
+
+#[test]
+fn what_slicers_show_is_read() {
+    use gridcraft_model::{Color, KeptSlicerItems};
+    let wb = open();
+    let sheet = wb.sheet(1).unwrap();
+    let [kind, amount] = [0, 1].map(|i| sheet.kept_objects[i].slicer.as_deref().unwrap());
+    assert_eq!((kind.caption.as_deref(), kind.columns), (Some("Kind"), 1));
+    let KeptSlicerItems::Listed(items) = &kind.items else { panic!("{:?}", kind.items) };
+    assert_eq!(
+        items.iter().map(|i| (i.value.clone(), i.chosen, i.data)).collect::<Vec<_>>(),
+        [(Value::Text("b".into()), true, true), (Value::Text("a".into()), false, true)]
+    );
+    assert!(matches!(amount.items, KeptSlicerItems::Column { descending: false, .. }));
+    // Without a style of its own, the first light one.
+    assert_eq!(kind.look.items[0].fill, Some(Color::Theme(4, 600)));
+}
+
+#[test]
+fn slicers_have_the_colors_of_their_style() {
+    use gridcraft_model::Color;
+    let mut p = package();
+    let style = r#"<cellXfs count="1"><xf/></cellXfs><dxfs count="1"><dxf><font><b/><sz val="14"/></font><border><bottom style="thin"><color rgb="FF98002E"/></bottom></border></dxf></dxfs><tableStyles count="1"><tableStyle name="Mine" pivot="0" table="0" count="1"><tableStyleElement type="headerRow" dxfId="0"/></tableStyle></tableStyles>"#;
+    let formats = r#"<x14:dxfs count="1"><dxf><font><color rgb="FFFFFFFF"/></font><fill><patternFill patternType="solid"><bgColor rgb="FF00AE9E"/></patternFill></fill></dxf></x14:dxfs>"#;
+    let items = r#"<x14:slicerStyles defaultSlicerStyle="Mine"><x14:slicerStyle name="Mine"><x14:slicerStyleElements><x14:slicerStyleElement type="selectedItemWithData" dxfId="0"/></x14:slicerStyleElements></x14:slicerStyle></x14:slicerStyles>"#;
+    let sheet = format!(
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{style}<extLst><ext uri="{{46F421CA-312F-682f-3DD2-61675219B42D}}" xmlns:x14="{X14}">{formats}</ext><ext uri="{{EB79DEF2-80B8-43e5-95BD-54CBDDF9020C}}" xmlns:x14="{X14}">{items}</ext></extLst></styleSheet>"#
+    );
+    if p.insert("xl/styles.xml".into(), sheet).is_none() {
+        insert(
+            &mut p,
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#,
+        );
+        relate(&mut p, "xl/_rels/workbook.xml.rels", "rId90", &format!("{R}/styles"), "styles.xml");
+    }
+    let wb = read_xlsx(&zipped(&p)).unwrap().0;
+    let look = &wb.sheet(1).unwrap().kept_objects[0].slicer.as_deref().unwrap().look;
+    assert_eq!((look.header.bold, look.header.line, look.sizes), (true, Some(Color::Rgb(0x98_002E)), [14.0, 11.0]));
+    assert_eq!((look.items[0].fill, look.items[0].ink), (Some(Color::Rgb(0x00_AE9E)), Color::Rgb(0xFF_FFFF)));
+    assert_eq!(look.items[2].fill, None);
 }

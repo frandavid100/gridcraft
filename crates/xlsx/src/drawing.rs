@@ -220,7 +220,16 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             Some(source::Hidden::Control) => continue,
             Some(source::Hidden::Object) if whole => {
                 hidden.push((child, n));
-                kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts: vec![], over: false, print: true, control: None });
+                kept.entry(child).or_insert(KeptObject {
+                    element: 0,
+                    anchor,
+                    read: anchor,
+                    parts: vec![],
+                    over: false,
+                    print: true,
+                    control: None,
+                    slicer: None,
+                });
                 stacking.push((child, Stacked::Kept(n)));
                 continue;
             }
@@ -247,7 +256,16 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 Some(group) => group::parts(cx, &rels, &mut keeper, group, &anchor)?,
                 None => vec![],
             };
-            kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts, over: false, print: true, control: None });
+            kept.entry(child).or_insert(KeptObject {
+                element: 0,
+                anchor,
+                read: anchor,
+                parts,
+                over: false,
+                print: true,
+                control: None,
+                slicer: None,
+            });
         }
         for obj in objs {
             match obj.name.as_str() {
@@ -319,11 +337,21 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                             over: false,
                             print: true,
                             control: None,
+                            slicer: None,
                         });
                     } else if gd.child("relIds").is_some() && craft_a.object.name == "xdr:graphicFrame" {
                         groups.push((child, n));
                         let parts = group::diagram(cx, &rels, &craft_a.object, &anchor)?;
-                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts, over: false, print: true, control: None });
+                        kept.entry(child).or_insert(KeptObject {
+                            element: 0,
+                            anchor,
+                            read: anchor,
+                            parts,
+                            over: false,
+                            print: true,
+                            control: None,
+                            slicer: None,
+                        });
                     } else if uri.contains("chartex") || uri.contains("chartEx") {
                         cx.warn(format!("a histogram, waterfall, treemap… chart without its chart part was skipped ({part}, object {n})"));
                     } else {
@@ -345,7 +373,16 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     groups.push((child, n));
                     if craft_a.object.name == "xdr:grpSp" {
                         let parts = group::parts(cx, &rels, &mut keeper, &craft_a.object, &anchor)?;
-                        kept.entry(child).or_insert(KeptObject { element: 0, anchor, read: anchor, parts, over: false, print: true, control: None });
+                        kept.entry(child).or_insert(KeptObject {
+                            element: 0,
+                            anchor,
+                            read: anchor,
+                            parts,
+                            over: false,
+                            print: true,
+                            control: None,
+                            slicer: None,
+                        });
                     }
                 }
                 _ => {}

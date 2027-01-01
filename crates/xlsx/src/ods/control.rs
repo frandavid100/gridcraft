@@ -135,7 +135,16 @@ pub(super) fn read(
         }
         _ => {}
     }
-    Some(Control::Shown(KeptObject { element: KeptObject::NEW, anchor, read: anchor, parts: vec![], over: true, print, control: Some(Box::new(c)) }))
+    Some(Control::Shown(KeptObject {
+        element: KeptObject::NEW,
+        anchor,
+        read: anchor,
+        parts: vec![],
+        over: true,
+        print,
+        control: Some(Box::new(c)),
+        slicer: None,
+    }))
 }
 
 /// The control of a form that has this id.

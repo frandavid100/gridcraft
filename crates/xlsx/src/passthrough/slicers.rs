@@ -1,4 +1,4 @@
-//! Slicers and timelines, which GridCraft doesn't show, kept as they were.
+//! Slicers and timelines, which GridCraft shows but doesn't use, kept as they were.
 //!
 //! A slicer is spread over the package: its cache (`xl/slicerCaches`), which says what it filters
 //! and which items are chosen, belongs to the workbook; the slicer itself (`xl/slicers`), with its
@@ -89,7 +89,7 @@ fn listed(part: &PreservedPart) -> Vec<(String, String)> {
 }
 
 /// The names of the slicers and timelines whose frames are in a kept piece of a drawing.
-pub(super) fn frames(x: &str) -> Vec<String> {
+pub(crate) fn frames(x: &str) -> Vec<String> {
     fn find(e: &xml::El, out: &mut Vec<String>) {
         if matches!(e.name.as_str(), "slicer" | "timeslicer") {
             out.extend(e.attr("name").map(str::to_string));
@@ -159,7 +159,7 @@ impl KeptReader {
             }
         }
         if n > 0 {
-            cx.warn(format!("{n} slicer(s) or timeline(s) are not shown; they are kept for saving as XLSX"));
+            cx.warn(format!("{n} slicer(s) or timeline(s) can be seen but not used; they are kept for saving as XLSX"));
         }
         if !caches.is_empty() {
             let mut p = wb.preserved.as_deref().cloned().unwrap_or_default();
@@ -239,8 +239,8 @@ fn live_pivots(wb: &Workbook, pivots: &crate::pivot::KeptPivots) -> HashSet<(u32
     out
 }
 
-/// The place of a cache's column in its table now.
-fn table_column(wb: &Workbook, filters: &SlicerTarget) -> Option<(u32, usize)> {
+/// The table of a slicer's target, and the place of its column there now.
+pub fn slicer_column(wb: &Workbook, filters: &SlicerTarget) -> Option<(u32, usize)> {
     let SlicerTarget::Table { table, column, index, columns } = filters else { return None };
     let t = wb.sheets.iter().flat_map(|s| &s.tables).find(|t| t.id == *table)?;
     let at = t.columns.iter().position(|c| c.name == *column).or_else(|| (t.columns.len() == *columns).then_some(*index))?;
@@ -254,7 +254,7 @@ pub fn slicers_left_out(wb: &Workbook) -> Vec<String> {
     let pivots = live_pivots(wb, &crate::pivot::KeptPivots::new(wb, crate::FunctionInfo::default().cell_text));
     let gone = |c: &&PreservedSlicerCache| match &c.filters {
         SlicerTarget::Pivots(on) => !on.iter().any(|p| pivots.contains(p)),
-        table => table_column(wb, table).is_none(),
+        table => slicer_column(wb, table).is_none(),
     };
     let gone: HashSet<&str> = p.slicer_caches.iter().filter(gone).map(|c| c.name.as_str()).collect();
     let shown = wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|p| &p.slicers).flat_map(listed);
@@ -268,7 +268,7 @@ pub(super) fn write_caches(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> 
     let mut ids: BTreeMap<Of, Vec<String>> = BTreeMap::new();
     for c in &p.slicer_caches {
         let mut part = c.part.clone();
-        let table = table_column(wb, &c.filters);
+        let table = slicer_column(wb, &c.filters);
         match &c.filters {
             SlicerTarget::Pivots(on) if on.iter().any(|p| pivots.contains(p)) => {
                 if !on.iter().all(|p| pivots.contains(p)) {
