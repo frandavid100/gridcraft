@@ -74,7 +74,7 @@ mod slicers;
 mod write;
 
 pub use chart_sheets::{ChartSheet, chart_sheets, with_chart_sheets};
-pub(crate) use edit::{edit, set};
+pub(crate) use edit::{Attrs, edit, set};
 pub use read::{DrawingGroups, KeptKind, KeptReader, link_rels};
 pub use rebase::{SheetKept, rebase_links};
 pub(crate) use slicers::is_slicer_extension;

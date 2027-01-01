@@ -11,9 +11,9 @@ use crate::package::normalize;
 const MAX_CELLS: usize = 1_000_000;
 
 /// A field of the cache: the name GETPIVOTDATA knows it by and its items.
-struct Field {
-    name: String,
-    items: Vec<(String, Value)>,
+pub(super) struct Field {
+    pub(super) name: String,
+    pub(super) items: Vec<(String, Value)>,
     /// The field whose items it puts in groups made by hand: an item says its group already.
     groups: Option<usize>,
 }
@@ -91,7 +91,7 @@ pub fn kept_cache_is_stale(wb: &Workbook, si: usize, pt: &PivotTable) -> bool {
     cache().unwrap_or(false)
 }
 
-fn fields(cache: &El, dates: DateSystem) -> Vec<Field> {
+pub(super) fn fields(cache: &El, dates: DateSystem) -> Vec<Field> {
     let all: Vec<&El> = cache.child("cacheFields").map(|f| f.kids("cacheField").collect()).unwrap_or_default();
     let name = |f: &El| f.attr("name").unwrap_or("").to_string();
     all.iter()

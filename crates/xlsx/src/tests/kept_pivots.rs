@@ -167,6 +167,77 @@ fn an_edited_pivot_table_is_saved_from_the_model_and_the_other_as_it_was() {
     assert!(text(&saved, CACHE).is_none() && text(&saved, second).is_none());
 }
 
+#[test]
+fn an_edited_pivot_table_keeps_what_the_model_has_not() {
+    let mut parts = parts(RANGE);
+    let part = "xl/pivotTables/pivotTable1.xml";
+    let area = |attrs: &str, items: &str| {
+        format!(
+            r#"<format dxfId="1"><pivotArea {attrs} fieldPosition="0"><references count="1"><reference field="0" count="1" selected="0">{items}</reference></references></pivotArea></format>"#
+        )
+    };
+    // Of "a", which is the second of the list, and of the button of the field.
+    let formats = area(r#"dataOnly="0" labelOnly="1""#, r#"<x v="1"/>"#)
+        + r#"<format dxfId="0"><pivotArea field="0" type="button" axis="axisRow" fieldPosition="0"/></format>"#;
+    let x = parts.get_mut(part).unwrap();
+    *x = x
+        .replace("<pivotTableStyleInfo", &format!(r#"<formats count="2">{formats}</formats><pivotTableStyleInfo"#))
+        .replace(r#"showRowStripes="0""#, r#"showRowStripes="1""#)
+        .replace(r#"cacheId="7""#, r#"cacheId="7" showError="1" errorCaption="-""#)
+        .replace(r#"dataField="1""#, r#"dataField="1" includeNewItemsInFilter="1""#);
+    parts.get_mut("[Content_Types].xml").map(|x| {
+        let ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
+        *x = x.replace("</Types>", &format!(r#"<Override PartName="/xl/styles.xml" ContentType="{ct}"/></Types>"#));
+    });
+    parts.get_mut("xl/_rels/workbook.xml.rels").map(|x| {
+        *x = x.replace("</Relationships>", &format!(r#"<Relationship Id="rId9" Type="{NS_R}/styles" Target="styles.xml"/></Relationships>"#));
+    });
+    parts.insert(
+        "xl/styles.xml".into(),
+        format!(r#"<styleSheet xmlns="{NS}"><dxfs count="2"><dxf><font><i/></font></dxf><dxf><font><b/></font></dxf></dxfs></styleSheet>"#),
+    );
+    let (mut wb, _) = read_xlsx(&zipped(&parts)).unwrap();
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.grand_totals_rows = false;
+    pivot.rows[0].item_order = vec!["a".into(), "b".into()];
+    let edited = |wb: &Workbook| {
+        let saved = write_xlsx(wb).unwrap();
+        let all = ["xl/pivotTables/pivotTable1.xml", "xl/pivotTables/pivotTable2.xml"].map(|p| tree(&text(&saved, p).unwrap()));
+        let table = all.into_iter().find(|t| t.attr("name") == Some("One")).unwrap();
+        let fonts = tree(&text(&saved, "xl/styles.xml").unwrap());
+        let fonts: Vec<String> = fonts.child("dxfs").unwrap().kids("dxf").map(|d| d.child("font").unwrap().children[0].name.clone()).collect();
+        let formats: Vec<(String, Option<String>)> = table
+            .child("formats")
+            .into_iter()
+            .flat_map(|f| f.kids("format"))
+            .map(|f| {
+                let item = f.path(&["pivotArea", "references", "reference", "x"]).and_then(|x| x.attr("v")).map(str::to_string);
+                (fonts[f.attr_u32("dxfId").unwrap() as usize].clone(), item)
+            })
+            .collect();
+        (table, formats)
+    };
+    let (table, formats) = edited(&wb);
+    // "a" is now the first.
+    assert_eq!(formats, [("b".to_string(), Some("0".to_string())), ("i".to_string(), None)]);
+    assert_eq!((table.attr("showError"), table.attr("errorCaption")), (Some("1"), Some("-")));
+    assert_eq!(table.child("pivotTableStyleInfo").unwrap().attr("showRowStripes"), Some("1"));
+    assert_eq!(table.child("pivotFields").unwrap().children[1].attr("includeNewItemsInFilter"), Some("1"));
+    // The format of an item that is gone goes with it, and isn't of all of them.
+    wb.sheet_mut(0).unwrap().set_value(CellRef::parse("A3").unwrap(), Value::text("c"));
+    assert_eq!(edited(&wb).1, [("i".to_string(), None)]);
+}
+
+#[test]
+fn an_edited_pivot_table_without_its_source_is_saved_as_it_was() {
+    let (mut wb, parts) = open(RANGE);
+    wb.sheet_mut(1).unwrap().pivots[0].grand_totals_rows = false;
+    wb.sheet_mut(1).unwrap().pivots[0].source = "Gone!A1:B3".into();
+    let saved = write_xlsx(&wb).unwrap();
+    let part = "xl/pivotTables/pivotTable1.xml";
+    assert_eq!(tree(&text(&saved, part).unwrap()), tree(&parts[part]));
+}
+
 /// The place in the report, the value field and the items of each of its value cells.
 fn cells(wb: &Workbook) -> Option<Vec<(u32, u32, String, Vec<(String, Value)>)>> {
     let pt = &wb.sheet(1)?.pivots[0];

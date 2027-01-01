@@ -1,3 +1,4 @@
+use super::carry::{self, Original};
 use super::names::{cache_names, cached_texts};
 use super::*;
 
@@ -52,20 +53,20 @@ impl Stats {
 }
 
 /// Date grouping of a cache field.
-struct Group {
-    by: PivotDateGroup,
+pub(super) struct Group {
+    pub(super) by: PivotDateGroup,
     /// The database field the grouping applies to.
-    base: usize,
+    pub(super) base: usize,
     /// The next (coarser) grouping field of the same base.
     par: Option<usize>,
     start: f64,
     end: f64,
     /// Group item captions, including the `<start` and `>end` items.
-    items: Vec<String>,
+    pub(super) items: Vec<String>,
 }
 
-struct CField {
-    name: String,
+pub(super) struct CField {
+    pub(super) name: String,
     /// Column offset in the source (database fields only).
     col: Option<u32>,
     stats: Stats,
@@ -75,14 +76,14 @@ struct CField {
     shown: Vec<String>,
     index: HashMap<Key, u32>,
     itemized: bool,
-    group: Option<Group>,
+    pub(super) group: Option<Group>,
     /// A calculated field's formula (without `=`); such fields aren't database fields.
     formula: Option<String>,
 }
 
 impl CField {
     /// Item captions the PivotTable's `<item x>` indices refer to.
-    fn item_labels(&self) -> Vec<ItemLabel> {
+    pub(super) fn item_labels(&self) -> Vec<ItemLabel> {
         match &self.group {
             Some(g) => g.items.iter().map(|i| ItemLabel { plain: i.clone(), shown: None }).collect(),
             None => self.items.iter().zip(&self.shown).map(|(v, s)| ItemLabel { plain: label(v), shown: v.is_number().then(|| s.clone()) }).collect(),
@@ -91,8 +92,8 @@ impl CField {
 }
 
 /// The names of an item: a definition can call a number as it is or as the field shows it.
-struct ItemLabel {
-    plain: String,
+pub(super) struct ItemLabel {
+    pub(super) plain: String,
     shown: Option<String>,
 }
 
@@ -103,8 +104,8 @@ impl ItemLabel {
 }
 
 /// A cache built from a PivotTable's source.
-struct Cache {
-    fields: Vec<CField>,
+pub(super) struct Cache {
+    pub(super) fields: Vec<CField>,
     /// Pivot field → cache field, by the pivot field's position in rows, then columns.
     axis_map: Vec<Option<usize>>,
     source_xml: String,
@@ -134,6 +135,8 @@ struct Pending {
     idx: usize,
     cache_id: u32,
     cache: Cache,
+    /// What the file had, when it was edited.
+    original: Option<Original>,
 }
 
 impl PivotWriter {
@@ -165,7 +168,9 @@ impl PivotWriter {
                 crate::passthrough::write_kept_pivot(part, rels, out);
                 continue;
             }
+            let read = sheet.preserved.as_deref().and_then(|p| p.pivots.iter().find(|k| k.table.id == pt.id));
             let Some(cache) = build_cache(wb, pt, si, out.functions.cell_text) else { continue };
+            let original = read.and_then(|k| Original::new(wb, k, |style| crate::styles::dxf_id(&mut out.dxfs, style)));
             let n = self.caches.len() as u32 + 1;
             // A kept data-model PivotTable already owns names in `xl/pivotCache/`, so the name is
             // claimed through the kept content's table rather than numbered blindly.
@@ -187,6 +192,7 @@ impl PivotWriter {
             // no distinct count), so such a PivotTable opens showing the values on the sheet.
             let refresh_on_load = !pt.values.iter().any(|v| v.func == PivotFunc::DistinctCount);
             let xml = cache_xml(&cache, rec_rid.as_deref(), wb.date_system, refresh_on_load);
+            let xml = carry::with_cache_options(xml, wb, read);
             out.part(&cache_part, Some(CT_PIVOT_CACHE_DEF), xml.into_bytes());
             self.caches.push((cache_id, format!("pivotCache/{cache_file}")));
             self.tables += 1;
@@ -196,7 +202,7 @@ impl PivotWriter {
             let mut tr = Rels::default();
             tr.add("pivotCacheDefinition", &format!("../pivotCache/{cache_file}"));
             out.part(&crate::passthrough::rels_part_name(&table_part), None, tr.xml().into_bytes());
-            self.pending.push(Pending { part: table_part, sheet: si, idx, cache_id, cache });
+            self.pending.push(Pending { part: table_part, sheet: si, idx, cache_id, cache, original });
         }
     }
 
@@ -220,6 +226,11 @@ impl PivotWriter {
     pub fn number_formats(&self, wb: &Workbook) -> Vec<String> {
         let mut v = Vec::new();
         for p in &self.pending {
+            for (_, code) in p.original.iter().flat_map(|o| &o.num_fmts) {
+                if !v.contains(code) {
+                    v.push(code.clone());
+                }
+            }
             if let Some(pt) = wb.sheet(p.sheet).and_then(|s| s.pivots.get(p.idx)) {
                 let fields = pt.rows.iter().chain(pt.columns.iter()).filter_map(|f| f.number_format.as_ref());
                 for f in pt.values.iter().filter_map(|v| v.number_format.as_ref()).chain(fields) {
@@ -237,6 +248,10 @@ impl PivotWriter {
         for p in self.pending {
             let Some(pt) = wb.sheet(p.sheet).and_then(|s| s.pivots.get(p.idx)) else { continue };
             let xml = table_xml(pt, p.idx, p.cache_id, &p.cache, fmt_id);
+            let xml = match &p.original {
+                Some(original) => original.carry(xml, &p.cache, fmt_id),
+                None => xml,
+            };
             out.part(&p.part, Some(CT_PIVOT_TABLE), xml.into_bytes());
         }
     }

@@ -87,7 +87,12 @@ impl KeptPivots {
         for (si, sheet) in wb.sheets.iter().enumerate() {
             let Some(p) = sheet.preserved.as_deref() else { continue };
             for (i, pt) in sheet.pivots.iter().enumerate() {
-                let Some(k) = p.pivots.iter().find(|k| k.table.id == pt.id && same_report(k, pt)) else { continue };
+                let Some(k) = p.pivots.iter().find(|k| k.table.id == pt.id) else { continue };
+                // One that changed can't be written from the model without its source: better as it
+                // was than lost.
+                if !same_report(k, pt) && resolve_source(wb, &pt.source, si, 0).is_some() {
+                    continue;
+                }
                 let cache = normalize(&k.cache);
                 if !has(&cache) {
                     continue;

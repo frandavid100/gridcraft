@@ -46,6 +46,7 @@ use crate::write::{NS_MAIN, NS_REL, Out, Rels, XML_DECL, abs_range};
 use crate::xml::{El, esc_attr};
 use crate::{CellText, IoError};
 
+mod carry;
 mod kept;
 mod names;
 mod read;
