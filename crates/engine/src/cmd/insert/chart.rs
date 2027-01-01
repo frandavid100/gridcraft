@@ -468,6 +468,10 @@ pub(super) fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let by_rows = !by_rows;
         let series = series_from_range(ssh, r, by_rows);
+        // As many as a chart can have, in Excel too.
+        if series.len() > crate::chart_data::MAX_SERIES as usize {
+            return Err(bad("chart.switchRowColumn", "range too large for a chart"));
+        }
         if let Some(c) = cx.sheet_mut(si)?.charts.get_mut(ci) {
             c.source.get_or_insert(src);
             c.by_rows = by_rows;
