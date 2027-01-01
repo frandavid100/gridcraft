@@ -30,7 +30,7 @@ fn link(range: [u16; 4], url: Option<&str>, place: &str) -> Vec<u8> {
     rec(0x01B8, &v)
 }
 
-fn book(body: &[u8]) -> Vec<u8> {
+pub(super) fn book(body: &[u8]) -> Vec<u8> {
     let bof = |kind: u16| rec(0x0809, &cat(&[&u16s(&[0x0600, kind, 0x0DBB, 0x07CC]), &[0; 8]]));
     let font = |bold: u16, name: &str| rec(0x0031, &cat(&[&u16s(&[200, 0, 0x7FFF, bold, 0]), &[0, 0, 0, 0, name.len() as u8, 0], name.as_bytes()]));
     let eof = rec(0x000A, &[]);
