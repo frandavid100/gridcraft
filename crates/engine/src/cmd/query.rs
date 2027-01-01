@@ -54,7 +54,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Query",
             [],
             None,
-            "{name, source?, steps?: [{op, …}], newName?, description?, inRefreshAll?, refresh?: bool (default: when the source or the steps change)} → {query, …}",
+            "{name, source?, steps?: [{op, …}], newName?, description?, inRefreshAll?, restoreColumns?: bool (bring back the columns deleted from the table that the steps give), refresh?: bool (default: when the source or the steps change)} → {query, …}",
             has_doc,
             change
         ),
@@ -591,8 +591,14 @@ fn change(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(b) = bool_param(p, "inRefreshAll") {
         q.refresh.in_refresh_all = b;
     }
+    let restore = bool_param(p, "restoreColumns").unwrap_or(false) && !q.load.removed.is_empty();
+    if restore {
+        // As if the table had never had them.
+        let gone = std::mem::take(&mut q.load.removed);
+        q.load.columns.retain(|c| !gone.iter().any(|g| g.to_lowercase() == c.to_lowercase()));
+    }
     q.excel = false;
-    let run = bool_param(p, "refresh").unwrap_or(q.source != old.source || q.steps != old.steps);
+    let run = bool_param(p, "refresh").unwrap_or(restore || q.source != old.source || q.steps != old.steps);
     save(s, Some(qi), q, run)
 }
 

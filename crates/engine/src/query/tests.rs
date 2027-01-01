@@ -751,6 +751,8 @@ fn a_value_that_cant_be_read_is_left_empty_and_a_deleted_column_stays_out() {
     run(&mut s, "home.deleteColumns", json!({"range": "B:B"}));
     let again = run(&mut s, "query.refresh", json!({"name": "q"}));
     assert_eq!((&again["range"], cell(&s, "Sheet1", "B1")), (&json!("A1:B3"), Value::text("C")));
+    let back = run(&mut s, "query.edit", json!({"name": "q", "restoreColumns": true}));
+    assert_eq!((&back["range"], cell(&s, "Sheet1", "C1")), (&json!("A1:C3"), Value::text("B")));
 }
 
 #[test]
