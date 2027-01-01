@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+use gridcraft_formula::{BinOp, Expr};
+
 use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
 use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
@@ -186,10 +188,35 @@ fn marked_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
     range.map(|(a, b)| RangeRef::new(a, b))
 }
 
+/// The ranges of a print area that is more than one range (several, or a table), each printed on
+/// its own pages.
+fn print_areas(wb: &Workbook, si: usize) -> Vec<RangeRef> {
+    let mut areas = Vec::new();
+    let mut pending: Vec<Expr> = wb.print_area_name(si).and_then(|n| gridcraft_formula::parse_name(&n.formula).ok()).into_iter().collect();
+    while let Some(e) = pending.pop() {
+        match e {
+            Expr::Paren(x) => pending.push(*x),
+            Expr::Binary(BinOp::Union, a, b) => pending.extend([*b, *a]),
+            Expr::Struct(s) => {
+                let found = gridcraft_calc::eval::resolve_struct(wb, si, CellRef::new(0, 0), &s);
+                areas.extend(found.ok().filter(|a| a.sheet == si).map(|a| a.range));
+            }
+            e => {
+                let found = wb.reference_areas(si, &gridcraft_formula::print(&e));
+                areas.extend(found.into_iter().flatten().filter(|(on, _)| *on == si).map(|(_, r)| r));
+            }
+        }
+    }
+    areas
+}
+
 /// The range a sheet prints: its print area, else from A1 to its last cell with something to see,
 /// grown to cover drawing objects that print. `None` when there is nothing to print.
 pub fn print_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
+        return Some(trim_full(wb, sh, a));
+    }
+    if let Some(a) = wb.sheet_index(&sh.name).and_then(|si| print_areas(wb, si).first().copied()) {
         return Some(trim_full(wb, sh, a));
     }
     // Excel leaves the empty rows and columns before the first cell on the paper.
@@ -227,7 +254,7 @@ pub fn print_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
 /// A print area set by the user is kept as it is.
 fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> RangeRef {
     let last = r.end.col;
-    if sh.print.print_area.is_some() || sh.show_formulas || last + 1 >= MAX_COLS {
+    if sh.print.print_area.is_some() || !print_areas(wb, si).is_empty() || sh.show_formulas || last + 1 >= MAX_COLS {
         return r;
     }
     let mut cf = crate::cf::CfCache::new();
@@ -537,8 +564,8 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
         if pages >= MAX_PAGES {
             break;
         }
-        let areas: Vec<Option<RangeRef>> =
-            if si == wb.active_sheet() && !opts.ranges.is_empty() { opts.ranges.iter().copied().map(Some).collect() } else { vec![None] };
+        let several = if si == wb.active_sheet() && !opts.ranges.is_empty() { opts.ranges.clone() } else { print_areas(wb, si) };
+        let areas: Vec<Option<RangeRef>> = if several.is_empty() { vec![None] } else { several.into_iter().map(Some).collect() };
         if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(wb, s).is_none()) {
             continue;
         }

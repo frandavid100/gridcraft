@@ -654,6 +654,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 {
                     if lname == "_xlnm.print_area" {
                         sheet.print.print_area = parse_print_area(text);
+                        defined.extend(print_area_name(si, text));
                     } else {
                         let (rows, cols) = parse_print_titles(text);
                         sheet.print.title_rows = rows;
@@ -768,6 +769,22 @@ pub fn parse_print_area(text: &str) -> Option<RangeRef> {
     let first = *gridcraft_core::split_areas(text).first()?;
     let r = strip_sheet(first.trim()).replace('$', "");
     RangeRef::parse(&r)
+}
+
+/// The name to keep for a print area that one range can't say: several ranges, or a table. Ranges
+/// that are gone are left out.
+pub(crate) fn print_area_name(sheet: usize, text: &str) -> Option<DefinedName> {
+    let text = text.trim().trim_start_matches('=');
+    let gone = |a: &str| a.is_empty() || a.starts_with('#') || a.ends_with("#REF!");
+    let areas: Vec<&str> = gridcraft_core::split_areas(text).into_iter().map(str::trim).filter(|a| !gone(a)).collect();
+    let plain = areas.len() <= 1 && areas.iter().all(|a| parse_print_area(a).is_some());
+    (!plain && !areas.is_empty()).then(|| DefinedName {
+        name: gridcraft_model::PRINT_AREA_NAME.into(),
+        scope: Some(sheet),
+        formula: crate::fmla::from_file(&areas.join(",")),
+        comment: String::new(),
+        hidden: true,
+    })
 }
 
 /// A print-titles span: the first and last row (or column) repeated on each page.

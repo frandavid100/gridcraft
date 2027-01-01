@@ -652,11 +652,15 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
         {
             continue;
         }
+        let print_area = n.name.eq_ignore_ascii_case(gridcraft_model::PRINT_AREA_NAME);
+        if print_area && n.scope.is_none_or(|sc| wb.print_area_name(sc).is_none()) {
+            continue;
+        }
         let _ = write!(names, "<definedName name=\"{}\"", esc_attr(&n.name));
         if let Some(sc) = n.scope {
             let _ = write!(names, " localSheetId=\"{}\"", kept.file_index(sc));
         }
-        if n.hidden {
+        if n.hidden && !print_area {
             names.push_str(" hidden=\"1\"");
         }
         if !n.comment.is_empty() {
@@ -674,7 +678,7 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
     }
     for (i, sheet) in wb.sheets.iter().enumerate() {
         let q = quote_sheet(&sheet.name);
-        if let Some(pa) = &sheet.print.print_area {
+        if let Some(pa) = sheet.print.print_area.as_ref().filter(|_| wb.print_area_name(i).is_none()) {
             let _ = write!(
                 names,
                 "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"{}\">{}!{}</definedName>",

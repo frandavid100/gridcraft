@@ -725,6 +725,9 @@ fn reference_name(formula: &str) -> Option<String> {
     }
 }
 
+/// The defined name of a sheet's print area in a file.
+pub const PRINT_AREA_NAME: &str = "_xlnm.Print_Area";
+
 impl Workbook {
     /// Rewrites every reference the workbook holds with `f`, given where each is held, in one
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
@@ -1038,6 +1041,25 @@ impl Workbook {
     /// Its indexed twin is `NameIndex::find` in the calc crate, which must find the same name.
     pub fn name(&self, name: &str, sheet: usize) -> Option<&DefinedName> {
         self.names.get(self.name_position(name, sheet)?)
+    }
+    /// The print area of sheet `sheet` when it is more than the one range of its print settings
+    /// (several ranges, or a table): the defined name kept for it. A print area set since is the
+    /// one that counts.
+    pub fn print_area_name(&self, sheet: usize) -> Option<&DefinedName> {
+        let name = self.names.iter().find(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(PRINT_AREA_NAME))?;
+        let Some(area) = self.sheet(sheet)?.print.print_area else { return Some(name) };
+        let mut e = gridcraft_formula::parse_name(&name.formula).ok()?;
+        while let Expr::Binary(BinOp::Union, first, _) | Expr::Paren(first) = e {
+            e = *first;
+        }
+        matches!(e, Expr::Ref(r) if r.range() == area).then_some(name)
+    }
+    /// Takes away the name kept for a print area of several ranges, as when another one is set.
+    pub fn drop_print_area_name(&mut self, sheet: usize) {
+        let kept = |n: &DefinedName| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(PRINT_AREA_NAME);
+        if self.names.iter().any(kept) {
+            self.names_mut().retain(|n| !kept(n));
+        }
     }
     /// Where in `names` [`Workbook::name`] finds `name` seen from `sheet`.
     pub fn name_position(&self, name: &str, sheet: usize) -> Option<usize> {

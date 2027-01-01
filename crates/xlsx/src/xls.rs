@@ -141,6 +141,11 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
         comment: String::new(),
         hidden: n.hidden,
     }));
+    let areas = book.sheets.iter().enumerate().filter_map(|(i, s)| crate::read::print_area_name(i, s.print_area.as_deref()?));
+    let areas: Vec<DefinedName> = areas.collect();
+    if !areas.is_empty() {
+        wb.names_mut().extend(areas);
+    }
     // Every .xls formula is a legacy (pre-dynamic-array) one: read with Excel's implicit `@`, like
     // an .xlsx formula without `cm`. Ctrl+Shift+Enter arrays are read as they are.
     let legacy = wb.sheets.iter().enumerate().map(|(si, s)| (si, legacy_cells(s))).collect();

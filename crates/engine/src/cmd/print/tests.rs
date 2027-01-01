@@ -2567,3 +2567,29 @@ fn justified_text_wraps_and_reaches_both_edges() {
     assert!(contains(&pdf, "(alpha) Tj") && contains(&pdf, "(beta) Tj"));
     assert!(!contains(&pdf, "(alpha beta gamma delta) Tj"));
 }
+
+/// Each range of a print area prints on its own pages and follows the rows put in before it.
+#[test]
+fn a_print_area_of_several_ranges_prints_them_all() {
+    let mut s = s();
+    let name = |formula: &str| gridcraft_model::DefinedName {
+        name: gridcraft_model::PRINT_AREA_NAME.into(),
+        scope: Some(0),
+        formula: formula.into(),
+        comment: String::new(),
+        hidden: true,
+    };
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(0).unwrap().print.print_area = RangeRef::parse("A1:B5");
+    wb.names_mut().push(name("Sheet1!$A$1:$B$5,Sheet1!$D$3:$E$9"));
+    let areas = |s: &Session| layouts(&s.doc().unwrap().wb, &PrintOptions::default()).iter().map(|l| l.area.a1()).collect::<Vec<_>>();
+    assert_eq!(areas(&s), ["A1:B5", "D3:E9"]);
+    s.execute("home.insertRows", json!({"range": "2:2"})).unwrap();
+    assert_eq!(areas(&s), ["A1:B6", "D4:E10"]);
+    s.execute("pageLayout.printArea", json!({"range": "A1:C3"})).unwrap();
+    assert_eq!(areas(&s), ["A1:C3"]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(areas(&s), ["A1:B6", "D4:E10"]);
+    s.execute("pageLayout.printArea", json!({"clear": true})).unwrap();
+    assert!(s.doc().unwrap().wb.print_area_name(0).is_none());
+}

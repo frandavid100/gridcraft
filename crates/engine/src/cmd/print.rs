@@ -470,6 +470,9 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
     let footer = str_param(p, "footer").map(|t| t.chars().take(255).collect::<String>());
     let flags = [("centerH", 0usize), ("centerV", 1), ("gridlines", 2), ("headings", 3), ("excluded", 4)].map(|(k, i)| (i, bool_param(p, k)));
     edit(s, |cx| {
+        if print_area.is_some() {
+            cx.wb.drop_print_area_name(si);
+        }
         let pr = &mut cx.sheet_mut(si)?.print;
         if let Some(o) = orientation {
             pr.orientation = o;
