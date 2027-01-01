@@ -819,7 +819,18 @@ fn wrapped_line_count(line: &str, width: f32, mut word_w: impl FnMut(&str) -> f3
     lines
 }
 
-/// Recomputes an automatic row height from its content: the largest font, and wrapped text.
+/// The pixels a row needs for text turned `rotation` degrees, or with its letters stacked (255).
+fn turned_height(text: &str, rotation: i16, size: f32, mut width: impl FnMut(&str) -> f32) -> f32 {
+    let line = size * 96.0 / 72.0 * 1.22;
+    let text = text.replace(['\r', '\n'], "");
+    if rotation == 255 {
+        return (line * text.chars().count() as f32 + 5.0).ceil();
+    }
+    let (sin, cos) = f32::from(rotation.clamp(-90, 90)).abs().to_radians().sin_cos();
+    (width(&text) * sin + line * cos + 5.0).ceil()
+}
+
+/// Recomputes an automatic row height from its content: the largest font, wrapped and turned text.
 /// Rows with a user-set height keep it.
 ///
 /// Line breaks in a cell's text count only when the cell wraps, as in Excel: with Wrap Text off
@@ -926,7 +937,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     // Fast path: rows of default-size, unwrapped content keep the default height.
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
-        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wraps()
+        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wraps() && st.align.rotation == 0
     });
     if plain {
         if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
@@ -966,6 +977,12 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         // already fits a bigger font (21pt rows for 16pt text) would otherwise scale it twice.
         let line = (size * 1.8).round().max(gridcraft_model::DEFAULT_ROW_HEIGHT * size / gridcraft_model::DEFAULT_FONT_SIZE);
         let mut lines = 1.0f32;
+        if st.align.rotation != 0 && (!cell.value.is_empty() || cell.formula.is_some()) {
+            let text = crate::display::cell_text(wb, sh, at);
+            let tall = turned_height(&text, st.align.rotation, size, |line| widths.of(line, cell.style, &st.font));
+            need = need.max(tall.max(line).min(546.0));
+            continue;
+        }
         if !cell.value.is_empty() || cell.formula.is_some() {
             // Each explicit line break starts a new line, and the column width can fold it further.
             if st.align.wraps() && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
@@ -1008,6 +1025,36 @@ impl Ctx<'_> {
     }
     pub fn touch(&mut self, sheet: usize, c: CellRef) {
         self.changed.push((sheet, c));
+    }
+}
+
+#[cfg(test)]
+mod turned_text_tests {
+    use serde_json::json;
+
+    /// Excel makes an automatic row as tall as its turned text, and keeps it when another cell of the row changes.
+    #[test]
+    fn a_row_grows_for_turned_text() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["A long header"]]})).unwrap();
+        let height = |s: &crate::Session| s.doc().unwrap().wb.sheets[0].row_height(0);
+        let flat = height(&s);
+        let mut turn = |s: &mut crate::Session, angle: serde_json::Value| {
+            s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
+            height(s)
+        };
+        let slanted = turn(&mut s, json!(45));
+        let up = turn(&mut s, json!("up"));
+        assert!(flat < slanted && slanted < up, "{flat} {slanted} {up}");
+        assert_eq!(turn(&mut s, json!("down")), up);
+        assert!(turn(&mut s, json!("vertical")) > up, "one letter per line");
+        turn(&mut s, json!("up"));
+        s.execute("cell.set", json!({"cell": "C1", "input": "1"})).unwrap();
+        assert_eq!(height(&s), up);
+        assert_eq!(turn(&mut s, json!(0)), flat);
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 20})).unwrap();
+        assert_eq!(turn(&mut s, json!("up")), 20.0, "a height set by hand stays");
     }
 }
 
