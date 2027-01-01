@@ -64,11 +64,14 @@ pub(super) struct Intervals<T> {
     max_end: Vec<u32>,
     /// Inserted since the last merge.
     pending: BTreeSet<(u32, u32, T)>,
+    /// Inserted while the graph is built, when nothing is queried: merged by the next
+    /// [`Intervals::settle`], which building ends with.
+    bulk: Vec<(u32, u32, T)>,
 }
 
 impl<T> Default for Intervals<T> {
     fn default() -> Self {
-        Intervals { items: Vec::new(), dead: Vec::new(), dead_count: 0, max_end: Vec::new(), pending: BTreeSet::new() }
+        Intervals { items: Vec::new(), dead: Vec::new(), dead_count: 0, max_end: Vec::new(), pending: BTreeSet::new(), bulk: Vec::new() }
     }
 }
 
@@ -107,13 +110,14 @@ impl<T: Copy + Ord> Intervals<T> {
 
     /// Merges pending insertions and drops dead entries when there are enough of them.
     pub(super) fn settle(&mut self) {
-        if self.pending.len() <= PENDING && self.dead_count <= (self.items.len() / 2).max(PENDING) {
+        if self.bulk.is_empty() && self.pending.len() <= PENDING && self.dead_count <= (self.items.len() / 2).max(PENDING) {
             return;
         }
-        let mut all: Vec<(u32, u32, T)> = Vec::with_capacity(self.items.len() - self.dead_count + self.pending.len());
+        let mut all: Vec<(u32, u32, T)> = Vec::with_capacity(self.items.len() - self.dead_count + self.pending.len() + self.bulk.len());
         all.extend(self.items.iter().zip(&self.dead).filter(|(_, d)| !**d).map(|(it, _)| *it));
         all.extend(std::mem::take(&mut self.pending));
-        // Two sorted runs: the stable sort merges them in linear time.
+        all.append(&mut std::mem::take(&mut self.bulk));
+        // Sorted runs: the stable sort merges them in linear time.
         all.sort();
         all.dedup();
         let size = all.len().next_power_of_two();
@@ -315,6 +319,27 @@ impl Graph {
         wide.sort_unstable_by_key(|(s, r)| (*s, r.start, r.end));
         wide.dedup();
         (cells, cols, wide)
+    }
+
+    /// [`Graph::insert`] of a formula the graph does not have yet, while it is built: queries
+    /// do not see its ranges until [`Graph::settle`].
+    pub(super) fn add(&mut self, k: Key, node: Node) {
+        let (cells, cols, wide) = Self::entries(&node.areas);
+        for c in cells {
+            self.cell_deps.entry(c).and_modify(|v| v.insert(k)).or_insert(Readers::One(k));
+        }
+        for (s, c, r0, r1) in cols {
+            self.col_deps.entry((s, c)).or_default().bulk.push((r0, r1, k));
+            self.unsettled_cols.insert((s, c));
+        }
+        for (s, r) in wide {
+            self.wide_deps.entry(s).or_default().bulk.push((r.start.row, r.end.row, (r.start.col, r.end.col, k)));
+            self.unsettled_wide.insert(s);
+        }
+        if node.dynamic {
+            self.dynamic.insert(k);
+        }
+        self.nodes.insert(k, node);
     }
 
     pub(super) fn insert(&mut self, k: Key, node: Node) {

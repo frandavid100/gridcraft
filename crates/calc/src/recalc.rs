@@ -313,6 +313,12 @@ impl Calc {
 
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
+        self.rebuild_listing(wb);
+    }
+
+    /// [`Self::rebuild`], returning the formulas of the graph as they lie in the sheets, which is
+    /// the order they are calculated in.
+    fn rebuild_listing(&mut self, wb: &Workbook) -> Vec<Key> {
         self.keep_saved_formulas(wb);
         self.graph = Graph::default();
         self.iterative = wb.calc.iterative;
@@ -320,27 +326,32 @@ impl Calc {
         self.spill_errors.clear();
         let mut names = NameCache::default();
         self.name_charges.clear();
-        self.graph.reserve(wb.sheets.iter().flat_map(|s| s.cells.iter()).filter(|(_, c)| c.formula.is_some()).count());
+        let count = wb.sheets.iter().flat_map(|s| s.cells.iter()).filter(|(_, c)| c.formula.is_some()).count();
+        self.graph.reserve(count);
+        let mut all = Vec::with_capacity(count);
         for (si, sheet) in wb.sheets.iter().enumerate() {
             for (c, cell) in sheet.cells.iter() {
                 if cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some((areas, dynamic)) = self.resolve_charged(&mut names, wb, (si, c), cell.formula.as_deref()) {
-                    self.graph.insert((si, c), Node { areas, dynamic });
+                    self.graph.add((si, c), Node { areas, dynamic });
+                    all.push((si, c));
                     if cell.value == Value::Error(CellError::Circ) {
                         circ.push((si, c));
                     }
                 } else if cell.py.is_some() {
                     // A Python cell lays out its kept result, so it is calculated like a formula
                     // that reads nothing: its spill is blocked and unblocked like a formula's.
-                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false });
+                    self.graph.add((si, c), Node { areas: Vec::new(), dynamic: false });
+                    all.push((si, c));
                 }
             }
         }
         self.graph.settle();
         self.name_areas = names.stored();
         self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
+        all
     }
 
     /// [`Self::rebuild`] after `wb` took the place of `before`, the workbook the graph is of (undo
@@ -552,7 +563,7 @@ impl Calc {
     }
 
     fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
-        self.rebuild(wb);
+        let all = self.rebuild_listing(wb);
         // The layout the sheets hold now decides who keeps cells two arrays both want.
         // (A Python cell that holds a spill counts too, as it does in the incremental pass.)
         let mut areas: HashMap<Key, RangeRef> = HashMap::default();
@@ -578,7 +589,6 @@ impl Calc {
             }
         }
         self.find_stale(wb, &[], &[]);
-        let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.standing = Standing { held: true, keys: held, areas };
         self.run_and_resolve(wb, all, true, retained);
         self.standing = Standing::default();
@@ -1014,20 +1024,25 @@ impl Calc {
         let mut inside: Vec<_> = dirty.iter().filter_map(|k| results.remove(k).map(|value| (*k, value))).collect();
         inside.extend(results);
         for (key, value) in inside {
-            let Some(sheet) = wb.sheet_mut(key.0) else { continue };
-            if let Some(cell) = sheet.cells.get_mut(key.1) {
-                if value == Value::Error(CellError::Spill) {
-                    self.spill_errors.insert(key);
-                } else {
-                    self.spill_errors.remove(&key);
-                }
-                if cell.value != value {
-                    cell.value = value;
-                }
+            let Some(cell) = wb.sheet(key.0).and_then(|sheet| sheet.cells.get(key.1)) else { continue };
+            if value == Value::Error(CellError::Spill) {
+                self.spill_errors.insert(key);
+            } else if !self.spill_errors.is_empty() {
+                self.spill_errors.remove(&key);
+            }
+            // A cell that keeps its value is not written, which would copy the cells around it when
+            // the workbook shares them with another (an undo step, one being shown).
+            if cell.value != value
+                && let Some(cell) = wb.sheet_mut(key.0).and_then(|sheet| sheet.cells.get_mut(key.1))
+            {
+                cell.value = value;
             }
         }
         for key in dirty {
             let new = spills.get(key);
+            if new.is_none() && wb.sheet(key.0).is_none_or(|sheet| !sheet.spill_ranges.contains_key(&key.1)) {
+                continue;
+            }
             let Some(sheet) = wb.sheet_mut(key.0) else { continue };
             let old = sheet.spill_ranges.get(&key.1).copied();
             if old.is_none() && new.is_none() {
