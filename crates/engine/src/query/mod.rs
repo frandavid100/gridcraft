@@ -8,6 +8,8 @@
 
 pub mod formats;
 pub mod load;
+pub mod m;
+mod ojson;
 pub mod sources;
 pub mod steps;
 pub mod types;
@@ -115,11 +117,13 @@ pub struct EvalCx<'a> {
     /// Queries already evaluated, by lower-case name. Without it, a chain of queries that each
     /// read the one before twice would take twice as long per link.
     done: HashMap<String, Arc<QTable>>,
+    /// What the M formulas evaluated so far share.
+    work: m::eval::Work,
 }
 
 impl<'a> EvalCx<'a> {
     pub fn new(wb: &'a Workbook, files: Result<(), String>) -> EvalCx<'a> {
-        EvalCx { wb, files, draft: None, stack: vec![], done: HashMap::new() }
+        EvalCx { wb, files, draft: None, stack: vec![], done: HashMap::new(), work: Default::default() }
     }
 
     /// Evaluates `q` through its first `steps` applied steps (all of them when `None`; 0 is the
@@ -158,10 +162,12 @@ impl<'a> EvalCx<'a> {
 
     /// Evaluates the query called `name` (Reference, Merge and Append read other queries).
     pub fn evaluate_named(&mut self, name: &str) -> QResult<Arc<QTable>> {
-        let wb = self.wb;
-        let same = |q: &&Query| q.name.eq_ignore_ascii_case(name);
-        let q = self.draft.filter(same).or_else(|| wb.queries.iter().find(same)).ok_or_else(|| format!("The query '{name}' wasn't found."))?;
+        let q = self.find(|n| n.eq_ignore_ascii_case(name)).ok_or_else(|| format!("The query '{name}' wasn't found."))?;
         self.evaluate(q, None)
+    }
+
+    fn find(&self, is: impl Fn(&str) -> bool) -> Option<&'a Query> {
+        self.draft.into_iter().chain(&self.wb.queries).find(|q| is(&q.name))
     }
 }
 

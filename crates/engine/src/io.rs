@@ -1155,13 +1155,24 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 /// The files in the folder at `path` and its subfolders whose names `wanted` accepts, by their
 /// full paths, in the same order every time. More than `max` is an error.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn list_files(path: &str, max: usize, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+pub(crate) fn list_files(path: &str, max: usize, wanted: impl Fn(&str) -> bool) -> Result<Vec<ListedFile>> {
     script_sandbox_check(path)?;
     crate::file_access::list_files(path, max, wanted).map_err(EngineError::Other)
 }
 
+/// A file [`list_files`] found.
+pub(crate) struct ListedFile {
+    /// Its full path.
+    pub path: String,
+    pub size: u64,
+    pub read_only: bool,
+    pub accessed: Option<std::time::SystemTime>,
+    pub modified: Option<std::time::SystemTime>,
+    pub created: Option<std::time::SystemTime>,
+}
+
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn list_files(path: &str, _max: usize, _wanted: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+pub(crate) fn list_files(path: &str, _max: usize, _wanted: impl Fn(&str) -> bool) -> Result<Vec<ListedFile>> {
     read_file(path).map(|_| vec![])
 }
 

@@ -9,16 +9,16 @@ use gridcraft_model::query::{ColType, ColumnType, QuerySource, QueryStep, StepOp
 use super::{EvalCx, NavItem, QResult, QTable, formats, unique_names};
 
 /// Largest file a query reads.
-const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// Most files one folder source reads.
-const MAX_FOLDER_FILES: usize = 10_000;
+pub(super) const MAX_FOLDER_FILES: usize = 10_000;
 
 /// The column a folder source gives each row's file name in.
 const SOURCE_NAME: &str = "Source.Name";
 
 impl EvalCx<'_> {
     /// A file's bytes, read where the workbook's queries and this caller may read files.
-    fn file(&self, path: &str) -> QResult<Vec<u8>> {
+    pub(super) fn file(&self, path: &str) -> QResult<Vec<u8>> {
         self.files.clone()?;
         crate::io::read_file_capped(path, MAX_FILE_BYTES).map_err(|e| e.to_string())
     }
@@ -55,6 +55,7 @@ pub fn table(cx: &mut EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
             }
         }
         QuerySource::Query { name } => cx.evaluate_named(name).map(|t| (*t).clone()),
+        QuerySource::M { formula } => super::m::table(cx, formula),
         QuerySource::Blank => Ok(QTable::default()),
     }
 }
@@ -90,6 +91,7 @@ fn folder(cx: &EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
     out.types = vec![ColType::Text];
     let mut any = false;
     for file in crate::io::list_files(path, MAX_FOLDER_FILES, wanted).map_err(|e| e.to_string())? {
+        let file = file.path;
         let file_path = std::path::Path::new(&file);
         // The workbook the query is in may be saved in the same folder: it isn't its own data.
         if cx.wb.source_path.as_deref() == Some(file_path) {
@@ -166,7 +168,7 @@ pub fn auto_steps(src: &QuerySource, raw: &QTable, region: &Region, sys: DateSys
             | QuerySource::Text { .. }
             | QuerySource::Workbook { item_kind: WorkbookItemKind::Sheet | WorkbookItemKind::DefinedName, .. }
     );
-    if matches!(src, QuerySource::Blank | QuerySource::Query { .. }) || raw.columns.is_empty() {
+    if matches!(src, QuerySource::Blank | QuerySource::Query { .. } | QuerySource::M { .. }) || raw.columns.is_empty() {
         return vec![];
     }
     let mut out = Vec::new();

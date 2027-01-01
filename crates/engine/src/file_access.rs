@@ -262,7 +262,7 @@ const MAX_FOLDER_DEPTH: usize = 16;
 /// files by name, then its subfolders'. Links are not followed, so nothing outside the folder is
 /// listed and no loop is entered. A subfolder that can't be read is an error, not a gap.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn list_files(path: &str, max: usize, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+pub(crate) fn list_files(path: &str, max: usize, wanted: impl Fn(&str) -> bool) -> Result<Vec<crate::io::ListedFile>, String> {
     let root = match current() {
         Some(roots) => {
             let (root, relative) = roots.checked(path, Access::Read)?;
@@ -288,7 +288,16 @@ pub(crate) fn list_files(path: &str, max: usize, wanted: impl Fn(&str) -> bool) 
                 if out.len() >= max {
                     return Err(format!("{path}: more than {max} files"));
                 }
-                out.push(at.join(name).to_string_lossy().into_owned());
+                let meta = e.metadata().map_err(failed)?;
+                let time = |t: std::io::Result<cap_std::time::SystemTime>| t.ok().map(cap_std::time::SystemTime::into_std);
+                out.push(crate::io::ListedFile {
+                    path: at.join(name).to_string_lossy().into_owned(),
+                    size: meta.len(),
+                    read_only: meta.permissions().readonly(),
+                    accessed: time(meta.accessed()),
+                    modified: time(meta.modified()),
+                    created: time(meta.created()),
+                });
             }
         }
     }

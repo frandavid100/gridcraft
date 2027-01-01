@@ -552,7 +552,7 @@ fn an_opened_workbook_reads_files_only_when_allowed() {
     run(&mut s, "file.open", json!({"path": book}));
     dir.write("a.csv", "K\n2\n");
     let listed = run(&mut s, "query.list", json!({}));
-    assert_eq!((&listed[0]["blocked"], &listed[0]["file"]), (&json!(true), &json!(csv)));
+    assert_eq!((&listed[0]["blocked"], &listed[0]["files"]), (&json!(true), &json!([csv])));
     assert!(error(&mut s, "query.refresh", json!({"name": "Q"})).contains("query.allow"));
     assert_eq!(run(&mut s, "data.refreshAll", json!({}))["errors"][0]["query"], "Q");
     assert_eq!(cell(&s, "Q", "A2"), Value::number(1.0));

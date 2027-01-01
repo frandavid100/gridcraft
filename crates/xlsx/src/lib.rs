@@ -22,6 +22,7 @@ mod drawing;
 mod extlist;
 mod feature_bags;
 mod fmla;
+mod mashup;
 mod ods;
 mod omml;
 mod package;
