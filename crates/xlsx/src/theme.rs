@@ -32,16 +32,20 @@ fn scheme_rgb(e: &El) -> Option<u32> {
         return u32::from_str_radix(c.trim(), 16).ok().map(|v| v & 0xFFFFFF);
     }
     if let Some(c) = e.child("sysClr") {
-        if let Some(v) = c.attr("lastClr").and_then(|v| u32::from_str_radix(v.trim(), 16).ok()) {
-            return Some(v & 0xFFFFFF);
-        }
-        return match c.attr("val") {
-            Some("windowText") => Some(0x000000),
-            Some("window") => Some(0xFFFFFF),
-            _ => None,
-        };
+        return system_rgb(c);
     }
     None
+}
+
+/// The colour of a `<sysClr>`. The ones of a window are white and black, whatever they were on the
+/// computer that wrote the file (`lastClr`), which some people set to others; what isn't known is
+/// as it was there.
+pub(crate) fn system_rgb(c: &El) -> Option<u32> {
+    match c.attr("val") {
+        Some("windowText") => Some(0x000000),
+        Some("window") => Some(0xFFFFFF),
+        _ => c.attr("lastClr").and_then(|v| u32::from_str_radix(v.trim(), 16).ok()).map(|v| v & 0xFFFFFF),
+    }
 }
 
 /// The typeface of `<fontScheme>/<font>/<kind>` (`latin`, `ea` or `cs`), `None` when absent or

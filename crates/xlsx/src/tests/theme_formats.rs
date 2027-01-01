@@ -25,3 +25,11 @@ fn the_theme_keeps_its_effects() {
     wb.theme.formats = None;
     has(&part(&wb), &["<a:fmtScheme name=\"Craft\">"]);
 }
+
+#[test]
+fn the_colors_of_a_window_are_white_and_black() {
+    let theme = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="T"><a:dk1><a:sysClr val="windowText" lastClr="203040"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="B3FFFF"/></a:lt1><a:dk2><a:sysClr val="btnFace" lastClr="112233"/></a:dk2></a:clrScheme></a:themeElements></a:theme>"#;
+    let theme = crate::theme::read_theme(&crate::xml::parse(theme.as_bytes()).unwrap());
+    let color = |i| gridcraft_model::Color::Theme(i, 0).resolve(&theme);
+    assert_eq!([0, 1, 3].map(color), [Some([255; 3]), Some([0; 3]), Some([0x11, 0x22, 0x33])]);
+}

@@ -121,8 +121,8 @@ pub fn dml_color(e: &El) -> Option<Color> {
     if let Some(c) = e.child("srgbClr").and_then(|c| c.attr("val")) {
         return Color::from_hex(c);
     }
-    if let Some(c) = e.child("sysClr").and_then(|c| c.attr("lastClr")) {
-        return Color::from_hex(c);
+    if let Some(c) = e.child("sysClr").and_then(crate::theme::system_rgb) {
+        return Some(Color::Rgb(c));
     }
     if let Some(c) = e.child("schemeClr").and_then(|c| c.attr("val")) {
         let i = match c {
