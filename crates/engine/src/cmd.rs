@@ -972,7 +972,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wraps() && st.align.rotation == 0
     });
     if plain {
-        if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
+        if sh.rows.get(&row).is_some_and(|i| i.size.is_some() && i.size != explicit.then_some(default))
             && let Some(shm) = wb.sheet_mut(si)
             && let Some(e) = shm.rows.get_mut(&row)
         {
@@ -1029,9 +1029,14 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         let h = if lines > 1.0 { (size * 96.0 / 72.0 * 1.22 * lines + 5.0).ceil() } else { line };
         need = need.max(h.min(546.0));
     }
+    let size = if (need - default).abs() < 0.5 { explicit.then_some(default) } else { Some(need) };
+    // One that stays as it is isn't written: that would copy the lines of the sheet.
+    if sh.rows.get(&row).map_or(size.is_none(), |i| i.size == size && *i != gridcraft_model::LineInfo::default()) {
+        return;
+    }
     let Some(shm) = wb.sheet_mut(si) else { return };
     let e = shm.rows.entry(row).or_default();
-    e.size = if (need - default).abs() < 0.5 { explicit.then_some(default) } else { Some(need) };
+    e.size = size;
     if *e == gridcraft_model::LineInfo::default() {
         shm.rows.remove(&row);
     }

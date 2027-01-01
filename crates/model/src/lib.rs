@@ -39,7 +39,8 @@ pub use preserved::{
 pub use python::{PyCode, PyOutput};
 pub use query::{Query, QuerySource, QueryStep, StepOp};
 pub use sheet::{
-    DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Stacked, StackedAt, Visibility, points_to_chars,
+    DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Lines, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Stacked, StackedAt, Visibility,
+    points_to_chars,
 };
 pub use store::CellStore;
 pub use style::{

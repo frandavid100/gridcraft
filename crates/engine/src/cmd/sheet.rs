@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_formula::adjust::{Axis, Edit};
-use gridcraft_model::{Anchor, AnchorMode, PivotDataCell, PivotLookup, Sheet, Visibility};
+use gridcraft_model::{Anchor, AnchorMode, Lines, PivotDataCell, PivotLookup, Sheet, Visibility};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -146,7 +146,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     // Line info.
     let lines = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
     let old = std::mem::take(lines);
-    for (k, v) in old {
+    for (&k, &v) in old.iter() {
         if let Some(n) = map_line(k)
             && n < if axis == Axis::Rows { MAX_ROWS } else { MAX_COLS }
         {
@@ -274,6 +274,34 @@ fn cancel_copy_mode(s: &mut Session) {
     }
 }
 
+/// Takes the lines of the sheet out and returns them as they are once `areas` are inserted, from
+/// the last to the first, each like the line before: moving them for each of thousands of areas
+/// takes seconds. `None`, with the sheet as it was, when they are needed on the way.
+fn inserted_lines(sh: &mut Sheet, axis: Axis, areas: &[(u32, u32)]) -> Option<Lines> {
+    // Objects are measured by the lines under them.
+    if areas.len() < 2 || sh.object_anchors().next().is_some() || (sh.hidden_row_height.is_some() && areas.last().is_some_and(|a| a.0 == 0)) {
+        return None;
+    }
+    let limit = if axis == Axis::Rows { MAX_ROWS } else { MAX_COLS };
+    let old = std::mem::take(if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols });
+    let mut new = vec![];
+    let (mut ahead, mut moved) = (areas.iter().rev().peekable(), 0);
+    for (&k, &info) in old.iter() {
+        while let Some((_, count)) = ahead.next_if(|(at, _)| *at <= k) {
+            moved += count;
+        }
+        new.push((k + moved, info));
+        // The areas after this line take its format.
+        let mut first = k + moved + 1;
+        while let Some((_, count)) = ahead.next_if(|(at, _)| *at == k + 1) {
+            moved += count;
+            new.extend((first..first + count).map(|i| (i, gridcraft_model::LineInfo { hidden: false, outline: 0, collapsed: false, ..info })));
+            first += count;
+        }
+    }
+    Some(new.into_iter().filter(|(i, _)| *i < limit).collect())
+}
+
 fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     if at == 0 {
         if axis == Axis::Rows && sh.hidden_row_height.is_some() {
@@ -378,8 +406,17 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
-        for &(at, count) in &areas {
-            move_lines_formatted(cx.sheet_mut(sheet)?, axis, at, count, true, true);
+        let sh = cx.sheet_mut(sheet)?;
+        let at_once = inserted_lines(sh, axis, &areas);
+        let inherit = at_once.is_none();
+        if axis == Axis::Rows {
+            sh.cells.insert_rows(&areas.iter().rev().copied().collect::<Vec<_>>());
+            areas.iter().for_each(|&(at, count)| shift_sheet_features(sh, axis, at, count, true, inherit));
+        } else {
+            areas.iter().for_each(|&(at, count)| move_lines_formatted(sh, axis, at, count, true, inherit));
+        }
+        if let Some(lines) = at_once {
+            *(if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols }) = lines;
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Insert { axis, at, count }).collect();
         rewrite_many(cx, &name, &edits)?;

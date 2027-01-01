@@ -1058,3 +1058,47 @@ fn several_areas_are_inserted_and_grouped_in_one_step() {
     // Each area counts toward the end of the sheet.
     assert!(s.execute("home.insertRows", json!({"rows": "1:1048570,2:9"})).is_err());
 }
+
+/// Several areas are inserted in one pass where they can be: the sheet is as if each had been
+/// inserted alone, from the last to the first.
+#[test]
+fn several_areas_are_inserted_as_one_by_one() {
+    for (key, command, areas) in [
+        ("rows", "home.insertRows", ["1:1", "3:4", "5:5", "9:9", "9:10", "14:14", "30:31"]),
+        ("cols", "home.insertColumns", ["A:A", "C:D", "E:E", "I:I", "I:J", "N:N", "Z:AA"]),
+    ] {
+        let sheet = |object: bool| {
+            let mut s = Session::new();
+            s.new_workbook();
+            for at in [0u32, 1, 3, 7, 8, 12, 13, 15] {
+                let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+                sh.set_value(CellRef::new(at, at), Value::Number(at.into()));
+                let info = gridcraft_model::LineInfo {
+                    size: Some(20.0 + at as f32),
+                    custom: true,
+                    outline: (at % 3) as u8,
+                    hidden: at == 7,
+                    collapsed: at == 8,
+                    ..Default::default()
+                };
+                sh.rows.insert(at, info);
+                sh.cols.insert(at, info);
+            }
+            if object {
+                s.execute("insert.shape", json!({"kind": "rectangle", "at": "D9"})).unwrap();
+            }
+            s
+        };
+        for object in [false, true] {
+            let (mut once, mut each) = (sheet(object), sheet(object));
+            once.execute(command, json!({key: areas.join(",")})).unwrap();
+            for area in areas.iter().rev() {
+                each.execute(command, json!({key: area})).unwrap();
+            }
+            let [once, each] = [&once, &each].map(|s| s.doc().unwrap().wb.sheet(0).unwrap().clone());
+            assert_eq!(once.rows, each.rows, "{key} {object}");
+            assert_eq!(once.cols, each.cols, "{key} {object}");
+            assert!(once.cells == each.cells, "{key} {object}");
+        }
+    }
+}

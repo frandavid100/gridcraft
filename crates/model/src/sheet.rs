@@ -130,6 +130,45 @@ impl PartialEq for SheetUid {
     }
 }
 
+/// What the rows or columns of a sheet state of their own, by their number. Its copies are one
+/// until one of them changes: an edit copies its sheet, for undo, and most change no line.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Lines(Arc<BTreeMap<u32, LineInfo>>);
+
+impl std::ops::Deref for Lines {
+    type Target = BTreeMap<u32, LineInfo>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Lines {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<BTreeMap<u32, LineInfo>> for Lines {
+    fn from(lines: BTreeMap<u32, LineInfo>) -> Lines {
+        Lines(Arc::new(lines))
+    }
+}
+
+impl FromIterator<(u32, LineInfo)> for Lines {
+    fn from_iter<I: IntoIterator<Item = (u32, LineInfo)>>(lines: I) -> Lines {
+        BTreeMap::from_iter(lines).into()
+    }
+}
+
+impl<'a> IntoIterator for &'a Lines {
+    type Item = (&'a u32, &'a LineInfo);
+    type IntoIter = std::collections::btree_map::Iter<'a, u32, LineInfo>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
     pub name: String,
@@ -154,8 +193,8 @@ pub struct Sheet {
     /// Anchor → spill range.
     #[serde(skip)]
     pub spill_ranges: BTreeMap<CellRef, RangeRef>,
-    pub cols: BTreeMap<u32, LineInfo>,
-    pub rows: BTreeMap<u32, LineInfo>,
+    pub cols: Lines,
+    pub rows: Lines,
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
     pub default_col_width: f32,
     /// The XLSX default column width when saving the pixel value would change or omit it.
@@ -293,8 +332,8 @@ impl Sheet {
             cell_pictures: BTreeMap::new(),
             spill: BTreeMap::new(),
             spill_ranges: BTreeMap::new(),
-            cols: BTreeMap::new(),
-            rows: BTreeMap::new(),
+            cols: Lines::default(),
+            rows: Lines::default(),
             default_col_width: DEFAULT_COL_WIDTH,
             xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,

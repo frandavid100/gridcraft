@@ -356,6 +356,23 @@ impl CellStore {
         let moved = self.take_rows(from..=u32::MAX, 0..=u32::MAX);
         self.put_rows(moved.into_iter().filter_map(|(row, cols)| Some((shifted(row, delta, gridcraft_core::MAX_ROWS)?, cols))));
     }
+    /// Inserts the blank rows of `areas` (`(at, count)`, ascending, each `at` from before any is
+    /// inserted) in one pass.
+    pub fn insert_rows(&mut self, areas: &[(u32, u32)]) {
+        let Some(&(first, _)) = areas.first() else { return };
+        let moved = self.take_rows(first..=u32::MAX, 0..=u32::MAX);
+        let (mut ahead, mut by) = (areas.iter().peekable(), 0i64);
+        let moved: Vec<_> = moved
+            .into_iter()
+            .filter_map(|(row, cols)| {
+                while let Some((_, count)) = ahead.next_if(|(at, _)| *at <= row) {
+                    by += i64::from(*count);
+                }
+                Some((shifted(row, by, gridcraft_core::MAX_ROWS)?, cols))
+            })
+            .collect();
+        self.put_rows(moved.into_iter());
+    }
     pub fn shift_cols(&mut self, from: u32, delta: i64) {
         let moved = self.take_rows(0..=u32::MAX, from..=u32::MAX);
         self.put_rows(moved.into_iter().map(|(row, cols)| (row, shift_keys(cols, delta))));
