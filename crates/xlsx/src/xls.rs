@@ -155,10 +155,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     let saved = book.active_sheet.filter(|&i| wb.sheets.get(i).is_some_and(|s| s.visibility == Visibility::Visible));
     wb.set_active_sheet(saved.or_else(|| wb.sheets.iter().position(|s| s.visibility == Visibility::Visible)).unwrap_or(0));
     // The overview comes first.
-    report.warnings.insert(
-        0,
-        "Imported from an Excel 97-2003 (.xls) workbook. PivotTables are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
-    );
+    report.warnings.insert(0, "Imported from an Excel 97-2003 (.xls) workbook. Save as .xlsx; saving .xls is not supported.".into());
     report.count_warnings();
     Ok((wb, report))
 }
