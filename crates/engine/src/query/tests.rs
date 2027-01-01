@@ -628,3 +628,95 @@ fn hostile_parameters_are_errors_not_panics() {
     run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": empty}}));
     assert!(matches!(&s.doc().unwrap().wb.queries[0].source, QuerySource::Csv { .. }));
 }
+
+/// The queries Excel writes for From Folder › Combine & Transform, with a folder on another
+/// computer: a sample file, its parameter, the steps done to the sample, the function made from
+/// them, and the query that applies it to every file.
+const COMBINED_FOLDER: &str = r#"shared #"Sample File" = let
+    Source = Folder.Files("C:\Data\Sales"),
+    Navigation1 = Source{0}[Content]
+in
+    Navigation1;
+
+shared Parameter1 = #"Sample File" meta [IsParameterQuery=true, BinaryIdentifier=#"Sample File", Type="Binary", IsParameterQueryRequired=true];
+
+shared #"Transform Sample File" = let
+    Source = Csv.Document(Parameter1,[Delimiter=",", Columns=2, Encoding=1252, QuoteStyle=QuoteStyle.None]),
+    #"Promoted Headers" = Table.PromoteHeaders(Source, [PromoteAllScalars=true])
+in
+    #"Promoted Headers";
+
+[ FunctionQueryBinding = "{""exemplarFormulaName"":""Transform Sample File""}" ]
+shared #"Transform File" = let
+    Source = (Parameter1) => let
+        Source = Csv.Document(Parameter1,[Delimiter=",", Columns=2, Encoding=1252, QuoteStyle=QuoteStyle.None]),
+        #"Promoted Headers" = Table.PromoteHeaders(Source, [PromoteAllScalars=true])
+    in
+        #"Promoted Headers"
+in
+    Source;
+
+shared Sales = let
+    Source = Folder.Files("C:\Data\Sales"),
+    #"Filtered Hidden Files1" = Table.SelectRows(Source, each [Attributes]?[Hidden]? <> true),
+    #"Invoke Custom Function1" = Table.AddColumn(#"Filtered Hidden Files1", "Transform File", each #"Transform File"([Content])),
+    #"Renamed Columns1" = Table.RenameColumns(#"Invoke Custom Function1", {"Name", "Source.Name"}),
+    #"Removed Other Columns1" = Table.SelectColumns(#"Renamed Columns1", {"Source.Name", "Transform File"}),
+    #"Expanded Table Column1" = Table.ExpandTableColumn(#"Removed Other Columns1", "Transform File", Table.ColumnNames(#"Transform File"(#"Sample File"))),
+    #"Changed Type" = Table.TransformColumnTypes(#"Expanded Table Column1",{{"Source.Name", type text}, {"Region", type text}, {"Amount", type number}})
+in
+    #"Changed Type";
+"#;
+
+#[test]
+fn a_folder_query_made_in_excel_refreshes_from_where_the_folder_is_now() {
+    let dir = Dir::new();
+    dir.write("Sales/01.csv", "Region,Amount\nNorth,10.5\n");
+    dir.write("Sales/02.csv", "Region,Amount\nSouth,20\nEast,30\n");
+    dir.write("Sales/~$02.csv", "left by an open file");
+    let book = dir.path("book.xlsx");
+    std::fs::write(&book, gridcraft_xlsx::testing::power_query_workbook(COMBINED_FOLDER)).unwrap();
+    let mut s = Session::new();
+    let open = |s: &mut Session| {
+        run(s, "file.open", json!({"path": book}));
+        run(s, "query.allow", json!({}));
+    };
+    open(&mut s);
+    // The folder isn't here: nothing changes, and the error says which.
+    assert!(error(&mut s, "query.refresh", json!({"name": "Sales"})).contains(r"C:\Data\Sales"));
+    let moved = run(&mut s, "query.relocate", json!({"from": r"C:\Data\Sales", "to": dir.path("Sales")}));
+    assert_eq!(moved["queries"], json!(["Sample File", "Sales"]));
+    let all = run(&mut s, "data.refreshAll", json!({}));
+    assert_eq!((&all["errors"], table(&s, "Sales").range.a1()), (&json!([]), "A1:C4".to_string()), "{all}");
+    let column = |s: &Session, c: &str| ["1", "2", "3", "4"].map(|r| cell(s, "Data", &format!("{c}{r}")));
+    // The columns the table had stay where they were.
+    assert_eq!(column(&s, "B")[1..], [10.5, 20.0, 30.0].map(Value::number));
+    assert_eq!(column(&s, "C"), ["Source.Name", "01.csv", "02.csv", "02.csv"].map(Value::text));
+    // The new place is kept with the workbook, and the queries stay linked to their table.
+    run(&mut s, "file.saveAs", json!({"path": book}));
+    dir.write("Sales/03.csv", "Region,Amount\nWest,40\n");
+    let mut s = Session::new();
+    open(&mut s);
+    run(&mut s, "data.refreshAll", json!({}));
+    assert_eq!(cell(&s, "Data", "B5"), Value::number(40.0));
+    assert_eq!(s.doc().unwrap().wb.queries.len(), 5);
+}
+
+#[test]
+fn a_query_excel_keeps_is_edited_but_not_removed_or_renamed() {
+    let dir = Dir::new();
+    let book = dir.path("book.xlsx");
+    let members = "shared Sales = Table.SelectRows(Excel.CurrentWorkbook(){[Name=\"Raw\"]}[Content], each [Amount] > 15);";
+    std::fs::write(&book, gridcraft_xlsx::testing::power_query_workbook(members)).unwrap();
+    let mut s = Session::new();
+    run(&mut s, "file.open", json!({"path": book}));
+    // It reads only its own workbook, so it needs no permission.
+    assert_eq!(run(&mut s, "query.list", json!({}))[0]["blocked"], false);
+    run(&mut s, "query.refresh", json!({"name": "Sales"}));
+    assert_eq!((cell(&s, "Data", "A2"), cell(&s, "Data", "B3")), (Value::text("South"), Value::number(30.0)));
+    error(&mut s, "query.delete", json!({"name": "Sales"}));
+    error(&mut s, "query.edit", json!({"name": "Sales", "newName": "Other"}));
+    run(&mut s, "query.edit", json!({"name": "Sales", "steps": [{"op": "keepTopRows", "count": 1}]}));
+    assert_eq!((cell(&s, "Data", "A2"), cell(&s, "Data", "A3")), (Value::text("South"), Value::Empty));
+    assert_eq!(run(&mut s, "query.list", json!({}))[0]["excel"], false);
+}

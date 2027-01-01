@@ -102,14 +102,6 @@ fn binary(v: &MValue) -> MResult<Rc<Bin>> {
     }
 }
 
-fn text_or_binary(v: &MValue) -> MResult<String> {
-    match v {
-        MValue::Text(t) => Ok(t.to_string()),
-        MValue::Binary(b) => Ok(formats::decode(&b.bytes, None)),
-        other => Err(cant(other, "Binary")),
-    }
-}
-
 /// A code page (`65001`, `1252`…) as the decoder's encoding name.
 fn encoding_name(v: &MValue) -> Option<&'static str> {
     match v {
