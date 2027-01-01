@@ -723,6 +723,9 @@ pub struct Session {
     /// Review › Notes › Show All Notes: every note is displayed. An application display setting
     /// (like Excel's comment indicator option), so it's not saved in the file.
     pub show_all_notes: bool,
+    /// What queries read, read ahead on another thread so that a command doesn't hold the window up
+    /// (see [`query::read_ahead`]). Whoever fills it empties it again: a refresh reads files anew.
+    pub query_sources: query::ReadAhead,
     /// Whether `link.open` may open web and e-mail addresses without the user's confirmation
     /// (#2181). Host code sets it; no command does.
     pub link_policy: links::LinkPolicy,

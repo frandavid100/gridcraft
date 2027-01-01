@@ -5,6 +5,7 @@ use gridcraft_core::{CellRef, Value};
 use gridcraft_model::query::{QuerySource, StepOp};
 use serde_json::{Value as Json, json};
 
+use super::read_ahead;
 use crate::Session;
 
 /// A folder for one test, removed when it ends.
@@ -130,6 +131,23 @@ fn a_decimal_point_is_read_as_one_where_the_region_writes_a_comma() {
     // Text that mixes both is the region's.
     run(&mut s, "query.create", json!({"source": text("Importe;Otro\n1.250;12,5\n"), "name": "Region"}));
     assert_eq!(cell(&s, "Region", "A2"), Value::number(1250.0));
+}
+
+#[test]
+fn a_source_read_ahead_is_not_read_again() {
+    let dir = Dir::new();
+    dir.write("a.csv", "Customer,Amount\nAnn,10\n");
+    let mut s = session();
+    run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": dir.path("a.csv")}, "name": "A"}));
+    dir.write("a.csv", "Customer,Amount\nAnn,20\n");
+    let d = s.doc().unwrap();
+    s.query_sources = read_ahead(&d.wb, crate::cmd::query::sources_read(d, Some("a"))).unwrap();
+    dir.write("a.csv", "Customer,Amount\nAnn,30\n");
+    run(&mut s, "query.refresh", json!({"name": "A"}));
+    assert_eq!(cell(&s, "A", "B2"), Value::number(20.0));
+    s.query_sources.clear();
+    run(&mut s, "query.refresh", json!({"name": "A"}));
+    assert_eq!(cell(&s, "A", "B2"), Value::number(30.0));
 }
 
 #[test]

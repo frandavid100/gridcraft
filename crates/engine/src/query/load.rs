@@ -60,7 +60,7 @@ pub fn table_name_for(wb: &gridcraft_model::Workbook, query: &str) -> String {
 }
 
 /// The number format a loaded column's cells get from its type.
-fn type_format(t: ColType) -> Option<&'static str> {
+pub fn type_format(t: ColType) -> Option<&'static str> {
     match t {
         ColType::Date => Some("m/d/yyyy"),
         ColType::DateTime => Some("m/d/yyyy h:mm"),

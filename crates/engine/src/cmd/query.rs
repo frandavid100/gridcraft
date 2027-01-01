@@ -233,6 +233,26 @@ fn with_references<'a>(wb: &'a Workbook, q: &'a Query, f: &mut impl FnMut(&'a Qu
     }
 }
 
+/// The files that refreshing query `name`, or every query without it, reads, for
+/// [`crate::query::read_ahead`]; none while the user hasn't allowed it.
+pub fn sources_read(d: &crate::DocState, name: Option<&str>) -> Vec<QuerySource> {
+    let mut out: Vec<QuerySource> = Vec::new();
+    let of = |q: &&Query| name.map_or(q.refresh.in_refresh_all, |n| q.name.eq_ignore_ascii_case(n));
+    for q in d.wb.queries.iter().filter(of).filter(|_| d.queries_allowed) {
+        with_references(&d.wb, q, &mut |q| {
+            if q.source.is_external() && !out.contains(&q.source) {
+                out.push(q.source.clone());
+            }
+        });
+    }
+    out
+}
+
+/// The name of the query that loaded the table at the active cell.
+pub fn query_at_selection(d: &crate::DocState) -> Option<&str> {
+    active_query(d).and_then(|i| d.wb.queries.get(i)).map(|q| q.name.as_str())
+}
+
 /// Whether evaluating `q` reads a file.
 fn reads_files(wb: &Workbook, q: &Query) -> bool {
     let mut yes = false;
@@ -258,8 +278,13 @@ fn files_allowed(d: &crate::DocState) -> std::result::Result<(), String> {
 
 // ---------------------------------------------------------------- evaluating and storing
 
-fn evaluate(d: &crate::DocState, draft: Option<&Query>, q: &Query) -> QResult<std::sync::Arc<QTable>> {
-    let mut cx = EvalCx::new(&d.wb, files_allowed(d));
+fn reading<'a>(s: &'a Session, d: &'a crate::DocState) -> EvalCx<'a> {
+    EvalCx::new(&d.wb, files_allowed(d)).with_read(&s.query_sources)
+}
+
+fn evaluate(s: &Session, draft: Option<&Query>, q: &Query) -> QResult<std::sync::Arc<QTable>> {
+    let d = s.doc().map_err(|e| e.to_string())?;
+    let mut cx = reading(s, d);
     cx.draft = draft;
     cx.evaluate(q, None)
 }
@@ -316,7 +341,7 @@ fn rename_references(queries: &mut [Query], old: &str, new: &str) {
 /// Stores `q` as query `at` (a new one without it) and, with `run`, evaluates and loads it, all in
 /// one step: when the query can't be read or loaded, nothing changes.
 fn save(s: &mut Session, at: Option<usize>, q: Query, run: bool) -> Result<Json> {
-    let result = run.then(|| evaluate(s.doc()?, Some(&q), &q).map_err(EngineError::Other)).transpose()?;
+    let result = run.then(|| evaluate(s, Some(&q), &q).map_err(EngineError::Other)).transpose()?;
     edit_and_load(s, |cx, new_sheet| {
         let name = q.name.clone();
         let qi = at.unwrap_or(cx.wb.queries.len());
@@ -360,7 +385,7 @@ fn refresh_queries(s: &mut Session, idx: Vec<usize>) -> Result<Vec<Json>> {
         } else {
             later
         };
-        let mut cx = EvalCx::new(&d.wb, files_allowed(d));
+        let mut cx = reading(s, d);
         let results: Vec<(usize, String, QResult<std::sync::Arc<QTable>>)> =
             now.into_iter().filter_map(|i| get(i).map(|q| (i, q.name.clone(), cx.evaluate(q, None)))).collect();
         for (qi, name, r) in results {
@@ -405,7 +430,7 @@ fn get(s: &mut Session, p: &Json) -> Result<Json> {
 fn items(s: &mut Session, p: &Json) -> Result<Json> {
     let src = source_param(p)?.ok_or_else(|| bad("query.items", "missing `source`"))?;
     let d = s.doc()?;
-    let items = sources::items(&mut EvalCx::new(&d.wb, files_allowed(d)), &src).map_err(EngineError::Other)?;
+    let items = sources::items(&mut reading(s, d), &src).map_err(EngineError::Other)?;
     Ok(json!({"items": items}))
 }
 
@@ -424,7 +449,7 @@ fn preview(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let count = |k: &str| p.get(k).and_then(Json::as_u64).map(|n| usize::try_from(n).unwrap_or(usize::MAX));
     let d = s.doc()?;
-    let mut cx = EvalCx::new(&d.wb, files_allowed(d));
+    let mut cx = reading(s, d);
     cx.draft = Some(&q);
     let t = cx.evaluate(&q, count("step")).map_err(EngineError::Other)?;
     let rows = count("rows").unwrap_or(PREVIEW_ROWS).min(MAX_PREVIEW_ROWS);
@@ -472,7 +497,7 @@ fn create(s: &mut Session, p: &Json) -> Result<Json> {
     q.steps = match steps_param(p)? {
         Some(steps) => steps,
         None => {
-            let raw = sources::table(&mut EvalCx::new(&d.wb, files_allowed(d)), &q.source).map_err(EngineError::Other)?;
+            let raw = sources::table(&mut reading(s, d), &q.source).map_err(EngineError::Other)?;
             sources::auto_steps(&q.source, &raw, d.wb.region, d.wb.date_system)
         }
     };
@@ -533,7 +558,7 @@ fn refresh(s: &mut Session, p: &Json) -> Result<Json> {
         None => active_query(d).ok_or_else(|| EngineError::Other("Select a cell in a table that a query loaded, or name the query.".into()))?,
     };
     let q = d.wb.queries.get(qi).ok_or_else(|| bad("query.refresh", "the query is gone"))?;
-    let t = evaluate(d, None, q).map_err(EngineError::Other)?;
+    let t = evaluate(s, None, q).map_err(EngineError::Other)?;
     edit_and_load(s, |cx, new| store(cx, qi, &t, new).map_err(EngineError::Other))
 }
 

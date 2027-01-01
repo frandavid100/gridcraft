@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use gridcraft_core::Value;
 use gridcraft_model::Workbook;
-use gridcraft_model::query::{ColType, Query};
+use gridcraft_model::query::{ColType, Query, QuerySource};
 
 /// Most data rows a query table holds (what a worksheet can show under its header).
 pub const MAX_ROWS: usize = 1_048_575;
@@ -67,6 +67,17 @@ impl QTable {
     }
 }
 
+/// Sources and what was in them.
+pub type ReadAhead = Vec<(QuerySource, Arc<QTable>)>;
+
+/// Reads `sources`, which takes as long as their files do, away from the session: a window does it on
+/// another thread, leaves the result in `Session::query_sources` and runs its command, which
+/// finds them read. `wb` is the workbook the queries are for, whose own file a folder skips.
+pub fn read_ahead(wb: &Workbook, sources: Vec<QuerySource>) -> QResult<ReadAhead> {
+    let mut cx = EvalCx::new(wb, Ok(()));
+    sources.into_iter().map(|src| sources::table(&mut cx, &src).map(|t| (src, Arc::new(t)))).collect()
+}
+
 /// Something a source offers in the Navigator: a sheet, a table or a defined name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct NavItem {
@@ -111,6 +122,8 @@ pub struct EvalCx<'a> {
     /// A definition that takes precedence over the workbook's query of the same name (one being
     /// previewed before it is saved).
     pub draft: Option<&'a Query>,
+    /// Sources already read.
+    ahead: &'a [(QuerySource, Arc<QTable>)],
     stack: Vec<String>,
     /// Queries already evaluated, by lower-case name. Without it, a chain of queries that each
     /// read the one before twice would take twice as long per link.
@@ -119,7 +132,13 @@ pub struct EvalCx<'a> {
 
 impl<'a> EvalCx<'a> {
     pub fn new(wb: &'a Workbook, files: Result<(), String>) -> EvalCx<'a> {
-        EvalCx { wb, files, draft: None, stack: vec![], done: HashMap::new() }
+        EvalCx { wb, files, draft: None, ahead: &[], stack: vec![], done: HashMap::new() }
+    }
+
+    /// With the sources `ahead` holds, which aren't read again.
+    #[must_use]
+    pub fn with_read(self, ahead: &'a ReadAhead) -> EvalCx<'a> {
+        EvalCx { ahead, ..self }
     }
 
     /// Evaluates `q` through its first `steps` applied steps (all of them when `None`; 0 is the

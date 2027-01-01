@@ -30,6 +30,12 @@ impl EvalCx<'_> {
 
 /// Reads a source into a table.
 pub fn table(cx: &mut EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
+    if src.is_external()
+        && let Some((_, t)) = cx.ahead.iter().find(|(s, _)| s == src)
+    {
+        cx.files.clone()?;
+        return Ok((**t).clone());
+    }
     match src {
         QuerySource::Csv { path, delimiter, encoding } => {
             let bytes = cx.file(path)?;
