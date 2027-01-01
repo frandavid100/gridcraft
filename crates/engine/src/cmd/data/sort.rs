@@ -245,6 +245,11 @@ pub(super) fn move_lines(cx: &mut crate::cmd::Ctx, sheet: usize, body: RangeRef,
             if let Some(picture) = sh.cell_pictures.get(&src) {
                 pictures.push((dst, picture.clone()));
             }
+            // An empty cell looks as its row or column does, and a row's format stays with the row:
+            // the look goes with the cell when it lands somewhere with another one.
+            if cell.is_none() && sh.inherited_style_id(src) != sh.inherited_style_id(dst) {
+                cell = Some(Cell::styled(Value::Empty, sh.inherited_style_id(src)));
+            }
             moved.push((dst, cell));
         }
     }
@@ -302,7 +307,8 @@ pub(super) fn move_lines(cx: &mut crate::cmd::Ctx, sheet: usize, body: RangeRef,
         let row = body.start.row + i as u32;
         match h {
             Some(info) => {
-                shm.rows.insert(row, LineInfo { hidden: shm.rows.get(&row).is_some_and(|x| x.hidden), ..info });
+                let there = shm.rows.get(&row).copied().unwrap_or_default();
+                shm.rows.insert(row, LineInfo { hidden: there.hidden, style: there.style, ..info });
             }
             None => {
                 if let Some(e) = shm.rows.get_mut(&row) {

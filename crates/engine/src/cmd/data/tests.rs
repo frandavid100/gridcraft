@@ -981,6 +981,26 @@ fn the_formulas_of_the_rows_that_stay_follow_them_when_duplicates_go() {
     assert_eq!(text_of(&s, "A3"), "");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(text_of(&s, "C3"), "=B3*2");
+    // Nothing moves when the repeated rows are the last ones, but a total of them changes.
+    s.execute("range.setValues", json!({"range": "E1", "values": [[7, "=SUM(E1:E3)"], [7, null], [7, null]]})).unwrap();
+    s.execute("data.removeDuplicates", json!({"range": "E1:E3", "header": false})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("F1").unwrap()), Value::Number(7.0));
+}
+
+#[test]
+fn an_empty_cell_takes_the_look_of_its_row_along() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[2, null, "x"], [1, null, "y"]]})).unwrap();
+    let doc = s.active_mut().unwrap();
+    let wb = Arc::make_mut(&mut doc.wb);
+    let mut bold = wb.styles.get(Default::default()).clone();
+    bold.font.bold = true;
+    let bold = wb.styles.intern(bold);
+    Arc::make_mut(&mut wb.sheets[0]).rows.entry(0).or_default().style = Some(bold);
+    s.execute("data.sort", json!({"range": "A1:C2", "header": false, "keys": [{"column": "A"}]})).unwrap();
+    let style = |c| s.doc().unwrap().wb.sheets[0].style_id(CellRef::parse(c).unwrap());
+    assert_eq!(["B1", "B2", "E1", "E2"].map(|c| style(c) == bold), [false, true, true, false]);
 }
 
 #[test]

@@ -73,6 +73,8 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
             shm.comments.remove(&c);
             shm.hyperlinks.remove(&c);
         }
+        // With every repeated row already at the bottom nothing moved, but these cells did change.
+        cx.changed.extend(RangeRef::new(CellRef::new(first, r.start.col), r.end).iter().map(|c| (sheet, c)));
         Ok(())
     })?;
     let remaining = (r.end.row + 1 - start) as usize - removed;
