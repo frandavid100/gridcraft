@@ -343,7 +343,10 @@ fn slicer_items(wb: &Workbook, s: &KeptSlicer) -> Vec<(String, bool, bool)> {
     }
     let filter = t.filter.iter().find(|(c, _)| *c as usize == column).map(|(_, f)| f);
     let mut items: HashMap<String, (Value, String, bool)> = HashMap::new();
-    for (cell, seen) in found.into_values() {
+    // In the order of the column: an item is written as its first cell is.
+    let mut found: Vec<(CellRef, bool)> = found.into_values().collect();
+    found.sort_unstable_by_key(|(cell, _)| cell.row);
+    for (cell, seen) in found {
         let text = crate::display::cell_text_in(wb, sheet, cell, &wb.region);
         let value = if text.is_empty() { Value::Empty } else { sheet.value(cell).clone() };
         items.entry(text.to_lowercase()).and_modify(|i| i.2 |= seen).or_insert((value, text, seen));
