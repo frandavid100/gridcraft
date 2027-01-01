@@ -1,3 +1,5 @@
+use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
+
 use super::{
     Anchor, CellPicture, CellRef, Color, EngineError, Image, Json, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED, Result, Session, Shape, ShapeKind,
     Sparkline, SparklineKind, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok,
@@ -132,7 +134,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         "ellipse" | "oval" => ShapeKind::Ellipse,
         "triangle" => ShapeKind::Triangle,
         "line" => ShapeKind::Line,
-        "arrow" => ShapeKind::Arrow,
+        "arrow" | "blockArrow" => ShapeKind::Arrow,
         "textBox" => ShapeKind::TextBox,
         _ => ShapeKind::Rectangle,
     };
@@ -168,6 +170,9 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         math: Default::default(),
         source: Default::default(),
     };
+    let figure = (str_param(p, "kind") == Some("blockArrow")).then_some("rightArrow");
+    let block = figure.and_then(|_| gridcraft_xlsx::edit_shape(&shape, &d.wb.theme, &gridcraft_xlsx::ShapeEdit { figure, ..Default::default() }));
+    let shape = block.unwrap_or(shape);
     let sheet = d.wb.active_sheet();
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.shapes.push(shape);
@@ -208,6 +213,70 @@ pub(super) fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let shape = cx.sheet_mut(sheet)?.shapes.iter_mut().find(|shape| shape.id == id).ok_or_else(|| bad("shape.setText", "no such text box"))?;
         shape.text = text.into();
+        Ok(Json::Null)
+    })
+}
+
+/// Changes the text or the look of a shape, keeping what its file has and isn't asked for.
+pub(super) fn shape_edit(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "shape.edit";
+    let id = u32_param(p, "id").ok_or_else(|| bad(CMD, "missing `id`"))?;
+    let color = |name: &str| match p.get(name) {
+        None => Ok(None),
+        v => crate::cmd::format::color_param(v).map(Some).ok_or_else(|| bad(CMD, format!("invalid `{name}`"))),
+    };
+    let points = |name: &str| f64_param(p, name).filter(|v| v.is_finite());
+    let flip = str_param(p, "flip");
+    let change = gridcraft_xlsx::ShapeEdit {
+        text: str_param(p, "text").map(str::to_string),
+        font: str_param(p, "font").filter(|f| !f.trim().is_empty()).map(str::to_string),
+        size: points("size").map(|v| v.clamp(1.0, 4000.0) as f32),
+        bold: bool_param(p, "bold"),
+        italic: bool_param(p, "italic"),
+        underline: bool_param(p, "underline"),
+        strike: bool_param(p, "strike"),
+        color: color("color")?,
+        align: match str_param(p, "align") {
+            None => None,
+            Some("left") => Some(ShapeTextAlign::Left),
+            Some("center") => Some(ShapeTextAlign::Center),
+            Some("right") => Some(ShapeTextAlign::Right),
+            Some(_) => return Err(bad(CMD, "align must be left, center or right")),
+        },
+        anchor: match str_param(p, "anchor") {
+            None => None,
+            Some("top") => Some(ShapeTextAnchor::Top),
+            Some("middle") => Some(ShapeTextAnchor::Middle),
+            Some("bottom") => Some(ShapeTextAnchor::Bottom),
+            Some(_) => return Err(bad(CMD, "anchor must be top, middle or bottom")),
+        },
+        fill: color("fill")?,
+        line: color("line")?,
+        line_width: points("lineWidth").map(|v| v.clamp(0.0, 1584.0)),
+        flip_h: flip == Some("horizontal"),
+        flip_v: flip == Some("vertical"),
+        figure: None,
+    };
+    if flip.is_some() && !(change.flip_h || change.flip_v) {
+        return Err(bad(CMD, "flip must be horizontal or vertical"));
+    }
+    if change.text.as_ref().is_some_and(|t| t.chars().nth(SHAPE_TEXT_MAX_CHARS).is_some()) {
+        return Err(bad(CMD, "`text` is longer than 32,767 characters"));
+    }
+    let d = s.doc()?;
+    let sheet = d.wb.active_sheet();
+    let sh = d.wb.active().ok_or_else(|| bad(CMD, "no such shape"))?;
+    let shape = sh.shapes.iter().find(|shape| shape.id == id).ok_or_else(|| bad(CMD, "no such shape"))?;
+    if sh.is_protected() {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
+    if change == (gridcraft_xlsx::ShapeEdit { text: Some(shape.text.clone()), ..Default::default() }) || change == Default::default() {
+        return ok();
+    }
+    let new = gridcraft_xlsx::edit_shape(shape, &d.wb.theme, &change).ok_or_else(|| bad(CMD, "this object can't be changed like that"))?;
+    edit(s, |cx| {
+        let shape = cx.sheet_mut(sheet)?.shapes.iter_mut().find(|shape| shape.id == id).ok_or_else(|| bad(CMD, "no such shape"))?;
+        *shape = new;
         Ok(Json::Null)
     })
 }
@@ -262,7 +331,8 @@ pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
             a.dy = v.clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32;
         }
         if let Some(v) = f64_param(p, "width") {
-            a.width = v.clamp(1.0, size_cap(a.width)) as f32;
+            // An upright line has no width, as a level one has no height.
+            a.width = v.clamp(if o.kind == ObjKind::Shape { 0.0 } else { 1.0 }, size_cap(a.width)) as f32;
         }
         if let Some(v) = f64_param(p, "height") {
             a.height = v.clamp(0.0, size_cap(a.height)) as f32;

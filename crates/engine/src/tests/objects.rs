@@ -670,3 +670,26 @@ fn whole_columns_stay_whole() {
     s.execute("home.deleteRows", json!({"rows": "2:2"})).unwrap();
     assert_eq!(s.doc().unwrap().wb.sheets[0].print.print_area, Some(whole));
 }
+
+/// A shape of every kind takes text and a look, in one step to undo, and has them once saved.
+#[test]
+fn shapes_are_edited_and_saved() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for kind in ["rectangle", "ellipse", "blockArrow", "textBox", "line"] {
+        let id = s.execute("insert.shape", json!({"kind": kind, "at": "B2"})).unwrap()["shape"].clone();
+        let text = s.execute("shape.edit", json!({"id": id, "text": "Uno\nDos", "bold": true, "align": "right"}));
+        assert_eq!(text.is_ok(), kind != "line");
+        s.execute("shape.edit", json!({"id": id, "line": "#112233", "lineWidth": 3, "flip": "vertical"})).unwrap();
+    }
+    let wb = &s.doc().unwrap().wb;
+    let (read, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(wb).unwrap()).unwrap();
+    let (old, new) = (&wb.sheets[0].shapes, &read.sheets[0].shapes);
+    assert_eq!(old.len(), new.len());
+    for (a, b) in old.iter().zip(new) {
+        assert_eq!((&a.text, a.kind, a.line, a.format.bold, a.format.align), (&b.text, b.kind, b.line, b.format.bold, b.format.align));
+        assert!(b.source.0.as_ref().unwrap().xml.contains("flipV"));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.doc().unwrap().wb.sheets[0].shapes[4].source.0.as_ref().is_some_and(|f| f.xml.contains("flipV")));
+}

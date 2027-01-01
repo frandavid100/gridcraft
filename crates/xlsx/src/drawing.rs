@@ -23,6 +23,7 @@ use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
 pub mod chart_shapes;
+pub mod edit;
 pub mod figure;
 mod group;
 mod ink;

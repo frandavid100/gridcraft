@@ -69,6 +69,7 @@ pub use csv::{
     write_csv_limited, write_csv_with_min_columns, write_tsv,
 };
 pub use drawing::chart_shapes::chart_shapes;
+pub use drawing::edit::{ShapeEdit, edit_shape, shape_is_line};
 pub use drawing::figure::{Figure, FigureGradient, FigureGradientShape, FigurePaint, FigurePart, PictureFrame, Segment, figure, picture_frame};
 pub use drawing::metafile::{MetafileDrawing, MetafileItem, MetafileShape, MetafileText, metafile};
 pub use drawing::shadow::{ShadowImage, picture_shadow, shape_shadow};

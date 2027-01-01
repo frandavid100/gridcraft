@@ -15,7 +15,7 @@ use crate::tables::EMU_PER_PX;
 /// Most XML kept for the objects of one drawing; those past it are written from the model.
 const MAX_KEPT: usize = 64 * 1024 * 1024;
 
-const FILLS: [&str; 6] = ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"];
+pub(super) const FILLS: [&str; 6] = ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"];
 
 /// Keeps the objects of one drawing part.
 pub struct Keeper {
@@ -224,20 +224,24 @@ impl<'a> Kept<'a> {
             own.set_attr("id", id);
         }
         let read_rotation = if let ReadObject::Shape(read) = &self.from.read { read.rotation } else { 0.0 };
-        let (width, height) = self.from.size;
-        let Some(xfrm) = self.object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")) else { return };
-        if (width - anchor.width).abs() > 0.5 || (height - anchor.height).abs() > 0.5 {
-            let emu = |v: f32| (f64::from(v.max(0.0)) * EMU_PER_PX).round() as i64;
-            let on_its_side = super::figure::on_its_side(xfrm, self.from.size);
-            let (width, height) = if on_its_side { (anchor.height, anchor.width) } else { (anchor.width, anchor.height) };
-            if let Some(ext) = xfrm.child_mut("a:ext") {
-                ext.set_attr("cx", emu(width));
-                ext.set_attr("cy", emu(height));
-            }
+        resize(&mut self.object, self.from.size, read_rotation, anchor, rotation);
+    }
+}
+
+/// Gives `object`, read with `size` and `read_rotation`, those it has now.
+pub(super) fn resize(object: &mut El, (width, height): (f32, f32), read_rotation: f32, anchor: &Anchor, rotation: Option<f32>) {
+    let Some(xfrm) = object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")) else { return };
+    if (width - anchor.width).abs() > 0.5 || (height - anchor.height).abs() > 0.5 {
+        let emu = |v: f32| (f64::from(v.max(0.0)) * EMU_PER_PX).round() as i64;
+        let on_its_side = super::figure::on_its_side(xfrm, (width, height));
+        let (width, height) = if on_its_side { (anchor.height, anchor.width) } else { (anchor.width, anchor.height) };
+        if let Some(ext) = xfrm.child_mut("a:ext") {
+            ext.set_attr("cx", emu(width));
+            ext.set_attr("cy", emu(height));
         }
-        if let Some(rotation) = rotation.filter(|r| *r != read_rotation) {
-            xfrm.set_attr("rot", (f64::from(rotation.rem_euclid(360.0)) * 60000.0).round() as i64);
-        }
+    }
+    if let Some(rotation) = rotation.filter(|r| *r != read_rotation) {
+        xfrm.set_attr("rot", (f64::from(rotation.rem_euclid(360.0)) * 60000.0).round() as i64);
     }
 }
 
@@ -257,7 +261,7 @@ fn text_format(f: &ShapeFormat) -> ShapeFormat {
 
 /// Changes in `object` what `sh` has different from `read`, taking it from the shape as the
 /// writer makes it from the model.
-fn restyle(object: &mut El, read: &Shape, sh: &Shape, theme: &Theme) {
+pub(super) fn restyle(object: &mut El, read: &Shape, sh: &Shape, theme: &Theme) {
     let fill = read.fill != sh.fill || read.format.no_fill != sh.format.no_fill;
     let color = read.line != sh.line || read.format.no_line != sh.format.no_line;
     let line = color || read.format.line_width_pt != sh.format.line_width_pt;
@@ -315,7 +319,7 @@ fn restroke(sp: &mut El, sh: &Shape, color: bool, theme: &Theme) {
 }
 
 /// Puts `new` in place of the children of `parent` named in `names`, after the last of `before`.
-fn replace(parent: &mut El, names: &[&str], new: Option<El>, before: &[&str]) {
+pub(super) fn replace(parent: &mut El, names: &[&str], new: Option<El>, before: &[&str]) {
     parent.children.retain(|n| !matches!(n, Node::El(e) if names.contains(&e.name.as_str())));
     if let Some(new) = new {
         let at = parent.children.iter().rposition(|n| matches!(n, Node::El(e) if before.contains(&e.name.as_str()))).map_or(0, |i| i + 1);
