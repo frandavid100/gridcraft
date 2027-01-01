@@ -35,6 +35,7 @@ mod passthrough;
 mod pivot;
 mod pivot_model;
 mod python_part;
+mod queries;
 mod read;
 mod rich_text;
 mod richdata;
@@ -64,8 +65,8 @@ use gridcraft_model::{CalcSettings, Sheet, Workbook};
 pub use chart_look::chart_look;
 pub use crypto::{DecryptError, EncryptError, check_encryption, check_password, decrypt, encrypt};
 pub use csv::{
-    MAX_CSV_BYTES, csv_region, decode_text, has_point_decimals, read_csv, read_csv_with_report, write_csv, write_csv_limited,
-    write_csv_with_min_columns, write_tsv,
+    MAX_CSV_BYTES, csv_records, csv_region, decode_text, has_point_decimals, read_csv, read_csv_with_report, sniff_delimiter, write_csv,
+    write_csv_limited, write_csv_with_min_columns, write_tsv,
 };
 pub use drawing::chart_shapes::chart_shapes;
 pub use drawing::figure::{Figure, FigureGradient, FigureGradientShape, FigurePaint, FigurePart, PictureFrame, Segment, figure, picture_frame};
@@ -84,6 +85,13 @@ pub use pivot_model::{
 };
 pub use xls::{read_xls, read_xls_with};
 pub use xlsb::read_xlsb;
+pub use xml::El as XmlElement;
+
+/// Parses an XML document into a tree of elements (namespace prefixes dropped, nesting capped at
+/// 256 levels): what Get & Transform's From XML reads.
+pub fn parse_xml(bytes: &[u8]) -> Result<XmlElement, IoError> {
+    xml::parse(bytes)
+}
 
 /// Errors from reading or writing files.
 #[derive(Debug, thiserror::Error)]

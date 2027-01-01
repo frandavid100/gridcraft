@@ -39,7 +39,7 @@ cargo install --path apps/gridcraft-cli     # or: cargo run -p gridcraft-cli -- 
 | `run …` | see below |
 | `commands [--json] [--search X]` | `gridcraft-cli commands --search border` — every command with its parameter docs. |
 | `functions [--json] [--search X] [--category C]` | `gridcraft-cli functions --search lookup` |
-| `mcp [--headless] [--when-closed launch\|headless\|error] [--in FILE \| --sample NAME] [root options]` | MCP server on stdio: the open GridCraft window while AI agents may use it ([agents in the open window](mcp.md#agents-in-the-open-window)), otherwise a session without a window; `--headless`, `--in` and `--sample` always use one. Root options: `--automation-read-root DIR` and `--automation-write-root DIR`; each grants its direction of file access and an omitted one denies it, so without them nothing may be opened or saved ([folder access](mcp.md#restrict-file-access-to-a-folder)). `--connect PORT` (a `gridcraft --control` app) still works and is deprecated. |
+| `mcp [--headless] [--when-closed launch\|headless\|error] [--in FILE \| --sample NAME] [--region TAG] [root options]` | MCP server on stdio. `--headless`, `--in`, `--sample`, and `--region` select a session without a window and require both `--automation-read-root DIR` and `--automation-write-root DIR`. Either missing root causes a usage error (exit 2). Plain `mcp` uses [launcher settings](mcp.md#agents-in-the-open-window) and accepts either root as an optional override. Without a settings directory, plain `mcp` requires both roots for its headless fallback. `--connect PORT` (a `gridcraft --control` app) is deprecated. See [folder access](mcp.md#restrict-file-access-to-a-folder). |
 | `send <port> <method> [json]` | `gridcraft-cli send 7979 engine.execute '{"command":"home.bold","params":{"range":"A1:C1"}}'` — one control-channel request to a running app (`gridcraft --control 7979`). |
 
 ## Region for date-text formulas
@@ -63,8 +63,8 @@ to both its oracle recalculation and the workbook read back for round-trip compa
 Region is an application preference and is not serialized into XLSX. Formula names and
 programmatic cell/range input keep their existing canonical en-US syntax.
 
-`mcp --region` selects a headless session. `mcp --connect` rejects `--region`: configure the running application before it opens the
-file instead. A connected client must not silently replace that application's preference.
+`mcp --region` selects a headless session and requires both automation roots. `mcp --connect` rejects `--region`.
+Configure the running application before it opens the file instead. A connected client must not silently replace that application's preference.
 
 ## `run`
 
@@ -90,6 +90,29 @@ gridcraft-cli run --in book.xlsx \
 ```
 
 Command ids and parameters: `gridcraft-cli commands`.
+
+## Queries
+
+A query reads data from files, shapes it in steps and loads it as a table. The workbook keeps it, so
+`data.refreshAll` brings in whatever the files say now. This one puts the monthly CSV files of a
+folder one under the other, adds each customer's name and totals the amounts:
+
+```sh
+cat > sales.jsonl <<'EOF'
+{"command": "query.create", "params": {"name": "Customers", "source": {"kind": "csv", "path": "customers.csv"}, "load": "connectionOnly"}}
+{"command": "query.create", "params": {"name": "Sales", "source": {"kind": "folder", "path": "months"}, "steps": [{"op": "changeType", "columns": [{"column": "Amount", "type": "number"}]}, {"op": "mergeQueries", "query": "Customers", "left": ["Code"], "right": ["Code"], "columns": ["Name"]}, {"op": "groupBy", "keys": ["Name"], "aggregations": [{"name": "Total", "op": "sum", "column": "Amount"}]}]}}
+EOF
+gridcraft-cli run --script sales.jsonl --out sales.xlsx
+# Next month, with one more file in the folder:
+gridcraft-cli run --in sales.xlsx --cmd 'query.allow' --cmd 'data.refreshAll' --out sales.xlsx --overwrite
+```
+
+- `query.allow` is the consent an opened workbook needs before its queries read files; `query.list`
+  shows which files. Automation roots confine them either way.
+- Without `steps`, `query.create` finds the headers and the types by itself. `query.preview` shows
+  what a query gives without loading it, and `query.items` what a workbook offers to read.
+- A refresh keeps the columns added to the table, its totals row, filters and formats. One that
+  fails, or that would write over other cells, leaves the table as it was and says why.
 
 ## `check`
 

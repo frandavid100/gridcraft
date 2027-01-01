@@ -14,8 +14,8 @@ use super::{
 
 mod tabs;
 
-pub(crate) use tabs::remove_sheet;
 use tabs::{activate, delete_sheet, hide_sheet, insert_sheet, move_sheet, rename_sheet, step_sheet, tab_color, unhide_sheet};
+pub(crate) use tabs::{insert_empty_sheet, remove_sheet};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
