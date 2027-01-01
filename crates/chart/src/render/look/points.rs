@@ -6,7 +6,7 @@ use gridcraft_model::chart_look::{Blanks, ChartLook, GroupKind, GroupLook, Label
 use super::super::errors;
 use super::super::frame::Bx;
 use super::super::lines::{decimate, decimate_area, smooth_run};
-use super::super::trend::{clip_unit, draw_trend_labels, draw_trendlines};
+use super::super::trend::{TrendLabel, clip_unit, draw_trendlines};
 use super::super::{MAX_LINE_PTS, MAX_MARKERS, Prim, Rgba, SeriesData, TEXT};
 use super::labels::{self, Label};
 use super::plot::{Across, Pair, piled, unit};
@@ -74,7 +74,7 @@ fn spots(scene: &Scene, i: usize, values: &[Option<(Option<f64>, f64)>]) -> Vec<
         .collect()
 }
 
-pub(super) fn areas(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>) {
+pub(super) fn areas(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>, equations: &mut Vec<TrendLabel>) {
     let g = scene.group;
     let piles = piled(g, scene.data, Some(scene.pair.base()));
     let clamp = |v: f64| scene.pair.val.at(v).clamp(0.0, 1.0);
@@ -113,13 +113,13 @@ pub(super) fn areas(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>) {
     }
     for (i, tops) in drawn {
         errors(ctx, scene, i, &tops);
+        equations.extend(trends(ctx, scene, i, &tops));
     }
 }
 
-pub(super) fn lines(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>) {
+pub(super) fn lines(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>, equations: &mut Vec<TrendLabel>) {
     let g = scene.group;
     let piles = piled(g, scene.data, None);
-    let mut equations = vec![];
     for (i, points) in g.series.iter().zip(&piles) {
         let (Some(look), Some(s)) = (scene.look.series.get(*i), scene.data.series.get(*i)) else { continue };
         let spots = spots(scene, *i, points);
@@ -159,7 +159,6 @@ pub(super) fn lines(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>) {
         let radius = look.marker.map_or(0.0, |m| m.size / 2.0);
         write(scene, *i, &spots, out, (LabelPlace::Right, radius), &|_, s| at(s));
     }
-    draw_trend_labels(ctx, scene.plot, &equations);
 }
 
 pub(super) fn marker(ctx: &mut Ctx, [x, y]: [f32; 2], m: &MarkerLook, auto: Rgba) {
@@ -256,7 +255,7 @@ fn write(
 }
 
 /// Fits and draws the trendlines of a series, and gives their equations.
-pub(super) fn trends(ctx: &mut Ctx, scene: &Scene, i: usize, spots: &[Option<Spot>]) -> Vec<String> {
+pub(super) fn trends(ctx: &mut Ctx, scene: &Scene, i: usize, spots: &[Option<Spot>]) -> Vec<TrendLabel> {
     let Some(s) = scene.data.series.get(i).filter(|s| !s.trendlines.is_empty() && scene.group.stacking == Stacking::None) else {
         return vec![];
     };

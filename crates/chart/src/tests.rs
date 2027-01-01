@@ -2772,6 +2772,40 @@ fn error_bars_go_from_the_points_to_their_amounts() {
 }
 
 #[test]
+fn each_equation_goes_by_the_end_of_its_line_in_its_color() {
+    let colors = [[0x20, 0x40, 0x80, 0xFF], [0x80, 0x20, 0x20, 0xFF], [0xFF, 0xF0, 0x80, 0xFF]];
+    for kind in [ChartKind::Line, ChartKind::ColumnClustered, ChartKind::BarClustered, ChartKind::Scatter] {
+        let one = |(i, color): (usize, Rgba)| {
+            let spec = Trendline { display_equation: true, display_r_squared: true, ..Trendline::default() };
+            let values: Vec<f64> = (1..=5).map(|x| f64::from(x) * (i + 1) as f64).collect();
+            SeriesData { trendlines: vec![TrendlineData { name: "T".into(), spec, color }], ..series("A", &values, color, kind) }
+        };
+        let data = ChartData { series: colors.into_iter().enumerate().map(one).collect(), ..ChartData::default() };
+        let prims = render(&chart(kind), &data, 600.0, 400.0, &ApproxMeasure);
+        let label = |start: &str| {
+            let found = prims.iter().filter_map(|p| match p {
+                Prim::Text { text, x, y, color, .. } if text.starts_with(start) => Some((*x, *y, *color)),
+                _ => None,
+            });
+            found.collect::<Vec<_>>()
+        };
+        let (equations, shares) = (label("y = "), label("R² = "));
+        assert_eq!((equations.len(), shares.len()), (3, 3), "{kind:?}");
+        for (i, (a, b)) in equations.iter().zip(&shares).enumerate() {
+            assert!(a.0 == b.0 && b.1 > a.1 && a.2 == b.2, "{kind:?}");
+            if i < 2 {
+                assert_eq!(a.2, colors[i]);
+            } else {
+                assert!(a.2[0] < 0x90 && a.2[0] > a.2[2], "a light color is darker, to be read");
+            }
+            for c in equations.get(i + 1..).unwrap_or_default() {
+                assert!((a.0 - c.0).abs() > 20.0 || (a.1 - c.1).abs() >= 20.0, "{kind:?}: one over another");
+            }
+        }
+    }
+}
+
+#[test]
 fn trendlines_are_named_with_the_words_of_the_workbook() {
     let mut wb = Workbook::new();
     wb.trendline_names = ["Lineal", "Exponencial", "Logarítmica", "Polinómica", "Potencial", "Media móvil de {}"].map(Into::into);

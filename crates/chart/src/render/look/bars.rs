@@ -4,12 +4,13 @@ use gridcraft_model::chart_look::{LabelPlace, Stacking};
 
 use super::super::Prim;
 use super::super::frame::Bx;
+use super::super::trend::TrendLabel;
 use super::labels::{self, Label};
 use super::plot::{Across, piled};
 use super::points::{Scene, Spot, errors, trends};
 use super::{Ctx, HAlign, VAlign, colored, stroke};
 
-pub(super) fn draw(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>) {
+pub(super) fn draw(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>, equations: &mut Vec<TrendLabel>) {
     let Across::Cats(cats) = &scene.pair.across else { return };
     let g = scene.group;
     let together = if g.stacking == Stacking::None { g.series.len().max(1) } else { 1 };
@@ -54,7 +55,7 @@ pub(super) fn draw(ctx: &mut Ctx, scene: &Scene, out: &mut Vec<Label>) {
             spots.push(spot);
         }
         errors(ctx, scene, *i, &spots);
-        trends(ctx, scene, *i, &spots);
+        equations.extend(trends(ctx, scene, *i, &spots));
     }
 }
 

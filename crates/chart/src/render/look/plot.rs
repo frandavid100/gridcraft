@@ -4,6 +4,7 @@ use gridcraft_model::chart_look::{AxesLook, Blanks, ChartLook, Crossing, GroupKi
 
 use super::super::errors;
 use super::super::frame::{Bx, value_range};
+use super::super::trend::draw_trend_labels;
 use super::axes::{Axis, axis_across, axis_values, draw_axis, draw_grid, margins};
 use super::cats::Cats;
 use super::scale::{Span, ValueScale};
@@ -211,6 +212,7 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, (look, more):
         draw_grid(ctx, p, a, plot);
     }
     let mut labels = vec![];
+    let mut equations = vec![];
     let mut order: Vec<&GroupLook> = look.groups.iter().collect();
     order.sort_by_key(|g| match g.kind {
         GroupKind::Area => 0,
@@ -223,9 +225,9 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, (look, more):
         let scene =
             points::Scene { data, look, more, plot, pair, group: g, blanks: if g.kind == GroupKind::Area { Blanks::Zero } else { look.blanks } };
         match g.kind {
-            GroupKind::Column | GroupKind::Bar => bars::draw(ctx, &scene, &mut labels),
-            GroupKind::Area => points::areas(ctx, &scene, &mut labels),
-            _ => points::lines(ctx, &scene, &mut labels),
+            GroupKind::Column | GroupKind::Bar => bars::draw(ctx, &scene, &mut labels, &mut equations),
+            GroupKind::Area => points::areas(ctx, &scene, &mut labels, &mut equations),
+            _ => points::lines(ctx, &scene, &mut labels, &mut equations),
         }
     }
     let outside = margins(ctx, pairs.iter().flat_map(|(_, a)| a), plot, whole);
@@ -239,4 +241,5 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, (look, more):
         axes::table(ctx, chart, data, look, p, plot);
     }
     labels.into_iter().for_each(|l| l.draw(ctx, whole));
+    draw_trend_labels(ctx, plot, &equations);
 }
