@@ -64,6 +64,28 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
             }
             other => return Err(cant(other, "Text")),
         },
+        "Json.FromValue" => {
+            let mut out = String::new();
+            json_text(ev, a.at(0), 0, &mut out)?;
+            match a.int(1, 65001)? {
+                65001 => made(out.into_bytes()),
+                other => return Err(MError::expr(format!("Writing JSON in the encoding {other} isn't supported yet."))),
+            }
+        }
+        "Binary.ToList" => {
+            let b = binary(a.at(0))?;
+            if b.bytes.len() > super::super::eval::MAX_LIST {
+                return Err(limit("The binary value has too many bytes for a list."));
+            }
+            MValue::list(b.bytes.iter().map(|b| MValue::Number(f64::from(*b))).collect())
+        }
+        "Binary.FromList" => {
+            let byte = |v: &MValue| match v {
+                MValue::Number(n) if (0.0..=255.0).contains(n) && n.fract() == 0.0 => Ok(*n as u8),
+                other => Err(cant(other, "Byte")),
+            };
+            made(a.list(0)?.iter().map(byte).collect::<MResult<_>>()?)
+        }
         "Binary.Length" => match a.at(0) {
             MValue::Null => MValue::Null,
             v => MValue::Number(binary(v)?.bytes.len() as f64),
@@ -350,6 +372,52 @@ fn json_value(j: &Json, depth: usize) -> MResult<MValue> {
             MValue::record(MRecord::new(fields))
         }
     })
+}
+
+/// A value written as JSON.
+fn json_text(ev: &mut Ev<'_, '_>, v: &MValue, depth: usize, out: &mut String) -> MResult<()> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(limit("The value nests too deeply for JSON."));
+    }
+    ev.tick(1)?;
+    let quoted = |s: &str| serde_json::Value::from(s).to_string();
+    match ev.force(v.clone())? {
+        MValue::Null => out.push_str("null"),
+        MValue::Logical(b) => out.push_str(if b { "true" } else { "false" }),
+        MValue::Number(n) if n.is_finite() => out.push_str(&super::convert::number_text(n)),
+        MValue::Number(_) => out.push_str("null"),
+        MValue::Text(t) => out.push_str(&quoted(&t)),
+        MValue::Binary(b) => out.push_str(&quoted(&crate::io::base64_encode(&b.bytes))),
+        MValue::List(l) => {
+            for (i, x) in l.iter().enumerate() {
+                out.push(if i == 0 { '[' } else { ',' });
+                json_text(ev, x, depth + 1, out)?;
+            }
+            out.push_str(if l.is_empty() { "[]" } else { "]" });
+        }
+        MValue::Record(r) => {
+            for (i, (n, x)) in r.names.iter().zip(&r.values).enumerate() {
+                out.push(if i == 0 { '{' } else { ',' });
+                out.push_str(&quoted(n));
+                out.push(':');
+                json_text(ev, x, depth + 1, out)?;
+            }
+            out.push_str(if r.names.is_empty() { "{}" } else { "}" });
+        }
+        MValue::Table(t) => {
+            let rows = t.rows.iter().map(|r| MValue::record(t.row_record(r))).collect();
+            json_text(ev, &MValue::list(rows), depth, out)?;
+        }
+        other @ (MValue::Function(_) | MValue::Type(_)) => return Err(cant(&other, "JSON")),
+        other => match super::convert::iso_text(&other) {
+            Some(s) => out.push_str(&quoted(&s)),
+            None => return Err(cant(&other, "JSON")),
+        },
+    }
+    if out.len() > crate::query::m::MAX_TEXT {
+        return Err(limit("The JSON is too long."));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- folders

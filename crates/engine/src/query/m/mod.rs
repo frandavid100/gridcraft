@@ -272,7 +272,7 @@ fn walk_type(t: &TypeExpr, scope: &mut Vec<Rc<str>>, found: &mut Vec<String>, de
         return;
     }
     match t {
-        TypeExpr::Expr(e) => walk(e, scope, found, depth + 1),
+        TypeExpr::Expr(e) | TypeExpr::TableOf(e) => walk(e, scope, found, depth + 1),
         TypeExpr::Nullable(x) | TypeExpr::List(x) => walk_type(x, scope, found, depth + 1),
         TypeExpr::Record(fs) | TypeExpr::Table(fs) => {
             for (_, x) in fs {
