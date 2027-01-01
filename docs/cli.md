@@ -113,6 +113,12 @@ gridcraft-cli run --in sales.xlsx --cmd 'query.allow' --cmd 'data.refreshAll' --
   what a query gives without loading it, and `query.items` what a workbook offers to read.
 - A refresh keeps the columns added to the table, its totals row, filters and formats. One that
   fails, or that would write over other cells, leaves the table as it was and says why.
+- The queries Excel keeps in a workbook are listed and refreshed too (`"excel": true`), as far as
+  their M functions are supported: one that isn't is named in the error. Excel's part of the file is
+  written back unchanged; an edited query is saved beside it and stands for Excel's in GridCraft.
+- `query.relocate` points queries at files that moved, such as the ones of a workbook from another
+  computer: `{"from": "C:\\Data\\Sales", "to": "/home/ann/Sales"}`.
+- `{"kind": "m", "formula": "let … in …"}` is a source written in M.
 
 ## `check`
 

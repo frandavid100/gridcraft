@@ -1,7 +1,8 @@
 //! GridCraft's Get & Transform queries in an XLSX package.
 //!
 //! Excel keeps its own Power Query definitions in a `DataMashup` custom XML part (a binary
-//! package) with connections and query tables; GridCraft passes those through untouched. Its own
+//! package) with connections and query tables; GridCraft reads them (`mashup`) and writes them back
+//! untouched. Its own
 //! query definitions (typed steps, `gridcraft_model::query`) go in a separate custom XML part,
 //! `customXml/gridcraftQueries.xml`, whose root element is in GridCraft's namespace and holds the
 //! definitions as JSON text. Custom XML parts are kept by Excel when it saves, so a workbook keeps
@@ -80,10 +81,11 @@ pub fn unkeep(preserved: &mut Option<Arc<Preserved>>, parts: &[String]) {
 
 /// Writes the query part when the workbook has queries.
 pub fn write(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) {
-    if wb.queries.is_empty() {
+    let own: Vec<&Query> = wb.queries.iter().filter(|q| !q.excel).collect();
+    if own.is_empty() {
         return;
     }
-    let Ok(json) = serde_json::to_string(&wb.queries) else { return };
+    let Ok(json) = serde_json::to_string(&own) else { return };
     let mut x = String::from(XML_DECL);
     let _ = write!(x, "<{ROOT} xmlns=\"{NS_QUERIES}\" version=\"1\">{}</{ROOT}>", esc(&json));
     out.default_type("xml", "application/xml");

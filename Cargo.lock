@@ -3412,6 +3412,7 @@ dependencies = [
  "gridcraft-xlsx",
  "image",
  "log",
+ "miniz_oxide 0.9.1",
  "serde",
  "serde_json",
  "tempfile",

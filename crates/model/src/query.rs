@@ -2,8 +2,7 @@
 //! ordered transformation steps (Applied Steps), where the result is loaded and how it refreshes.
 //!
 //! The model only holds definitions and the facts of the last refresh; `gridcraft-engine`
-//! evaluates them. Steps are a typed list rather than M code: nothing here is ever parsed or executed
-//! as a script.
+//! evaluates them. Steps are a typed list; the queries Excel keeps in a workbook are M formulas.
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +33,10 @@ pub struct Query {
     /// What the last refresh produced.
     #[serde(default)]
     pub status: QueryStatus,
+    /// Read from the part Excel keeps its queries in, which is written back as it was. Editing the
+    /// query clears this: from then on it is saved with the workbook's own, in the place of Excel's.
+    #[serde(skip)]
+    pub excel: bool,
 }
 
 impl Query {
@@ -46,6 +49,7 @@ impl Query {
             load: QueryLoad::default(),
             refresh: RefreshOptions::default(),
             status: QueryStatus::default(),
+            excel: false,
         }
     }
 }
@@ -100,6 +104,8 @@ pub enum QuerySource {
     CurrentWorkbook { name: String },
     /// Another query of this workbook (Reference, and the Combine Queries results).
     Query { name: String },
+    /// A formula in the Power Query M language, as Excel keeps its queries.
+    M { formula: String },
     /// Blank Query: an empty table.
     Blank,
 }
@@ -109,14 +115,23 @@ impl QuerySource {
     pub fn location(&self) -> Option<&str> {
         match self {
             QuerySource::Csv { path, .. } | QuerySource::Workbook { path, .. } | QuerySource::Folder { path, .. } => Some(path),
-            QuerySource::Text { .. } | QuerySource::CurrentWorkbook { .. } | QuerySource::Query { .. } | QuerySource::Blank => None,
+            QuerySource::Text { .. }
+            | QuerySource::CurrentWorkbook { .. }
+            | QuerySource::Query { .. }
+            | QuerySource::M { .. }
+            | QuerySource::Blank => None,
         }
     }
 
     /// Whether evaluating the source reads a file outside the workbook: the queries of a workbook
     /// that was opened from a file stay disabled until the user allows them.
     pub fn is_external(&self) -> bool {
-        self.location().is_some()
+        match self {
+            // By its text: a formula that only mentions such a function counts too, which errs on
+            // the side of asking.
+            QuerySource::M { formula } => ["File.Contents", "Folder.Files", "Folder.Contents"].iter().any(|f| formula.contains(f)),
+            _ => self.location().is_some(),
+        }
     }
 }
 

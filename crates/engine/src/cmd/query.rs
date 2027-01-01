@@ -10,7 +10,7 @@ use gridcraft_model::query::{LoadTo, MAX_NAME, MAX_QUERIES, MAX_STEPS, Query, Qu
 use serde_json::{Value as Json, json};
 
 use super::{CommandSpec, Ctx, EngineError, Result, Session, Workbook, bad, bool_param, cmd, edit, has_doc, str_param};
-use crate::query::{EvalCx, MAX_QUERY_DEPTH, QResult, QTable, load, sources};
+use crate::query::{EvalCx, MAX_QUERY_DEPTH, QResult, QTable, load, m, sources};
 
 /// Rows a preview returns unless asked for another number.
 const PREVIEW_ROWS: usize = 1_000;
@@ -20,7 +20,7 @@ const NOT_ALLOWED: &str = "This workbook came from a file and its queries read o
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "query.list", "List Queries", [], None, "{} → [{name, source, file, steps, load, rows, blocked}]", has_doc, list),
+        cmd!(query "query.list", "List Queries", [], None, "{} → [{name, source, files, steps, load, rows, excel, blocked}]; `excel`: kept in the part Excel reads", has_doc, list),
         cmd!(query "query.get", "Get Query", [], None, "{name} → the query's definition: {name, source, steps, load, …}", has_doc, get),
         cmd!(
             query "query.items",
@@ -45,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Query",
             [],
             None,
-            "{source: {kind: csv, path, delimiter?, encoding?} | {kind: folder, path, extension?: csv, headers?: true, delimiter?, encoding?, sheet?: for workbooks} (every such file in it, one under the other) | {kind: text, text, delimiter?} | {kind: workbook, path, item, item_kind?: sheet|table|definedName} | {kind: currentWorkbook, name} | {kind: query, name} | {kind: blank}, steps?: [{op, …}] (default: headers and types as found), name?, load?: table|connectionOnly, sheet? (default: a new one), cell?} → {query, rows, cols, table, sheet, range}",
+            "{source: {kind: csv, path, delimiter?, encoding?} | {kind: folder, path, extension?: csv, headers?: true, delimiter?, encoding?, sheet?: for workbooks} (every such file in it, one under the other) | {kind: text, text, delimiter?} | {kind: workbook, path, item, item_kind?: sheet|table|definedName} | {kind: currentWorkbook, name} | {kind: query, name} | {kind: m, formula} (Power Query M) | {kind: blank}, steps?: [{op, …}] (default: headers and types as found), name?, load?: table|connectionOnly, sheet? (default: a new one), cell?} → {query, rows, cols, table, sheet, range}",
             has_doc,
             create
         ),
@@ -57,6 +57,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{name, source?, steps?: [{op, …}], newName?, description?, inRefreshAll?, refresh?: bool (default: when the source or the steps change)} → {query, …}",
             has_doc,
             change
+        ),
+        cmd!(
+            "query.relocate",
+            "Change Query Files Location",
+            [],
+            None,
+            "{from, to} points the queries that read the file or folder `from`, or anything in it, to `to` (M formulas too); refresh afterwards → {queries: [name]}",
+            has_doc,
+            relocate
         ),
         cmd!(
             "query.delete",
@@ -216,18 +225,17 @@ fn with_references<'a>(wb: &'a Workbook, q: &'a Query, f: &mut impl FnMut(&'a Qu
     let mut next = vec![q];
     // Deeper chains than a query may have fail when they are evaluated.
     for _ in 0..=MAX_QUERY_DEPTH {
-        let mut names: Vec<&str> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
         for q in std::mem::take(&mut next) {
             f(q);
-            names.extend(q.steps.iter().flat_map(|st| st.op.referenced_queries()));
-            if let QuerySource::Query { name } = &q.source {
-                names.push(name);
-            }
+            names.extend(references(q));
         }
         for n in names {
-            if !seen.iter().any(|x| x.eq_ignore_ascii_case(n)) {
-                seen.push(n);
-                next.extend(wb.queries.iter().find(|q| q.name.eq_ignore_ascii_case(n)));
+            if let Some(q) = wb.queries.iter().find(|q| q.name.eq_ignore_ascii_case(&n))
+                && !seen.iter().any(|x| x.eq_ignore_ascii_case(&n))
+            {
+                seen.push(&q.name);
+                next.push(q);
             }
         }
     }
@@ -248,9 +256,34 @@ pub fn sources_read(d: &crate::DocState, name: Option<&str>) -> Vec<QuerySource>
     out
 }
 
+/// The files and folders that refreshing query `name`, or every query without it, names, allowed or
+/// not: what to ask the user about, and where to look for the ones that moved.
+pub fn places_read(wb: &Workbook, name: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for q in wb.queries.iter().filter(|q| name.map_or(q.refresh.in_refresh_all, |n| q.name.eq_ignore_ascii_case(n))) {
+        with_references(wb, q, &mut |q| {
+            let new: Vec<String> = files_of(wb, q).into_iter().filter(|f| !out.contains(f)).collect();
+            out.extend(new);
+        });
+    }
+    out
+}
+
 /// The name of the query that loaded the table at the active cell.
 pub fn query_at_selection(d: &crate::DocState) -> Option<&str> {
     active_query(d).and_then(|i| d.wb.queries.get(i)).map(|q| q.name.as_str())
+}
+
+/// The names of other queries that `q` reads. Those of an M formula are all the names it doesn't
+/// define, whether there is such a query or not.
+fn references(q: &Query) -> Vec<String> {
+    let mut names: Vec<String> = q.steps.iter().flat_map(|st| st.op.referenced_queries()).map(str::to_string).collect();
+    match &q.source {
+        QuerySource::Query { name } => names.push(name.clone()),
+        QuerySource::M { formula } => names.extend(m::free_names(formula)),
+        _ => {}
+    }
+    names
 }
 
 /// Whether evaluating `q` reads a file.
@@ -263,7 +296,14 @@ fn reads_files(wb: &Workbook, q: &Query) -> bool {
 /// Whether evaluating `q` reads the table that `other` loads.
 fn reads_table_of(wb: &Workbook, q: &Query, other: &Query) -> bool {
     let mut yes = false;
-    with_references(wb, q, &mut |q| yes |= matches!(&q.source, QuerySource::CurrentWorkbook { name } if loads_into(other, name)));
+    with_references(wb, q, &mut |q| {
+        yes |= match &q.source {
+            QuerySource::CurrentWorkbook { name } => loads_into(other, name),
+            // By its text, which is where the table's name is.
+            QuerySource::M { formula } => other.load.table.as_ref().is_some_and(|t| loads_into(other, t) && m::reads_table(formula, t)),
+            _ => false,
+        }
+    });
     yes
 }
 
@@ -412,14 +452,23 @@ fn list(s: &mut Session, _: &Json) -> Result<Json> {
             "name": q.name,
             "description": q.description,
             "source": serde_json::to_value(&q.source).ok().and_then(|v| v.get("kind").cloned()),
-            "file": q.source.location(),
+            "files": files_of(&d.wb, q),
             "steps": q.steps.len(),
             "load": q.load,
             "rows": q.status.rows,
+            "excel": q.excel,
             "blocked": !d.queries_allowed && reads_files(&d.wb, q),
         })
     };
     Ok(Json::Array(d.wb.queries.iter().map(one).collect()))
+}
+
+/// The files and folders `q` names as its sources.
+pub fn files_of(wb: &Workbook, q: &Query) -> Vec<String> {
+    match &q.source {
+        QuerySource::M { formula } => m::paths(wb, formula),
+        src => src.location().map(str::to_string).into_iter().collect(),
+    }
 }
 
 fn get(s: &mut Session, p: &Json) -> Result<Json> {
@@ -480,7 +529,7 @@ fn default_name(src: &QuerySource) -> String {
             std::path::Path::new(path).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or_default()
         }
         QuerySource::Workbook { item: name, .. } | QuerySource::CurrentWorkbook { name } | QuerySource::Query { name } => name,
-        QuerySource::Text { .. } | QuerySource::Blank => "",
+        QuerySource::Text { .. } | QuerySource::M { .. } | QuerySource::Blank => "",
     };
     let name: String = name.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
     if name.trim().is_empty() { "Query1".into() } else { name.trim().to_string() }
@@ -496,6 +545,7 @@ fn create(s: &mut Session, p: &Json) -> Result<Json> {
     let mut q = Query::new(unique_query_name(&d.wb, &name), src);
     q.steps = match steps_param(p)? {
         Some(steps) => steps,
+        None if matches!(q.source, QuerySource::M { .. }) => vec![],
         None => {
             let raw = sources::table(&mut reading(s, d), &q.source).map_err(EngineError::Other)?;
             sources::auto_steps(&q.source, &raw, d.wb.region, d.wb.date_system)
@@ -519,6 +569,17 @@ fn change(s: &mut Session, p: &Json) -> Result<Json> {
         if s.doc()?.wb.queries.iter().enumerate().any(|(i, x)| i != qi && x.name.eq_ignore_ascii_case(&q.name)) {
             return Err(EngineError::Other(format!("A query named '{}' already exists.", q.name)));
         }
+        if q.name != old.name {
+            if q.excel {
+                return Err(EngineError::Other("Excel keeps this query under its name, so it can't be renamed here.".into()));
+            }
+            // Typed steps follow the new name; the text of a formula is the user's.
+            let by_formula =
+                |x: &&Query| matches!(x.source, QuerySource::M { .. }) && references(x).iter().any(|n| n.eq_ignore_ascii_case(&old.name));
+            if let Some(x) = s.doc()?.wb.queries.iter().find(by_formula) {
+                return Err(EngineError::Other(format!("The formula of the query '{}' uses this name. Change it there first.", x.name)));
+            }
+        }
     }
     if let Some(d) = str_param(p, "description") {
         q.description = d.chars().take(4096).collect();
@@ -526,12 +587,18 @@ fn change(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(b) = bool_param(p, "inRefreshAll") {
         q.refresh.in_refresh_all = b;
     }
+    q.excel = false;
     let run = bool_param(p, "refresh").unwrap_or(q.source != old.source || q.steps != old.steps);
     save(s, Some(qi), q, run)
 }
 
 fn delete(s: &mut Session, p: &Json) -> Result<Json> {
     let (qi, q) = named(s, p, "query.delete")?;
+    if q.excel {
+        return Err(EngineError::Other(
+            "This query is in the part of the workbook Excel keeps its queries in, which is saved as it was: delete it in Excel.".into(),
+        ));
+    }
     let table = q.load.table.filter(|_| bool_param(p, "deleteTable").unwrap_or(false));
     edit(s, |cx| {
         if qi < cx.wb.queries.len() {
@@ -544,9 +611,33 @@ fn delete(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+fn relocate(s: &mut Session, p: &Json) -> Result<Json> {
+    let get = |k: &str| str_param(p, k).filter(|v| !v.trim().is_empty()).ok_or_else(|| bad("query.relocate", format!("missing `{k}`")));
+    let (from, to) = (get("from")?, get("to")?);
+    let to = std::path::absolute(to).ok().and_then(|t| t.to_str().map(str::to_string)).unwrap_or_else(|| to.to_string());
+    edit(s, |cx| {
+        let mut changed = Vec::new();
+        for q in &mut cx.wb.queries {
+            let moved = match &mut q.source {
+                QuerySource::Csv { path, .. } | QuerySource::Workbook { path, .. } | QuerySource::Folder { path, .. } => {
+                    m::moved_path(path, from, &to).map(|new| *path = new)
+                }
+                QuerySource::M { formula } => m::relocated(formula, from, &to).map(|new| *formula = new),
+                _ => None,
+            };
+            if moved.is_some() {
+                q.excel = false;
+                changed.push(q.name.clone());
+            }
+        }
+        if changed.is_empty() { Err(EngineError::Other(format!("No query reads {from}."))) } else { Ok(json!({"queries": changed})) }
+    })
+}
+
 fn load_to(s: &mut Session, p: &Json) -> Result<Json> {
     let (qi, mut q) = named(s, p, "query.load")?;
     q.load = Default::default();
+    q.excel = false;
     load_params(s, p, &mut q)?;
     save(s, Some(qi), q, true)
 }
