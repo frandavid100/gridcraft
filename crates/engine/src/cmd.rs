@@ -820,14 +820,31 @@ fn wrapped_line_count(line: &str, width: f32, mut word_w: impl FnMut(&str) -> f3
 }
 
 /// The pixels a row needs for text turned `rotation` degrees, or with its letters stacked (255).
-fn turned_height(text: &str, rotation: i16, size: f32, mut width: impl FnMut(&str) -> f32) -> f32 {
+/// Text that wraps (`fold` is then the width of its column) keeps its line breaks, and upright it
+/// folds into as many lines as fit side by side in the column, as in Excel.
+fn turned_height(text: &str, rotation: i16, size: f32, fold: Option<f32>, mut width: impl FnMut(&str) -> f32) -> f32 {
     let line = size * 96.0 / 72.0 * 1.22;
-    let text = text.replace(['\r', '\n'], "");
+    let text = if fold.is_some() { text.replace('\r', "") } else { text.replace(['\r', '\n'], "") };
+    let broken = text.lines().count().max(1) as f32;
     if rotation == 255 {
-        return (line * text.chars().count() as f32 + 5.0).ceil();
+        return (line * text.chars().filter(|c| *c != '\n').count() as f32 + 5.0).ceil();
+    }
+    let mut longest = text.lines().map(&mut width).fold(0.0, f32::max);
+    if let Some(column) = fold
+        && rotation.abs() == 90
+        && line * (broken + 1.0) <= column
+    {
+        let fits = (column / line).floor();
+        let (mut low, mut high) = (text.split_whitespace().map(&mut width).fold(0.0, f32::max), longest);
+        while high - low > 1.0 {
+            let middle = (low + high) / 2.0;
+            if text.lines().map(|l| wrapped_line_count(l, middle, &mut width)).sum::<f32>() <= fits { high = middle } else { low = middle }
+        }
+        // The slack Excel leaves around folded text.
+        longest = high + 6.0;
     }
     let (sin, cos) = f32::from(rotation.clamp(-90, 90)).abs().to_radians().sin_cos();
-    (width(&text) * sin + line * cos + 5.0).ceil()
+    (longest * sin + line * broken * cos + 5.0).ceil()
 }
 
 /// Recomputes an automatic row height from its content: the largest font, wrapped and turned text.
@@ -979,7 +996,8 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         let mut lines = 1.0f32;
         if st.align.rotation != 0 && (!cell.value.is_empty() || cell.formula.is_some()) {
             let text = crate::display::cell_text(wb, sh, at);
-            let tall = turned_height(&text, st.align.rotation, size, |line| widths.of(line, cell.style, &st.font));
+            let fold = (st.align.wraps() && crate::display::cell_can_wrap(wb, sh, at, &cell.value)).then(|| sh.col_width(c));
+            let tall = turned_height(&text, st.align.rotation, size, fold, |line| widths.of(line, cell.style, &st.font));
             need = need.max(tall.max(line).min(546.0));
             continue;
         }
@@ -1055,6 +1073,14 @@ mod turned_text_tests {
         assert_eq!(turn(&mut s, json!(0)), flat);
         s.execute("home.rowHeight", json!({"rows": "1:1", "height": 20})).unwrap();
         assert_eq!(turn(&mut s, json!("up")), 20.0, "a height set by hand stays");
+
+        // Upright text that wraps folds into the lines its column has room for.
+        s.execute("range.setValues", json!({"range": "A3", "values": [["Least deprived ten percent"]]})).unwrap();
+        s.execute("home.orientation", json!({"range": "A3", "angle": "up"})).unwrap();
+        let whole = s.doc().unwrap().wb.sheets[0].row_height(2);
+        s.execute("home.wrapText", json!({"range": "A3", "on": true})).unwrap();
+        let folded = s.doc().unwrap().wb.sheets[0].row_height(2);
+        assert!(folded < whole * 0.8, "{folded} {whole}");
     }
 }
 
