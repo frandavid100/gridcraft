@@ -3,7 +3,7 @@
 
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{
-    Anchor, Chart, Color, DefinedName, HAlign, LegendPos, NumFmt, Shape, ShapeKind, Sheet, SheetViewMode, TableColumn, TotalsFn, Trendline,
+    Anchor, Chart, Color, DefinedName, HAlign, LegendPos, NumFmt, Series, Shape, ShapeKind, Sheet, SheetViewMode, TableColumn, TotalsFn, Trendline,
     TrendlineKind, Workbook,
 };
 use serde_json::{Value as Json, json};
@@ -21,6 +21,7 @@ mod scripts;
 mod window;
 
 pub(crate) use cells::is_checkbox_cell;
+pub(crate) use chart::replace_series;
 use cells::{background, checkbox, draw_border, new_cell_style, recently_used, theme_colors, theme_fonts, toggle_checkbox, use_in_formula};
 use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data, set_scatter_series_x, set_values_range};
 use data::{from_csv, from_table_range, queries, table_resize};

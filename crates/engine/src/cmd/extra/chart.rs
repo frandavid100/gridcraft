@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use super::{
-    CellRef, Chart, Color, EngineError, Json, LegendPos, RangeRef, Result, Session, Trendline, TrendlineKind, bad, bool_param, cell_param_on, edit,
+    CellRef, Chart, Color, EngineError, Json, LegendPos, RangeRef, Result, Series, Session, Trendline, TrendlineKind, bad, bool_param, cell_param_on, edit,
     f64_param, json, split_sheet, str_param, u32_param,
 };
 
@@ -221,7 +223,7 @@ pub(super) fn select_data(s: &mut Session, p: &Json) -> Result<Json> {
     }
     with_chart(s, p, move |c| {
         if let Some((series, source, by_rows)) = rebuilt {
-            c.series = series;
+            replace_series(c, series);
             crate::cmd::insert::scatter_x_from_first(c.kind, &mut c.series);
             c.source = Some(source);
             c.by_rows = by_rows;
@@ -238,6 +240,23 @@ pub(super) fn select_data(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(())
     })
+}
+
+/// Gives `c` series made from other cells. Each keeps the look and the trendlines of the one in its
+/// place, as in Excel.
+pub(crate) fn replace_series(c: &mut Chart, series: Vec<Series>) {
+    let old = std::mem::replace(&mut c.series, series);
+    for (new, old) in c.series.iter_mut().zip(old) {
+        *new = Series {
+            name: new.name.take(),
+            categories: new.categories.take(),
+            values: std::mem::take(&mut new.values),
+            bubble_sizes: new.bubble_sizes.take(),
+            number_format: new.number_format.take(),
+            innermost_categories: new.innermost_categories,
+            ..old
+        };
+    }
 }
 
 /// Changes one scatter series without rebuilding the chart's data block.
@@ -323,12 +342,22 @@ pub(super) fn move_chart(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let at = cell_param_on(s, p, "at", target.unwrap_or(si))?;
     edit(s, |cx| {
-        let mut chart = cx.sheet_mut(si)?.charts.remove(ci);
+        let from = cx.sheet_mut(si)?;
+        let mut chart = from.charts.remove(ci);
+        // What its file says of it goes with it.
+        let kept = from.preserved.as_mut().filter(|_| target.is_some_and(|t| t != si)).and_then(|p| {
+            let at = p.charts.iter().position(|k| k.id == chart.id)?;
+            Some(Arc::make_mut(p).charts.remove(at))
+        });
         if let Some(a) = at {
             chart.anchor.cell = a;
         }
         let dest = target.unwrap_or(si);
-        cx.sheet_mut(dest)?.charts.push(chart);
+        let to = cx.sheet_mut(dest)?;
+        to.charts.push(chart);
+        if let Some(kept) = kept {
+            Arc::make_mut(to.preserved.get_or_insert_with(Default::default)).charts.push(kept);
+        }
         Ok(Json::Null)
     })
 }

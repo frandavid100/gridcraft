@@ -469,7 +469,7 @@ pub(super) fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(c) = cx.sheet_mut(si)?.charts.get_mut(ci) {
             c.source.get_or_insert(src);
             c.by_rows = by_rows;
-            c.series = series;
+            crate::cmd::extra::replace_series(c, series);
             scatter_x_from_first(c.kind, &mut c.series);
         }
         Ok(Json::Null)

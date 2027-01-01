@@ -1,8 +1,9 @@
 //! Reads how a chart looks from the part it came in, which is kept whole: the model holds only
-//! what can be edited. A chart that has been edited is drawn, as it is saved, from the model.
+//! what can be edited. A chart that has been edited is drawn, as it is saved, from that part with the
+//! changes in it, or from the model when the part can't have them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -27,14 +28,38 @@ thread_local! {
     static LOOKS: RefCell<Cached> = RefCell::new(HashMap::new());
 }
 
-/// How `chart`, one of `sheet`, looks in its file. `None` for a chart made or edited here, and for
-/// the kinds that are only drawn from the model.
+/// An edited chart, with the part it was read from, the theme and how it looks now.
+type Edited = (Weak<[u8]>, Theme, Chart, Option<Rc<ChartLook>>);
+/// Most edited charts remembered between paints.
+const MAX_EDITED: usize = 64;
+
+thread_local! {
+    static EDITED: RefCell<VecDeque<Edited>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// How `chart`, one of `sheet`, looks in its file, with what was edited here. `None` for a chart
+/// made here, and for the kinds that are only drawn from the model.
 pub fn chart_look(wb: &Workbook, sheet: &Sheet, chart: &Chart) -> Option<Rc<ChartLook>> {
     let kept = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == chart.id)?;
-    if crate::passthrough::unplaced(chart) != kept.chart {
-        return None;
-    }
     let data = &kept.parts.iter().find(|p| normalize(&p.name) == normalize(&kept.part))?.data;
+    let now = crate::passthrough::unplaced(chart);
+    let look = |data: &[u8]| parse(data).ok().and_then(|root| read(&root, chart.series.len(), &wb.theme)).map(Rc::new);
+    if !crate::chart_edit::same_in_file(&now, &kept.chart) {
+        let known = EDITED.with(|edited| {
+            let of = |e: &&Edited| Weak::as_ptr(&e.0) == Arc::as_ptr(data) && e.0.strong_count() > 0 && e.1 == wb.theme && e.2 == now;
+            edited.borrow().iter().find(of).map(|e| e.3.clone())
+        });
+        return known.unwrap_or_else(|| {
+            let si = wb.sheets.iter().position(|s| std::ptr::eq(&raw const **s, sheet))?;
+            let new = crate::chart_edit::edited(data, &kept.chart, &now, wb, si).and_then(|data| look(&data));
+            EDITED.with(|edited| {
+                let mut edited = edited.borrow_mut();
+                edited.truncate(MAX_EDITED - 1);
+                edited.push_front((Arc::downgrade(data), wb.theme.clone(), now, new.clone()));
+            });
+            new
+        });
+    }
     let key = Arc::as_ptr(data).cast::<u8>();
     LOOKS.with(|looks| {
         if let Some((alive, theme, look)) = looks.borrow().get(&key)
@@ -43,7 +68,7 @@ pub fn chart_look(wb: &Workbook, sheet: &Sheet, chart: &Chart) -> Option<Rc<Char
         {
             return look.clone();
         }
-        let look = parse(data).ok().and_then(|root| read(&root, chart.series.len(), &wb.theme)).map(Rc::new);
+        let look = look(data);
         let mut looks = looks.borrow_mut();
         if looks.len() >= MAX_CACHED {
             looks.clear();

@@ -28,12 +28,13 @@ thread_local! {
 }
 
 /// The shapes inside of `chart`, one of `sheet`, in the order to paint them over it. Their anchors
-/// say where they are from its left top corner. They stay while the chart is as its file has it.
+/// say where they are from its left top corner. They stay when the chart is
+/// edited, as in its file.
 pub fn chart_shapes(sheet: &Sheet, chart: &Chart) -> Rc<Vec<GroupPart>> {
     let kept = sheet.preserved.as_deref().and_then(|p| p.charts.iter().find(|k| k.id == chart.id));
     match kept {
-        Some(kept) if crate::passthrough::unplaced(chart) == kept.chart => shapes_of(kept, (chart.anchor.width, chart.anchor.height)),
-        _ => Rc::default(),
+        Some(kept) => shapes_of(kept, (chart.anchor.width, chart.anchor.height)),
+        None => Rc::default(),
     }
 }
 

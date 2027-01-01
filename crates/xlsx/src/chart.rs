@@ -382,7 +382,14 @@ pub(crate) fn plot_pivot_caches(wb: &mut Workbook, pending: &[(u32, Vec<PivotSer
         let Some(mut ch) = wb.sheet(si).and_then(|sh| sh.charts.get(ci)).cloned() else { continue };
         plot_cached(wb, si, &mut ch, caches);
         if let Some(slot) = wb.sheet_mut(si).and_then(|sh| sh.charts.get_mut(ci)) {
-            *slot = ch;
+            *slot = ch.clone();
+        }
+        // Its original is this chart too.
+        if let Some(sheet) = wb.sheet_mut(si)
+            && let Some(p) = sheet.preserved.as_mut().filter(|p| p.charts.iter().any(|k| k.id == *id))
+            && let Some(k) = std::sync::Arc::make_mut(p).charts.iter_mut().find(|k| k.id == *id)
+        {
+            k.chart = crate::passthrough::unplaced(&ch);
         }
     }
 }
@@ -549,22 +556,33 @@ fn read_pie_labels(root: &El) -> PieLabels {
     }
 }
 
-pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut ChartReadBudget) -> (Chart, Vec<PivotSeriesCache>) {
-    let plot = root.and_then(|r| r.path(&["chart", "plotArea"]));
-    let groups: Vec<&El> = plot.map(|p| p.children.iter().filter(|g| g.name.ends_with("Chart")).collect()).unwrap_or_default();
-    fn ax_ids(g: &El) -> Vec<&str> {
-        g.kids("axId").filter_map(|a| a.attr("val")).collect()
-    }
-    // An empty group draws nothing: the chart's kind and axes come from the groups with series
-    // (a chart without series from its first group).
-    let kinded: Vec<(&El, ChartKind)> = groups.iter().filter_map(|g| group_kind(g).map(|k| (*g, k))).collect();
-    let with_series = kinded.iter().any(|(g, _)| g.child("ser").is_some());
-    let drawing: Vec<(&El, ChartKind)> = kinded.iter().copied().filter(|(g, _)| !with_series || g.child("ser").is_some()).collect();
-    let first_kind = drawing.first().map_or_else(|| map_chart_type(dc.kind, plot), |(_, k)| *k);
+/// The axes the groups of `plot` name.
+fn ax_ids(g: &El) -> Vec<&str> {
+    g.kids("axId").filter_map(|a| a.attr("val")).collect()
+}
+
+/// The groups of a plot area that are drawn, with the kind of each. An empty group draws nothing:
+/// the chart's kind and axes come from the groups with series (a chart without series from its
+/// first group).
+pub(crate) fn drawn_groups(plot: &El) -> Vec<(&El, ChartKind)> {
+    let kinded = plot.children.iter().filter(|g| g.name.ends_with("Chart")).filter_map(|g| group_kind(g).map(|k| (g, k)));
+    let with_series = kinded.clone().any(|(g, _)| g.child("ser").is_some());
+    kinded.filter(|(g, _)| !with_series || g.child("ser").is_some()).collect()
+}
+
+/// A chart's primary axes.
+pub(crate) struct PrimaryAxes<'a> {
+    ids: Vec<&'a str>,
+    /// The axes that hold the titles, by their place among the children of the plot area.
+    pub(crate) x: Option<usize>,
+    pub(crate) y: Option<usize>,
+}
+
+pub(crate) fn primary_axes<'a>(plot: &'a El, drawing: &[(&'a El, ChartKind)]) -> PrimaryAxes<'a> {
     // The primary axes are the pair whose value axis sits left or bottom (a secondary pair is on
     // the right or top), else the first group's; series on other axes are secondary.
     let mut val_sides: HashMap<&str, &str> = HashMap::new();
-    for a in plot.into_iter().flat_map(|p| p.kids("valAx")) {
+    for a in plot.kids("valAx") {
         #[cfg(test)]
         VAL_AXIS_VISITS.with(|n| n.set(n.get().saturating_add(1)));
         if let (Some(id), Some(pos)) = (a.child_val("axId"), a.child_val("axPos")) {
@@ -587,19 +605,31 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     // deleted one.
     let primary = |a: &El| a.child_val("axId").is_some_and(|id| primary_axes.contains(&id));
     let shown = |a: &El| !a.child("delete").is_some_and(|c| c.flag("val", true));
-    let first_of = |tags: &[&str], pos: &[&str]| -> Option<&El> {
-        let fits = |a: &&El| tags.contains(&a.name.as_str()) && (pos.is_empty() || a.child_val("axPos").is_some_and(|p| pos.contains(&p)));
-        let axes = plot.into_iter().flat_map(|p| p.children.iter()).filter(fits);
+    let first_of = |tags: &[&str], pos: &[&str]| -> Option<usize> {
+        let fits = |(_, a): &(usize, &El)| tags.contains(&a.name.as_str()) && (pos.is_empty() || a.child_val("axPos").is_some_and(|p| pos.contains(&p)));
+        let axes = plot.children.iter().enumerate().filter(fits);
         let ranked: [&dyn Fn(&El) -> bool; 4] = [&|a| primary(a) && shown(a), &shown, &primary, &|_| true];
-        ranked.into_iter().find_map(|r| axes.clone().find(|a| r(a)))
+        ranked.into_iter().find_map(|r| axes.clone().find(|(_, a)| r(a))).map(|(i, _)| i)
     };
     // The primary pair's group says whether its axes are both value axes (a scatter's).
-    let primary_kind = drawing.iter().zip(&pairs).find(|(_, ids)| **ids == primary_axes).map_or(first_kind, |((_, k), _)| *k);
-    let (x_ax, y_ax) = if matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble) {
+    let primary_kind = drawing.iter().zip(&pairs).find(|(_, ids)| **ids == primary_axes).map(|((_, k), _)| *k).or(drawing.first().map(|(_, k)| *k));
+    let (x, y) = if matches!(primary_kind, Some(ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble)) {
         (first_of(&["valAx"], &["b", "t"]), first_of(&["valAx"], &["l", "r"]))
     } else {
         (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
     };
+    PrimaryAxes { ids: primary_axes, x, y }
+}
+
+pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut ChartReadBudget) -> (Chart, Vec<PivotSeriesCache>) {
+    let plot = root.and_then(|r| r.path(&["chart", "plotArea"]));
+    let groups: Vec<&El> = plot.map(|p| p.children.iter().filter(|g| g.name.ends_with("Chart")).collect()).unwrap_or_default();
+    let drawing = plot.map(drawn_groups).unwrap_or_default();
+    let first_kind = drawing.first().map_or_else(|| map_chart_type(dc.kind, plot), |(_, k)| *k);
+    let axes = plot.map(|p| primary_axes(p, &drawing));
+    let axis = |i: Option<usize>| plot.and_then(|p| p.children.get(i?));
+    let (x_ax, y_ax) = (axis(axes.as_ref().and_then(|a| a.x)), axis(axes.as_ref().and_then(|a| a.y)));
+    let primary_axes = axes.map(|a| a.ids).unwrap_or_default();
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax), title_of(y_ax)) } else { dc.axis_titles.clone() };
     // Each series element with its axes and the kind its group draws it as (a line's markers and
@@ -629,7 +659,12 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 .as_ref()
                 .and_then(fill_color)
                 .or_else(|| s.line.as_ref().and_then(|l| l.fill.as_ref()).and_then(fill_color))
-                .or_else(|| sel.and_then(|e| e.path(&["marker", "spPr", "solidFill"])).and_then(dml_color));
+                .or_else(|| {
+                    // A series of markers, which can be hollow.
+                    let sp = sel.and_then(|e| e.path(&["marker", "spPr"]))?;
+                    let of = if sp.child("noFill").is_some() { sp.child("ln")? } else { sp };
+                    of.child("solidFill").and_then(dml_color)
+                });
             let mut trendline_els = sel
                 .into_iter()
                 .flat_map(|e| e.kids("trendline").take(16))

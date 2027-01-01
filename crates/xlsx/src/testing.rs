@@ -23,3 +23,11 @@ pub fn encrypt_workbook_standard(package: &[u8], password: &str) -> Vec<u8> {
 pub fn compound_file(streams: &[(&str, &[u8])]) -> Vec<u8> {
     craft_cfb::write_streams(craft_cfb::Version::V3, streams).unwrap()
 }
+
+/// The chart part `chart`, one of sheet `si`, is saved as once it has been edited: `None` when it
+/// is written from the model.
+pub fn edited_chart(wb: &gridcraft_model::Workbook, si: usize, chart: &gridcraft_model::Chart) -> Option<Vec<u8>> {
+    let kept = wb.sheet(si)?.preserved.as_deref()?.charts.iter().find(|k| k.id == chart.id)?;
+    let data = &kept.parts.iter().find(|p| p.name.eq_ignore_ascii_case(&kept.part))?.data;
+    crate::chart_edit::edited(data, &kept.chart, &crate::passthrough::unplaced(chart), wb, si)
+}

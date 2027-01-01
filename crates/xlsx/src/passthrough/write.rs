@@ -503,30 +503,33 @@ pub fn native_workbook(wb: &Workbook) -> Option<Workbook> {
     Some(out)
 }
 
-/// The kept original of the embedded chart `ch` of `sheet`, when it can be written in place of
-/// GridCraft's chart part: the chart is unchanged since it was read (moving or resizing it only
-/// changes the drawing, which GridCraft writes), every sheet the kept formulas name still exists
-/// under the same name (a rename or delete would leave them pointing at nothing), and the kept
-/// XML still parses. When its caches can be fully compared within the cache budget, a
+/// The embedded chart `ch` of `sheet` as its file had it, with what the user has changed in it (see
+/// [`crate::chart_edit`]; moving or resizing it only changes the drawing, which GridCraft writes),
+/// when it can be written in place of GridCraft's chart part: every sheet its formulas name still
+/// exists under the same name (a rename or delete would leave them pointing at nothing), and the
+/// kept XML still parses. When its caches can be fully compared within the cache budget, a
 /// PivotChart's caches must also still match its live source cells: reopening stale caches
 /// would replace the edited data with literals. `None` means: write the chart from the model,
 /// with fresh caches. An incomplete comparison keeps the original XML.
-pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, out: &mut KeptOut) -> Option<&'a PreservedChart> {
+pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, out: &mut KeptOut) -> Option<Cow<'a, PreservedChart>> {
     let k = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == ch.id)?;
-    if unplaced(ch) != k.chart || !k.parts.iter().any(|q| normalize(&q.name) == normalize(&k.part)) {
-        return None;
+    let part = k.parts.iter().position(|q| normalize(&q.name) == normalize(&k.part))?;
+    let (now, mut k) = (unplaced(ch), Cow::Borrowed(k));
+    let edited = !crate::chart_edit::same_in_file(&now, &k.chart);
+    if edited {
+        let data = crate::chart_edit::edited(&k.parts.get(part)?.data, &k.chart, &now, wb, si)?;
+        k.to_mut().parts.get_mut(part)?.data = data.into();
     }
     let names: Vec<Vec<String>> = k.parts.iter().map(plotted_sheets).collect::<Option<_>>()?;
     if !names.iter().flatten().all(|n| wb.sheets.iter().any(|w| same_sheet(&w.name, n))) {
         return None;
     }
-    if ch.pivot.is_some() {
+    if ch.pivot.is_some() && !edited {
         let budget = out.chart_cache_budget.get_or_insert_with(crate::chart::ChartReadBudget::new);
         if budget.exceeded {
             return Some(k);
         }
-        let part = k.parts.iter().find(|q| normalize(&q.name) == normalize(&k.part))?;
-        let root = xml::parse(&part.data).ok()?;
+        let root = xml::parse(&k.parts.get(part)?.data).ok()?;
         let (_, caches) = crate::chart::read_chart_with_budget(&root, budget)?;
         // A shortened cache can appear stale only because it no longer covers its range.
         // Keep the original when the bounded comparison could not read every cached point.

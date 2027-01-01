@@ -2049,12 +2049,12 @@ fn an_unedited_chart_has_the_look_and_the_shapes_of_its_file() {
     assert_eq!((text.text.as_str(), text.anchor.dx, text.anchor.dy), ("Best year", a.width / 2.0, a.height / 4.0));
     assert_eq!((text.anchor.width, text.anchor.height), (a.width / 2.0, a.height / 4.0));
 
-    // Once it is edited the model says how it is, as when it is saved.
+    // Once it is edited it keeps its look, as when it is saved.
     let sheet = wb.sheet_mut(0).unwrap();
     sheet.charts[0].title = Some("Mine".into());
     let (sheet, chart) = (wb.sheet(0).unwrap(), &wb.sheet(0).unwrap().charts[0]);
-    assert!(crate::chart_look(&wb, sheet, chart).is_none());
-    assert!(crate::chart_shapes(sheet, chart).is_empty());
+    assert!(crate::chart_look(&wb, sheet, chart).is_some());
+    assert_eq!(crate::chart_shapes(sheet, chart).len(), 1);
 }
 
 #[test]
@@ -2118,7 +2118,7 @@ fn a_moved_and_resized_kept_chart_keeps_its_xml() {
 }
 
 #[test]
-fn an_edited_kept_chart_is_written_from_the_model() {
+fn an_edited_kept_chart_keeps_what_was_not_edited() {
     use gridcraft_model::{Chart, ChartKind};
     type Edit = fn(&mut Chart);
     let chart = formatted_chart_xml();
@@ -2136,8 +2136,14 @@ fn an_edited_kept_chart_is_written_from_the_model() {
         let u = Unpacked::new(&out);
         u.assert_valid();
         let written = u.text(&written_chart(&u));
-        assert!(!written.contains("prstDash") && !written.contains("Notes!"), "{what}: {written}");
-        assert!(u.find(CHART_STYLE.as_bytes()).is_empty() && u.find(CHART_SHAPES.as_bytes()).is_empty(), "{what}");
+        // The axes, the fonts and the parts behind it; bars have their gap and outline too.
+        let (axis, fonts) = (r#"<c:max val="50"/><c:min val="0"/>"#, r#"<a:defRPr sz="1400"/>"#);
+        assert!(written.contains(axis) && written.contains(fonts) && written.contains(r#"<a:defRPr sz="1800" b="1"/>"#), "{what}: {written}");
+        assert!(written.contains(r#"formatCode="0.0""#) && written.contains("<c:userShapes"), "{what}: {written}");
+        let bars = written.contains("prstDash") && written.contains(r#"<c:gapWidth val="40"/>"#) && written.contains("C00000");
+        assert_eq!(bars, what != "kind", "{what}: {written}");
+        assert_eq!(written.contains("Notes!"), what != "title", "{what}");
+        assert!(!u.find(CHART_STYLE.as_bytes()).is_empty() && !u.find(CHART_SHAPES.as_bytes()).is_empty(), "{what}");
         let (wb2, _) = read_xlsx(&out).unwrap();
         let back = &wb2.sheet(0).unwrap().charts[0];
         assert_eq!(
