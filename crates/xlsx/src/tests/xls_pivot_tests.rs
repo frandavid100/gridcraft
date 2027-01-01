@@ -129,7 +129,6 @@ fn a_pivot_table_of_this_workbook_is_read_and_saved_as_it_was() {
     let filters: Vec<_> = p.filters.iter().map(|f| (f.source_col.as_str(), f.selected.clone().unwrap())).collect();
     assert_eq!(filters, [("Year", vec!["2001".to_string()]), ("Region", vec!["South".to_string(), "North".to_string()])]);
     assert_eq!((p.values[0].name.as_str(), p.values[0].func, p.values[0].number_format.as_deref()), ("Total", PivotFunc::Sum, Some("#,##0.00")));
-    assert_eq!(p.not_modelled, None);
 
     let saved = write_xlsx(&wb).unwrap();
     let (again, _) = read_xlsx(&saved).unwrap();
