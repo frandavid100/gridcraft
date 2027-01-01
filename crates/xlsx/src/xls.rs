@@ -82,8 +82,12 @@ fn warning(w: &x::Warning) -> String {
 
 /// [`read_xls_with`] with explicit limits.
 pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: FunctionInfo) -> Result<(Workbook, ReadReport), IoError> {
-    let linked = crate::xls_links::read(bytes);
-    let read = x::read_with(linked.as_ref().map_or(bytes, |l| &l.bytes), limits).map_err(error)?;
+    // Without its links when with them it can't be read.
+    let linked = crate::xls_links::read(bytes).and_then(|l| x::read_with(&l.bytes, limits).ok().map(|read| (read, l)));
+    let (read, linked) = match linked {
+        Some((read, l)) => (read, Some(l)),
+        None => (x::read_with(bytes, limits).map_err(error)?, None),
+    };
     let mut book = read.workbook;
     let mut report = ReadReport::default();
     // What the second pass reads or counts (see `xls_more`) is not worth a warning here.
