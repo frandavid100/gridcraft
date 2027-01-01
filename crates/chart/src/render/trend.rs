@@ -258,6 +258,8 @@ pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[TrendLabel]) 
             .map(|b| (cost(&b), b))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, b)) = best else { continue };
+        // It can be read over a bar or a dark plot.
+        ctx.rect(b.x - 2.0, b.y, b.w + 4.0, b.h, [0xFF, 0xFF, 0xFF, 0xD8], None);
         for (i, t) in lines.iter().enumerate() {
             let y = b.y + i as f32 * lh;
             if y + lh <= plot.bottom() + 1.0 {
