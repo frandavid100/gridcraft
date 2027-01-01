@@ -1,12 +1,17 @@
+use super::write::group_names;
 use super::{
     CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShape, PivotShowAs, PivotSort, PivotTable,
+    PivotValue, RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
 };
 
 /// A cache field as read.
 #[derive(Clone, Debug, Default)]
 struct FieldIn {
+    /// Names of its date groups in the language of the file: (our name, the file's).
+    local: Vec<(String, String)>,
+    /// It has blank cells.
+    blank: bool,
     name: String,
     database: bool,
     /// Shared item captions.
@@ -209,6 +214,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
     if let Some(cf) = x.child("cacheFields") {
         for f in capped(cf.kids("cacheField"), &mut truncated) {
             let items = f.child("sharedItems").map(|si| si.children.iter().map(|e| item_label_el(e, sys)).collect()).unwrap_or_default();
+            let mut local = vec![];
             let group = f.child("fieldGroup").map(|g| {
                 let base = g.attr_u32("base").map(|b| b as usize);
                 let by = match g.child("rangePr").map(|r| r.attr("groupBy").unwrap_or("range")) {
@@ -219,9 +225,13 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
                     _ => None,
                 };
                 let gi = g.child("groupItems").map(|gi| gi.children.iter().map(|e| item_label_el(e, sys)).collect()).unwrap_or_default();
+                let (gi, own) = date_names(by, gi);
+                local = own;
                 (base, by, gi)
             });
             fields.push(FieldIn {
+                local,
+                blank: f.child("sharedItems").is_some_and(|si| si.flag("containsBlank", false)),
                 name: f.attr("name").unwrap_or("").to_string(),
                 database: f.flag("databaseField", true),
                 items,
@@ -287,6 +297,81 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
         }
     }
     Ok(out)
+}
+
+/// What the report of a PivotTable uses that the model has no place for, so computing it here
+/// would give another report.
+fn not_modelled(x: &El, cache: &CacheIn, layout: PivotLayout) -> Option<&'static str> {
+    if x.child("calculatedItems").is_some() {
+        return Some("calculated items");
+    }
+    if x.child("location").and_then(|l| l.attr_u32("colPageCount")).is_some_and(|n| n > 1) {
+        return Some("report filters side by side");
+    }
+    if x.path(&["filters", "filter"]).is_some() {
+        return Some("label, value or date filters");
+    }
+    let modelled = |show: &str| matches!(show, "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow" | "runTotal" | "rankDescending");
+    for d in x.child("dataFields").into_iter().flat_map(|l| l.kids("dataField")) {
+        let newer =
+            d.child("extLst").into_iter().flat_map(|l| l.kids("ext")).filter_map(|e| e.child("dataField")).find_map(|e| e.attr("pivotShowAs"));
+        if !modelled(newer.or(d.attr("showDataAs")).unwrap_or("normal")) {
+            return Some("values shown as a difference, an index or a ranking");
+        }
+    }
+    let fields: Vec<&El> = x.child("pivotFields").map(|f| f.kids("pivotField").collect()).unwrap_or_default();
+    let on =
+        |list: &str| x.child(list).into_iter().flat_map(|l| l.kids("field")).filter_map(|f| f.attr_u32("x")).map(|i| i as usize).collect::<Vec<_>>();
+    let rows = on("rowFields");
+    for &i in rows.iter().chain(&on("colFields")) {
+        let (Some(f), Some(e)) = (cache.fields.get(i), fields.get(i)) else { continue };
+        if f.group.as_ref().is_some_and(|(_, by, _)| by.is_none()) || (f.group.is_none() && f.formula.is_none() && !f.database) {
+            return Some("grouped items");
+        }
+        if has_custom_subtotals(e) {
+            return Some("subtotals of its own functions");
+        }
+    }
+    // Only the innermost field's own layout makes no difference.
+    let own = |i: &usize| {
+        let e = fields.get(*i)?;
+        Some(match (e.flag("compact", true), e.flag("outline", true)) {
+            (_, false) => PivotLayout::Tabular,
+            (true, true) => PivotLayout::Compact,
+            (false, true) => PivotLayout::Outline,
+        })
+    };
+    let outer = rows.len().saturating_sub(1);
+    if rows.iter().take(outer).any(|i| own(i).is_some_and(|l| l != layout)) {
+        return Some("a different layout for some fields");
+    }
+    if x.child("pivotFields").is_some_and(|f| f.kids("pivotField").any(|e| e.flag("insertBlankRow", false))) {
+        return Some("blank rows after each item");
+    }
+    None
+}
+
+/// The items of a date group by our names, and those that the file calls otherwise: it has them in
+/// the language it was made in, between one before the first date and one after the last.
+fn date_names(by: Option<PivotDateGroup>, mut items: Vec<String>) -> (Vec<String>, Vec<(String, String)>) {
+    let Some(by) = by.filter(|by| *by != PivotDateGroup::Years) else { return (items, vec![]) };
+    let names = group_names(by);
+    if items.len() != names.len() + 2 {
+        return (items, vec![]);
+    }
+    let mut own = vec![];
+    for (item, name) in items.iter_mut().skip(1).zip(names) {
+        if *item != name {
+            own.push((name.clone(), std::mem::replace(item, name)));
+        }
+    }
+    (items, own)
+}
+
+/// The items of a pivot field with a custom name: (item label, custom name).
+fn renamed_items(e: &El, labels: &[String]) -> Vec<(String, String)> {
+    let label = |it: &El| labels.get(it.attr_u32("x")? as usize).cloned();
+    items_of(e).iter().filter_map(|it| Some((label(it)?, it.attr("n").filter(|n| !n.is_empty())?.to_string()))).collect()
 }
 
 /// A pivot field's data items (not subtotal or grand-total items).
@@ -464,10 +549,15 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 };
                 by = auto_sort_scope(e);
                 f.caption = e.attr("name").filter(|n| !n.is_empty()).map(str::to_string);
+                // The field of a coarser date grouping has a name of its own in the cache.
+                if f.caption.is_none() && group != PivotDateGroup::None {
+                    f.caption = cache.fields.get(i).filter(|c| !c.database && c.name != group.caption()).map(|c| c.name.clone());
+                }
                 let custom = has_custom_subtotals(e);
                 if custom {
                     cx.warn(format!("PivotTable field \"{name}\": custom subtotal functions are not supported; it shows the automatic subtotal"));
                 }
+                f.show_empty = e.flag("showAll", true);
                 let own = field_subtotals(e);
                 f.subtotal = (own != table_subtotals).then_some(own);
                 f.repeat_labels = x14_ext(e, EXT_X14_FIELD).is_some_and(|x| x.flag("fillDownLabels", false));
@@ -475,12 +565,23 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                     f.number_format = e
                         .attr_u32("numFmtId")
                         .filter(|id| *id != 0)
-                        .and_then(|id| crate::tables::builtin_format(id).map(str::to_string).or_else(|| cx.num_fmts.get(&id).cloned()));
+                        .and_then(|id| cx.num_fmts.get(&id).cloned().or_else(|| crate::tables::builtin_format(id).map(str::to_string)));
                 }
                 let items = items_of(e);
                 let lab = |it: &El| it.attr_u32("x").and_then(|k| labels.get(k as usize)).cloned();
                 f.collapsed_items = items.iter().filter(|it| !it.flag("sd", true)).filter_map(|it| lab(it)).collect();
-                f.item_captions = items.iter().filter_map(|it| Some((lab(it)?, it.attr("n").filter(|n| !n.is_empty())?.to_string()))).collect();
+                f.item_captions = renamed_items(e, labels);
+                for (label, own) in cache.fields.get(i).into_iter().flat_map(|f| &f.local) {
+                    if f.item_captions.iter().all(|(l, _)| l != label) {
+                        f.item_captions.push((label.clone(), own.clone()));
+                    }
+                }
+                // A date group holds the blank cells in its first item, before the first date.
+                let base = cache.fields.get(i).and_then(|f| f.group.as_ref()?.0).unwrap_or(i);
+                let blank = group != PivotDateGroup::None && cache.fields.get(base).is_some_and(|f| f.blank);
+                if let Some(first) = labels.first().filter(|l| blank && l.starts_with('<')) {
+                    f.item_captions.push(("(blank)".into(), first.clone()));
+                }
                 // Not auto-sorted: the `<items>` list fixes the order, even when it happens to be
                 // cache order (new items follow it). The engine shows date groups in date order,
                 // so they keep a list only when it was reordered.
@@ -491,7 +592,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 }
                 if items.iter().any(|it| it.flag("h", false)) && axis_filtered.insert(name.to_lowercase()) {
                     let shown: Vec<String> = items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it)).collect();
-                    filters.push(PivotFilter { source_col: name.clone(), selected: Some(shown) });
+                    filters.push(PivotFilter { source_col: name.clone(), selected: Some(shown), ..PivotFilter::default() });
                 }
             }
             sort_by.push(by);
@@ -505,8 +606,11 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         let Some(i) = p.attr_i64("fld").filter(|i| *i >= 0).map(|i| i as usize) else { continue };
         let Some((name, _)) = field_ref(cx, cache, i) else { continue };
         let labels: &[String] = cache.fields.get(i).map(|f| f.labels()).unwrap_or(&[]);
+        // `item` counts the field's items, in the order they are listed, which name the labels.
         let selected = if let Some(k) = p.attr_u32("item") {
-            labels.get(k as usize).map(|l| vec![l.clone()])
+            let listed = pf(i).map(items_of).unwrap_or_default();
+            let x = if listed.is_empty() { Some(k) } else { listed.get(k as usize).and_then(|it| it.attr_u32("x")) };
+            x.and_then(|x| labels.get(x as usize)).map(|l| vec![l.clone()])
         } else {
             pf(i).and_then(|e| {
                 let items = items_of(e);
@@ -519,7 +623,21 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 })
             })
         };
-        page_filters.push(PivotFilter { source_col: name, selected });
+        let caption = pf(i).and_then(|e| e.attr("name")).filter(|n| !n.is_empty()).map(str::to_string);
+        let item_captions = pf(i).map(|e| renamed_items(e, labels)).unwrap_or_default();
+        page_filters.push(PivotFilter { source_col: name, selected, caption, item_captions, off_report: false });
+    }
+    // A field in no area still filters by its hidden items, as a slicer sets them.
+    let placed: std::collections::HashSet<i64> = row_x.iter().chain(&col_x).copied().chain(pages.iter().filter_map(|p| p.attr_i64("fld"))).collect();
+    for (i, e) in x.child("pivotFields").into_iter().flat_map(|f| f.kids("pivotField")).take(MAX_FIELDS).enumerate() {
+        let hidden = |it: &&El| it.flag("h", false);
+        if placed.contains(&(i as i64)) || !items_of(e).iter().any(hidden) {
+            continue;
+        }
+        let Some((name, PivotDateGroup::None)) = field_ref(cx, cache, i) else { continue };
+        let labels: &[String] = cache.fields.get(i).map(|f| f.labels()).unwrap_or(&[]);
+        let shown = items_of(e).iter().filter(|it| !hidden(it)).filter_map(|it| labels.get(it.attr_u32("x")? as usize).cloned()).collect();
+        page_filters.push(PivotFilter { source_col: name, selected: Some(shown), off_report: true, ..PivotFilter::default() });
     }
     let mut axis_filters = Vec::new();
     let (rows, rows_values) = axis(cx, &row_x, &mut axis_filters);
@@ -579,7 +697,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
             let number_format = d
                 .attr_u32("numFmtId")
                 .filter(|id| *id != 0)
-                .and_then(|id| crate::tables::builtin_format(id).map(str::to_string).or_else(|| cx.num_fmts.get(&id).cloned()));
+                .and_then(|id| cx.num_fmts.get(&id).cloned().or_else(|| crate::tables::builtin_format(id).map(str::to_string)));
             let name = d.attr("name").map(str::to_string).unwrap_or_else(|| format!("{} of {}", func_caption(func), f.name));
             if let Some(last) = data_value.last_mut() {
                 *last = Some(pt.values.len());
@@ -644,7 +762,21 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     if truncated {
         cx.warn(format!("PivotTable \"{}\": field lists past {MAX_FIELDS} entries were dropped; the table is incomplete", pt.name));
     }
+    if pt.columns.is_empty() && pt.values.len() > 1 && !pt.values_on_rows {
+        pt.values_row = x.child("location").and_then(|l| l.attr_u32("firstDataRow")).map(|n| n > 1);
+    }
+    pt.not_modelled = not_modelled(x, cache, pt.layout).map(str::to_string);
     pt.anchor = loc.start;
+    let grand = |list: &str| x.child(list).is_some_and(|l| l.kids("i").last().is_some_and(|i| i.attr("t") == Some("grand")));
+    pt.shape = x.child("location").and_then(|l| {
+        Some(PivotShape {
+            header_rows: l.attr_u32("firstDataRow")?,
+            label_cols: l.attr_u32("firstDataCol")?,
+            grand_row: grand("rowItems"),
+            grand_col: grand("colItems"),
+            values: pt.values.clone(),
+        })
+    });
     let above = if pages.is_empty() { 0 } else { pages.len() as u32 + 1 };
     pt.last_range = Some(RangeRef::new(CellRef::new(loc.start.row.saturating_sub(above), loc.start.col), loc.end));
     pt.cache_fields = cache.fields.iter().filter(|f| f.database).map(|f| f.name.clone()).collect();
@@ -659,4 +791,19 @@ fn capped<T>(items: impl Iterator<Item = T>, truncated: &mut bool) -> Vec<T> {
         *truncated = true;
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_groups_are_known_in_the_language_of_their_file() {
+        let of = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let (items, own) = date_names(Some(PivotDateGroup::Quarters), of(&["<01/01/2024", "Trim.1", "Qtr2", "Trim.3", "Trim.4", ">31/12/2024"]));
+        assert_eq!(items, of(&["<01/01/2024", "Qtr1", "Qtr2", "Qtr3", "Qtr4", ">31/12/2024"]));
+        assert_eq!(own, [("Qtr1", "Trim.1"), ("Qtr3", "Trim.3"), ("Qtr4", "Trim.4")].map(|(a, b)| (a.to_string(), b.to_string())));
+        // Not one for each of the year: they stay as they are.
+        assert_eq!(date_names(Some(PivotDateGroup::Months), of(&["<", "ene", ">"])), (of(&["<", "ene", ">"]), vec![]));
+    }
 }

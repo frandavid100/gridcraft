@@ -409,6 +409,25 @@ fn a_copied_sheets_form_controls_take_free_ids_too() {
     assert_eq!(ids.iter().filter(|&&i| i == u32::MAX).count(), 1, "only the file's slider keeps the largest id");
 }
 
+/// A slicer of a file stays with its sheet: a copy of the sheet doesn't show one that it has not.
+#[test]
+fn a_copied_sheet_does_not_show_the_slicers_it_has_not() {
+    use gridcraft_model::{KeptObject, Preserved, PreservedXml};
+    let mut s = s();
+    let element = |xml: &str| PreservedXml { slot: "group".into(), xml: xml.into() };
+    let kept = |element| {
+        let at = Anchor { cell: at("B2"), ..Anchor::default() };
+        KeptObject { element, anchor: at.clone(), read: at, parts: vec![], over: false, print: true, control: None }
+    };
+    let drawing = Preserved { elements: vec![element("<a><slicer name=\"Kind\"/></a>"), element("<a><grpSp/></a>")], ..Preserved::default() };
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.preserved = Some(std::sync::Arc::new(Preserved { drawing: Some(Box::new(drawing)), ..Preserved::default() }));
+    sh.kept_objects = vec![kept(0), kept(1)];
+    s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+    let shown = |i: usize| sheet(&s, i).kept_objects.iter().map(|o| o.element).collect::<Vec<_>>();
+    assert_eq!((shown(0), shown(1)), (vec![0, 1], vec![1]));
+}
+
 /// A file's anchors are not held to the 10,000 points `object.move` gives a new size. A picture
 /// a file made 12,000 wide keeps that width when it is moved, shrinks by what a resize asks
 /// (11,990 stays 11,990, no jump to 10,000) and never grows further; a dimension the file kept

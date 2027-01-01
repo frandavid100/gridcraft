@@ -80,6 +80,17 @@ pub fn kept_report_cells(wb: &Workbook, si: usize, pt: &PivotTable) -> Option<Ve
     Some(out)
 }
 
+/// Whether the file says that the cache kept for `pt` has to be refreshed on open.
+pub fn kept_cache_is_stale(wb: &Workbook, si: usize, pt: &PivotTable) -> bool {
+    let cache = || {
+        let kept = wb.sheet(si)?.preserved.as_deref()?.pivots.iter().find(|k| k.table.id == pt.id)?;
+        let cache = normalize(&kept.cache);
+        let part = wb.preserved.as_deref()?.parts.iter().find(|p| normalize(&p.name) == cache)?;
+        Some(crate::xml::parse(&part.data).ok()?.flag("refreshOnLoad", false))
+    };
+    cache().unwrap_or(false)
+}
+
 fn fields(cache: &El, dates: DateSystem) -> Vec<Field> {
     let all: Vec<&El> = cache.child("cacheFields").map(|f| f.kids("cacheField").collect()).unwrap_or_default();
     let name = |f: &El| f.attr("name").unwrap_or("").to_string();

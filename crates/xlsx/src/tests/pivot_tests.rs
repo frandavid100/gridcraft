@@ -133,7 +133,7 @@ fn workbook() -> Workbook {
                 ..PivotValue::default()
             },
         ],
-        filters: vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into()]) }],
+        filters: vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into()]), ..PivotFilter::default() }],
         layout: PivotLayout::Tabular,
         enable_show_details: false,
         grand_totals_rows: false,
@@ -155,6 +155,9 @@ fn workbook() -> Workbook {
         values_on_rows: false,
         values_position: None,
         cache_fields: vec![],
+        values_row: None,
+        not_modelled: None,
+        shape: None,
     };
     // Pivot 2: table source, date grouping on two levels, show-values-as, multi-select page
     // filter and a hidden-items filter on a column field.
@@ -206,8 +209,8 @@ fn workbook() -> Workbook {
             },
         ],
         filters: vec![
-            PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "North".into()]) },
-            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "B".into()]) },
+            PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "North".into()]), ..PivotFilter::default() },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "B".into()]), ..PivotFilter::default() },
         ],
         layout: PivotLayout::Outline,
         enable_show_details: true,
@@ -228,7 +231,7 @@ fn workbook() -> Workbook {
         anchor: at("AB1"),
         rows: vec![field("Product")],
         values: vec![PivotValue { source_col: "Units".into(), func: PivotFunc::Product, name: "Product of Units".into(), ..PivotValue::default() }],
-        filters: vec![PivotFilter { source_col: "Channel".into(), selected: None }],
+        filters: vec![PivotFilter { source_col: "Channel".into(), selected: None, ..PivotFilter::default() }],
         last_range: Some(rr("AB1:AC6")),
         ..PivotTable::default()
     };
@@ -647,7 +650,7 @@ fn axis_filters_and_calculated_fields_dedupe_ignoring_case() {
     let (wb, report) = read_xlsx(&with_pivot(table, Some(cache))).unwrap();
     let pt = &wb.sheet(0).unwrap().pivots[0];
     assert_eq!((pt.rows.len(), pt.columns.len()), (1, 1), "{:?}", report.warnings);
-    assert_eq!(pt.filters, vec![PivotFilter { source_col: "K".into(), selected: Some(vec!["a".into()]) }]);
+    assert_eq!(pt.filters, vec![PivotFilter { source_col: "K".into(), selected: Some(vec!["a".into()]), ..PivotFilter::default() }]);
     assert_eq!(pt.calculated_fields, vec![PivotCalcField { name: "Price".into(), formula: "=1".into() }]);
 }
 
@@ -1098,7 +1101,7 @@ fn workbook_with_cached_names(columns: &[(&str, Vec<Value>)], cached: &[&str]) -
         anchor: at("A1"),
         rows: vec![field("Region")],
         values: vec![PivotValue { source_col: "Amount".into(), func: PivotFunc::Sum, name: "Sum of Amount".into(), ..PivotValue::default() }],
-        filters: vec![PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into()]) }],
+        filters: vec![PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into()]), ..PivotFilter::default() }],
         last_range: Some(rr("A1:B3")),
         cache_fields: cached.iter().map(|s| (*s).to_string()).collect(),
         ..PivotTable::default()

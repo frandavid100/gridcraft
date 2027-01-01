@@ -455,7 +455,7 @@ pub(crate) fn commit<R>(d: &mut DocState, measure: Option<crate::TextWidth>, f: 
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
     if !protection_checked {
-        check_protection(&d.wb, &wb, &d.unlocked_ranges)?;
+        check_protection(&d.wb, &wb, structural, &d.unlocked_ranges)?;
     }
     if !structural {
         check_arrays(&d.wb, &wb)?;
@@ -671,8 +671,9 @@ pub(crate) const PROTECTED: &str = "The cell or chart you're trying to change is
 /// moving, renaming or deleting a sheet isn't an edit of its cells. A sort or duplicate removal
 /// that moves an unlocked cell with equal content onto a locked one changes no content but would
 /// leave the cell editable, so the effective lock (row and column formats included) is compared
-/// as well.
-fn check_protection(old: &Workbook, new: &Workbook, unlocked: &[(String, String)]) -> Result<()> {
+/// as well. So is its look, unless the sheet allows formatting cells or its rows and columns
+/// shifted (`structural`): moving or clearing a locked cell with only a format takes it away.
+fn check_protection(old: &Workbook, new: &Workbook, structural: bool, unlocked: &[(String, String)]) -> Result<()> {
     for sh in &old.sheets {
         if !sh.is_protected() {
             continue;
@@ -681,9 +682,10 @@ fn check_protection(old: &Workbook, new: &Workbook, unlocked: &[(String, String)
         if std::sync::Arc::ptr_eq(sh, after) || !after.is_protected() {
             continue;
         }
+        let keeps_look = !structural && sh.protection.as_ref().is_some_and(|p| !p.format_cells);
         for c in sh.cells.diff(&after.cells) {
-            let unlocked_now = !new.styles.get(after.style_id(c)).protection.locked;
-            if (unlocked_now || !same_content(sh.cell(c), after.cell(c)))
+            let (was, is) = (old.styles.get(sh.style_id(c)), new.styles.get(after.style_id(c)));
+            if (!is.protection.locked || keeps_look && was != is || !same_content(sh.cell(c), after.cell(c)))
                 && old.styles.get(sh.style_id(c)).protection.locked
                 && let Some(m) = locked_cell_error(sh, c, unlocked)
             {

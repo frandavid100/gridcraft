@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_model::{PivotLayout, PivotSort};
+use gridcraft_model::{PivotLayout, PivotSort, PivotWords};
 use serde_json::{Value as Json, json};
 
 use crate::Session;
@@ -238,9 +240,21 @@ fn date_grouping_by_quarter_and_month() {
     s.execute("pivot.group", json!({"field": "Date", "by": "months"})).unwrap();
     assert_eq!(text(&s, "A4"), "Jan");
     assert_eq!(text(&s, "A15"), "Dec");
+    // GETPIVOTDATA knows a group by its number too, as Excel writes it, and by its name.
+    let ask = |s: &mut Session, item: &str| {
+        s.execute("cell.set", json!({"cell": "H1", "input": format!("=GETPIVOTDATA(\"Sales\",A3,\"Date\",{item})")})).unwrap();
+        val(s, "H1")
+    };
+    assert_eq!(ask(&mut s, "12"), val(&s, "B15"));
+    assert_eq!(ask(&mut s, "\"Dec\""), val(&s, "B15"));
     s.execute("pivot.group", json!({"field": "Date", "by": "years"})).unwrap();
     assert_eq!(text(&s, "A4"), "2026");
+    assert_eq!(ask(&mut s, "2026"), val(&s, "B4"));
     assert!(s.execute("pivot.group", json!({"field": "Region", "by": "years"})).is_err());
+    // A day, by its place in a leap year: 3 March is the 63rd.
+    s.execute("pivot.group", json!({"field": "Date", "by": "days"})).unwrap();
+    assert_eq!(text(&s, "A6"), "3-Mar");
+    assert_eq!(ask(&mut s, "63"), val(&s, "B6"));
 }
 
 #[test]
@@ -1927,19 +1941,21 @@ fn inserting_or_deleting_lines_moves_the_pivot_with_its_cells() {
     assert_eq!(p.source, "Sheet1!A2:E16");
     assert_eq!(p.anchor.a1(), "H13");
     s.execute("pivot.refresh", json!({})).unwrap();
-    assert_eq!(pt(&s).last_range.unwrap().a1(), "H13:I17");
+    // The blank rows inside the source are records too, as in Excel.
+    assert_eq!(pt(&s).last_range.unwrap().a1(), "H13:I18");
     assert_eq!(text(&s, "H13"), "Row Labels");
-    assert_eq!(val(&s, "I17"), Value::Number(TOTAL));
+    assert_eq!(text(&s, "H17"), "(blank)");
+    assert_eq!(val(&s, "I18"), Value::Number(TOTAL));
     s.execute("home.deleteColumns", json!({"cols": "F:F"})).unwrap();
     let p = pt(&s);
     assert_eq!(p.anchor.a1(), "G13");
-    assert_eq!(p.last_range.unwrap().a1(), "G13:H17");
+    assert_eq!(p.last_range.unwrap().a1(), "G13:H18");
     s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
     assert_eq!(pt(&s).source, "Sheet1!A1:E15");
     assert_eq!(pt(&s).anchor.a1(), "G12");
     s.execute("pivot.refresh", json!({})).unwrap();
     assert_eq!(text(&s, "G12"), "Row Labels");
-    assert_eq!(val(&s, "H16"), Value::Number(TOTAL));
+    assert_eq!(val(&s, "H17"), Value::Number(TOTAL));
 }
 
 #[test]
@@ -2543,4 +2559,125 @@ fn a_refresh_under_show_formulas_names_fields_by_the_header_values() {
     assert_eq!(pt.cache_fields, ["Region", "Amount"]);
     assert_eq!(pt.values.len(), 1);
     assert_eq!(pt.values[0].source_col, "Amount");
+}
+
+#[test]
+fn a_report_has_the_words_of_the_application() {
+    let mut s = sales();
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).pivot_words = PivotWords {
+        all: "(Todas)".into(),
+        blank: "(en blanco)".into(),
+        row_labels: "Etiquetas de fila".into(),
+        column_labels: "Etiquetas de columna".into(),
+        grand_total: "Total general".into(),
+        item_total: "Total {}".into(),
+        quarters: ["Trim.1", "Trim.2", "Trim.3", "Trim.4"].map(String::from),
+        ..PivotWords::default()
+    };
+    let def = json!({"rows": ["Date"], "columns": ["Product"], "values": ["Sales"], "filters": ["Region"]});
+    s.execute("insert.pivotTable", def).unwrap();
+    s.execute("pivot.group", json!({"field": "Date", "by": "quarters"})).unwrap();
+    assert_eq!([text(&s, "B1"), text(&s, "A4"), text(&s, "B3"), text(&s, "A5")], ["(Todas)", "Etiquetas de fila", "Etiquetas de columna", "Trim.1"]);
+    assert!(find_row(&s, "Total general").is_some());
+    // The definition keeps the names that mean the same in any language.
+    s.execute("pivot.collapse", json!({"field": "Date", "items": ["Qtr1"]})).unwrap();
+    assert_eq!(text(&s, "A5"), "Trim.1");
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).pivot_words = PivotWords::default();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    assert_eq!([text(&s, "B1"), text(&s, "A5")], ["(All)", "Qtr1"]);
+}
+
+#[test]
+fn items_named_as_they_show_are_kept_when_saving() {
+    let mut s = sales();
+    s.execute("home.numberFormat", json!({"range": "E2:E13", "format": "#,##0 \"€\""})).unwrap();
+    let def = json!({"rows": ["Region"], "columns": ["Sales"], "values": ["Units"], "filters": ["Date"]});
+    s.execute("insert.pivotTable", def).unwrap();
+    let shown = text(&s, "B4");
+    s.execute("pivot.filter", json!({"field": "Date", "selected": ["3/3/2026"]})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Sales", "selected": ["120 €"]})).unwrap();
+    let total = |wb: &gridcraft_model::Workbook| {
+        let (si, sheet) = wb.sheets.iter().enumerate().find(|(_, s)| !s.pivots.is_empty()).unwrap();
+        let out = crate::pivot::compute(wb, &sheet.pivots[0], si).unwrap();
+        out.grid.last().unwrap().last().unwrap().value.clone()
+    };
+    assert_eq!(total(&s.doc().unwrap().wb), Value::Number(8.0), "{shown}");
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "a.xlsx").unwrap();
+    let (back, _) = crate::io::open_bytes("a.xlsx", &bytes).unwrap();
+    assert_eq!(total(&back), Value::Number(8.0));
+}
+
+#[test]
+fn a_filter_on_a_number_that_several_look_like_keeps_them_all() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["K", "V"], [1.6, 1], [1.601, 2], [3, 4]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2:A4", "format": "0.00"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"values": ["V"], "filters": ["K"]})).unwrap();
+    s.execute("pivot.filter", json!({"field": "K", "selected": ["1.60"]})).unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "a.xlsx").unwrap();
+    let (back, _) = crate::io::open_bytes("a.xlsx", &bytes).unwrap();
+    let sheet = back.sheets.iter().find(|s| !s.pivots.is_empty()).unwrap();
+    assert_eq!(sheet.pivots[0].filters[0].selected, Some(vec!["1.6".to_string(), "1.601".into()]));
+}
+
+/// A report of a file, with a look of its own and a note beside its filter.
+fn report_of_a_file() -> gridcraft_model::Workbook {
+    let mut s = sales();
+    let def = json!({"rows": ["Region"], "columns": ["Product"], "values": ["Sales"], "filters": ["Date"], "sheet": "new"});
+    s.execute("insert.pivotTable", def).unwrap();
+    for (range, color) in [("A3:E4", "FF0000"), ("A5:E5", "00FF00"), ("A8:E8", "0000FF")] {
+        s.execute("home.fillColor", json!({"range": range, "color": color})).unwrap();
+    }
+    s.execute("home.numberFormat", json!({"range": "B5:E8", "format": "0.000"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["a note"]]})).unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "a.xlsx").unwrap();
+    crate::io::open_bytes("a.xlsx", &bytes).unwrap().0
+}
+
+#[test]
+fn a_refresh_keeps_the_look_that_a_report_has_in_its_file() {
+    let mut wb = report_of_a_file();
+    let (pivots, source) = (0, 1);
+    assert_eq!(wb.sheets[pivots].pivots[0].name, "PivotTable1");
+    let look = |wb: &gridcraft_model::Workbook, a: &str| {
+        let st = wb.styles.get(wb.sheets[pivots].style_id(CellRef::parse(a).unwrap()));
+        (st.fill.clone(), st.num_fmt.as_str().to_string())
+    };
+    let at = |wb: &gridcraft_model::Workbook, a: &str| wb.sheets[pivots].value(CellRef::parse(a).unwrap()).display();
+    let (head, east, total) = (look(&wb, "B4"), look(&wb, "B5"), look(&wb, "B8"));
+    assert_eq!([at(&wb, "A5"), at(&wb, "A8")], ["East", "Grand Total"]);
+    // Two regions more: one before the others, which looks like an item, and one that is renamed.
+    let sheet = wb.sheet_mut(source).unwrap();
+    sheet.set_value(CellRef::parse("A4").unwrap(), Value::text("Center"));
+    crate::pivot::refresh(&mut wb, pivots, 0, false).unwrap();
+    assert_eq!([at(&wb, "A5"), at(&wb, "A6"), at(&wb, "A9")], ["Center", "East", "Grand Total"]);
+    assert_eq!((look(&wb, "B4"), look(&wb, "B6"), look(&wb, "B9")), (head.clone(), east, total.clone()));
+    assert_eq!(look(&wb, "B5").1, "0.000");
+    assert_eq!(at(&wb, "D1"), "a note");
+    // The number format of a value field that changes goes to its cells.
+    wb.sheet_mut(pivots).unwrap().pivots[0].values[0].number_format = Some("0%".into());
+    crate::pivot::refresh(&mut wb, pivots, 0, false).unwrap();
+    assert_eq!(look(&wb, "B9"), (total.0, "0%".to_string()));
+    assert_eq!(look(&wb, "B4"), head);
+}
+
+#[test]
+fn a_report_refreshed_here_answers_after_it_is_saved() {
+    let mut wb = report_of_a_file();
+    for (a, v) in [("A2", "North"), ("A5", "East"), ("E2", "7")] {
+        let v = v.parse().map_or_else(|_| Value::text(v), Value::Number);
+        wb.sheet_mut(1).unwrap().set_value(CellRef::parse(a).unwrap(), v);
+    }
+    crate::pivot::refresh(&mut wb, 0, 0, false).unwrap();
+    let bytes = crate::io::save_bytes(&wb, "a.xlsx").unwrap();
+    let back = crate::io::open_bytes("a.xlsx", &bytes).unwrap().0;
+    let mut known = crate::pivot::index_cells(&back, 0, &back.sheets[0].pivots[0]).unwrap();
+    let mut now = crate::pivot::index_from_source(&back, 0, &back.sheets[0].pivots[0]).unwrap();
+    for cells in [&mut known, &mut now] {
+        cells.sort_by_key(|c| (c.row, c.col));
+    }
+    assert_eq!(known, now);
 }

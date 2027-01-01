@@ -103,6 +103,11 @@ pub(super) fn frames(x: &str) -> Vec<String> {
     out
 }
 
+/// Whether a kept piece of a drawing shows a slicer or a timeline.
+pub fn shows_slicer(x: &str) -> bool {
+    !frames(x).is_empty()
+}
+
 /// The names of the slicers and timelines kept with a sheet.
 pub(super) fn kept_names(sheet: &Sheet) -> HashSet<String> {
     sheet.preserved.as_deref().into_iter().flat_map(|p| &p.slicers).flat_map(listed).map(|(name, _)| name).collect()

@@ -47,7 +47,7 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
                     f.selected = Some(sel);
                 }
             }
-            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel) }),
+            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel), ..PivotFilter::default() }),
             (None, None) => {}
         }
         Ok(json!({"field": field}))
@@ -194,6 +194,8 @@ pub(super) fn layout(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(st) = &style {
             pt.style = st.clone();
+            // The report gets the look of the style, not the one that it came with.
+            pt.shape = None;
         }
         if let Some(v) = gr {
             pt.grand_totals_rows = v;
@@ -202,6 +204,7 @@ pub(super) fn layout(s: &mut Session, p: &Json) -> Result<Json> {
             pt.grand_totals_cols = v;
         }
         if let Some(v) = hd {
+            pt.values_row = None;
             pt.show_headers = v;
         }
         Ok(json!({"layout": layout_name(pt.layout)}))

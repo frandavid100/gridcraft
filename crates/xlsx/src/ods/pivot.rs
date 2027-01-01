@@ -95,7 +95,7 @@ fn table(e: &El, wb: &Workbook, sheets: &HashMap<String, String>) -> Option<(usi
         match role {
             "data" => pt.values.push(value(f, name)?),
             "page" if dated && page(f).is_some() => return None,
-            "page" => pt.filters.push(PivotFilter { selected: page(f), source_col: name }),
+            "page" => pt.filters.push(PivotFilter { selected: page(f), source_col: name, ..PivotFilter::default() }),
             "row" | "column" => {
                 let (mut field, layout, shown) = axis(f, name, group)?;
                 if dated {
@@ -108,7 +108,7 @@ fn table(e: &El, wb: &Workbook, sheets: &HashMap<String, String>) -> Option<(usi
                     }
                 }
                 if let Some(selected) = shown {
-                    hidden.push(PivotFilter { source_col: field.source_col.clone(), selected: Some(selected) });
+                    hidden.push(PivotFilter { source_col: field.source_col.clone(), selected: Some(selected), ..PivotFilter::default() });
                 }
                 if field.caption.is_none() {
                     // A field of dates grouped has a name of its own.

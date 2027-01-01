@@ -1,7 +1,7 @@
 use super::items::{Acc, FieldItems, Node, is_collapsed};
 use super::{
     BorderLine, BorderStyle, Color, Fill, HAlign, HashMap, MAX_COLS, MAX_OUTPUT_CELLS, MAX_ROWS, NumFmt, PivotDataCell, PivotField, PivotLayout,
-    PivotTable, Style, Value,
+    PivotTable, PivotWords, Style, Value,
 };
 
 // ---------------------------------------------------------------- output
@@ -61,6 +61,10 @@ pub struct Output {
     pub chart_cols: Vec<(u32, String)>,
     /// Grid column holding the innermost row labels (`None` without row fields).
     pub label_col: Option<u32>,
+    /// Grid columns of row labels.
+    pub label_cols: u32,
+    /// The last column is the grand total.
+    pub grand_col: bool,
     /// Every value cell with the items that locate it (for GETPIVOTDATA).
     pub data: Vec<PivotDataCell>,
 }
@@ -135,6 +139,12 @@ pub(super) fn caption(label: &str, suffix: &str) -> String {
     out
 }
 
+/// The subtotal of an item, by the phrase of [`PivotWords::item_total`].
+pub(super) fn item_total(label: &str, words: &PivotWords) -> String {
+    let label: String = label.chars().take(MAX_CAPTION_LABEL_CHARS).collect();
+    words.item_total.replacen("{}", &label, 1)
+}
+
 pub(super) struct ColSpec {
     pub(super) kind: ColKind,
     pub(super) path: Vec<u32>,
@@ -142,6 +152,7 @@ pub(super) struct ColSpec {
 
 pub(super) struct Ctx<'a> {
     pub(super) pt: &'a PivotTable,
+    pub(super) words: &'a PivotWords,
     pub(super) rows: Vec<&'a PivotField>,
     pub(super) row_items: Vec<FieldItems>,
     pub(super) row_fmts: Vec<String>,
@@ -161,12 +172,12 @@ pub(super) fn shows_subtotals(pt: &PivotTable, f: Option<&&PivotField>) -> bool 
 
 impl Ctx<'_> {
     /// (shown value, number format, item label, shown label) of a row item.
-    fn label_cell(&self, depth: usize, item: u32) -> (Value, Option<String>, String, String) {
+    fn label_cell(&self, depth: usize, item: u32) -> (Value, Option<String>, String) {
         let Some(it) = self.row_items.get(depth).and_then(|fi| fi.get(item)) else {
-            return (Value::Empty, None, String::new(), String::new());
+            return (Value::Empty, None, String::new());
         };
         let fmt = if it.formatted && it.caption.is_none() { self.row_fmts.get(depth).cloned() } else { None };
-        (it.shown_value(), fmt, it.label.clone(), it.shown_label().to_string())
+        (it.shown_value(), fmt, it.shown_label().to_string())
     }
 
     /// (column, indent) of a row level (Σ Values counts as a level) in Compact/Outline form.
@@ -232,8 +243,8 @@ impl Ctx<'_> {
         let (col, indent) = self.level_cell(depth + usize::from(vi.is_some() && self.vpos.is_some()));
         for node in nodes {
             prefix.push(node.item);
-            let (v, fmt, label, shown) = self.label_cell(depth, node.item);
-            let collapsed = depth + 1 < n && field.is_some_and(|f| is_collapsed(f, &label));
+            let (v, fmt, shown) = self.label_cell(depth, node.item);
+            let collapsed = depth + 1 < n && field.zip(self.row_items.get(depth)).is_some_and(|(f, fi)| is_collapsed(f, fi, node.item));
             let leaf = depth + 1 >= n || collapsed || node.children.is_empty();
             let mut labels = repeat.clone();
             labels.push((col, v.clone(), indent, fmt.clone()));
@@ -275,7 +286,7 @@ impl Ctx<'_> {
                         leaf: false,
                         path: prefix.clone(),
                         values: true,
-                        labels: vec![(col, Value::text(caption(&shown, "Total")), indent, None)],
+                        labels: vec![(col, Value::text(item_total(&shown, self.words)), indent, None)],
                         vi,
                     });
                 }
@@ -328,10 +339,10 @@ impl Ctx<'_> {
         let col = depth + usize::from(vi.is_some() && self.vpos.is_some());
         for (i, node) in nodes.iter().enumerate() {
             prefix.push(node.item);
-            let (v, fmt, label, shown) = self.label_cell(depth, node.item);
+            let (v, fmt, shown) = self.label_cell(depth, node.item);
             let mut labels: Vec<Label> = if i == 0 { pending.to_vec() } else { repeat.clone() };
             labels.push((col, v.clone(), 0, fmt.clone()));
-            let collapsed = depth + 1 < n && field.is_some_and(|f| is_collapsed(f, &label));
+            let collapsed = depth + 1 < n && field.zip(self.row_items.get(depth)).is_some_and(|(f, fi)| is_collapsed(f, fi, node.item));
             if depth + 1 >= n || collapsed || node.children.is_empty() {
                 if values_below {
                     self.flatten_tabular_values(&[], self.vpos.unwrap_or(depth + 1), prefix, &labels, repeat, out);
@@ -356,7 +367,7 @@ impl Ctx<'_> {
                         leaf: false,
                         path: prefix.clone(),
                         values: true,
-                        labels: vec![(col, Value::text(caption(&shown, "Total")), 0, None)],
+                        labels: vec![(col, Value::text(item_total(&shown, self.words)), 0, None)],
                         vi,
                     });
                 }
@@ -379,8 +390,7 @@ pub(super) fn flatten_cols(
     let field = fields.get(depth);
     for node in nodes {
         prefix.push(node.item);
-        let label = items.get(depth).map(|fi| fi.label(node.item)).unwrap_or_default();
-        let collapsed = depth + 1 < n && field.is_some_and(|f| is_collapsed(f, &label));
+        let collapsed = depth + 1 < n && field.zip(items.get(depth)).is_some_and(|(f, fi)| is_collapsed(f, fi, node.item));
         if depth + 1 >= n || collapsed || node.children.is_empty() {
             out.push(ColSpec { kind: ColKind::Leaf, path: prefix.clone() });
         } else {
@@ -415,7 +425,7 @@ pub(super) fn data_cols_exceed_sheet(col_groups: usize, grand_total: bool, value
 /// Colours for a PivotTable style name (our own palette, keyed by the familiar
 /// `PivotStyleLight1…28 / Medium1…28 / Dark1…28` names).
 pub(super) struct Look {
-    header_fill: Color,
+    pub(super) header_fill: Color,
     header_font: Color,
     line: Color,
     filter_fill: Color,
@@ -486,7 +496,7 @@ mod tests {
 
     #[test]
     fn captions_cut_a_long_parent_label() {
-        assert_eq!(caption("East", "Total"), "East Total");
+        assert_eq!(item_total("East", &PivotWords::default()), "East Total");
         let long = "é".repeat(100_000);
         let c = caption(&long, "Sum of Sales");
         assert_eq!(c.chars().count(), MAX_CAPTION_LABEL_CHARS + " Sum of Sales".len());

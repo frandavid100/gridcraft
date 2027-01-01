@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use super::{
-    CellError, HashMap, MONTHS, Ordering, PivotDateGroup, PivotField, PivotFunc, PivotSort, Source, Value, Workbook, datetime_from_serial,
-    number_to_text,
+    CellError, HashMap, Ordering, PIVOT_MONTHS, PIVOT_QUARTERS, PivotDateGroup, PivotField, PivotFunc, PivotSort, Source, Value, Workbook,
+    datetime_from_serial, number_to_text,
 };
 
 // ---------------------------------------------------------------- items
@@ -28,6 +28,20 @@ impl Item {
     pub(super) fn shown_value(&self) -> Value {
         self.caption.as_deref().map(Value::text).unwrap_or_else(|| self.value.clone())
     }
+    /// What GETPIVOTDATA knows the item by: a group of dates, by its number (the year, or its
+    /// place among the quarters, months or days of a leap year, from 1).
+    pub(super) fn asked_value(&self, group: PivotDateGroup) -> Value {
+        const BEFORE: [f64; 12] = [0.0, 31.0, 60.0, 91.0, 121.0, 152.0, 182.0, 213.0, 244.0, 274.0, 305.0, 335.0];
+        match group {
+            _ if self.class != 0 => self.value.clone(),
+            PivotDateGroup::None => self.value.clone(),
+            PivotDateGroup::Days => {
+                let (month, day) = ((self.num / 100.0).floor(), self.num % 100.0);
+                Value::Number(BEFORE.get((month as usize).wrapping_sub(1)).copied().unwrap_or_default() + day)
+            }
+            _ => Value::Number(self.num),
+        }
+    }
     pub(super) fn shown_label(&self) -> &str {
         self.caption.as_deref().unwrap_or(&self.label)
     }
@@ -51,12 +65,12 @@ fn make_item(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, date: b
     let it = |value: Value, label: String, class: u8, num: f64, formatted: bool| Item {
         text: label.to_lowercase(),
         value,
+        caption: wb.pivot_words.item(&label, group),
         label,
         class,
         num,
         first,
         formatted,
-        caption: None,
         rank: None,
     };
     match v {
@@ -65,12 +79,12 @@ fn make_item(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, date: b
             if group != PivotDateGroup::None
                 && let Some(dt) = datetime_from_serial(wb.date_system, *n)
             {
-                let mon = MONTHS.get(dt.month.saturating_sub(1) as usize).copied().unwrap_or("Jan");
+                let mon = PIVOT_MONTHS.get(dt.month.saturating_sub(1) as usize).copied().unwrap_or("Jan");
                 let (label, key) = match group {
                     PivotDateGroup::Years => (dt.year.to_string(), dt.year as f64),
                     PivotDateGroup::Quarters => {
                         let q = (dt.month.saturating_sub(1)) / 3 + 1;
-                        (format!("Qtr{q}"), q as f64)
+                        (PIVOT_QUARTERS.get(q as usize - 1).copied().unwrap_or("Qtr4").to_string(), q as f64)
                     }
                     PivotDateGroup::Months => (mon.to_string(), dt.month as f64),
                     _ => (format!("{}-{mon}", dt.day), (dt.month * 100 + dt.day) as f64),
@@ -81,7 +95,7 @@ fn make_item(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, date: b
             let class = if date { 4 } else { 0 };
             (format!("n{}", n.to_bits()), it(v.clone(), shown.text, class, *n, true))
         }
-        Value::Text(t) => (format!("t{}", t.to_lowercase()), it(v.clone(), t.to_string(), 1, 0.0, false)),
+        Value::Text(t) => (format!("t{}", t.to_lowercase()), Item { caption: None, ..it(v.clone(), t.to_string(), 1, 0.0, false) }),
         Value::Bool(b) => {
             let l = if *b { "TRUE" } else { "FALSE" };
             (format!("l{l}"), it(Value::Bool(*b), l.into(), 2, *b as u8 as f64, false))
@@ -134,7 +148,9 @@ impl FieldItems {
         for it in &mut self.items {
             let raw = if it.formatted { Some(number_to_text(it.num).to_lowercase()) } else { None };
             it.rank = order.get(&it.text).or_else(|| raw.as_ref().and_then(|r| order.get(r))).copied();
-            it.caption = captions.get(&it.text).or_else(|| raw.as_ref().and_then(|r| captions.get(r))).map(|c| c.to_string());
+            if let Some(c) = captions.get(&it.text).or_else(|| raw.as_ref().and_then(|r| captions.get(r))) {
+                it.caption = Some(c.to_string());
+            }
         }
     }
 }
@@ -238,7 +254,11 @@ impl Acc {
             _ => self.count += 1,
         }
     }
+    /// The summary of the values seen: nothing when every one was blank, as Excel shows it.
     pub(super) fn result(&self, f: PivotFunc) -> Value {
+        if self.count == 0 {
+            return Value::Empty;
+        }
         let n = self.nums as f64;
         match f {
             PivotFunc::Count => return Value::number(self.count as f64),
@@ -320,7 +340,14 @@ pub(super) struct ByValue<'a> {
     pub(super) value: ValueLookup<'a>,
 }
 
-pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField], items: &[FieldItems], by_value: &ByValue) -> Vec<Node> {
+pub(super) fn build_tree(
+    paths: &[&[u32]],
+    depth: usize,
+    fields: &[&PivotField],
+    items: &[FieldItems],
+    by_value: &ByValue,
+    all: &[Vec<u32>],
+) -> Vec<Node> {
     let (Some(field), Some(fi)) = (fields.get(depth), items.get(depth)) else { return vec![] };
     let mut order: Vec<u32> = Vec::new();
     let mut groups: HashMap<u32, Vec<&[u32]>> = HashMap::new();
@@ -333,13 +360,18 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
             g.push(p);
         }
     }
+    for it in all.get(depth).into_iter().flatten() {
+        if groups.entry(*it).or_default().is_empty() {
+            order.push(*it);
+        }
+    }
     let vi = by_value.fields.get(depth).and_then(Option::as_ref).filter(|_| field.sort != PivotSort::None);
     let mut nodes: Vec<(Option<f64>, Node)> = order
         .into_iter()
         .map(|it| {
             let ps = groups.remove(&it).unwrap_or_default();
             let key = vi.and_then(|(vi, other)| ps.first().and_then(|p| p.get(..=depth)).and_then(|p| (by_value.value)(p, other, *vi)));
-            (key, Node { item: it, children: build_tree(&ps, depth + 1, fields, items, by_value) })
+            (key, Node { item: it, children: build_tree(&ps, depth + 1, fields, items, by_value, all) })
         })
         .collect();
     let by_label = |a: &Node, b: &Node| match (fi.get(a.item), fi.get(b.item)) {
@@ -365,8 +397,11 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
     nodes.into_iter().map(|(_, n)| n).collect()
 }
 
-pub(super) fn is_collapsed(field: &PivotField, label: &str) -> bool {
-    field.collapsed_items.iter().any(|c| c.eq_ignore_ascii_case(label))
+/// Whether an item of `field` is collapsed: a number can be listed as it shows or as it is.
+pub(super) fn is_collapsed(field: &PivotField, items: &FieldItems, item: u32) -> bool {
+    let Some(it) = items.get(item).filter(|_| !field.collapsed_items.is_empty()) else { return false };
+    let plain = it.formatted.then(|| number_to_text(it.num));
+    field.collapsed_items.iter().any(|c| c.eq_ignore_ascii_case(&it.label) || plain.as_ref().is_some_and(|p| c.eq_ignore_ascii_case(p)))
 }
 
 pub(super) fn collect_siblings(nodes: &[Node], prefix: &mut Vec<u32>, out: &mut HashMap<Vec<u32>, Vec<u32>>) {

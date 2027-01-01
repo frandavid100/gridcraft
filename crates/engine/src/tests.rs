@@ -11698,3 +11698,32 @@ fn deleting_a_sheet_activates_one_that_shows() {
         assert_eq!(s.doc().unwrap().wb.active_sheet(), active, "undo {hidden:?}");
     }
 }
+
+#[test]
+fn a_protected_sheet_keeps_its_merges_rules_and_locked_formats() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "C3", "color": "#ff0000"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "E1:F1"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "H1:H9", "style": {"protection": {"locked": false}}})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    for (id, params) in [
+        ("home.mergeCenter", json!({"range": "A5:B6"})),
+        ("home.mergeCells", json!({"range": "H1:H2"})),
+        ("home.unmergeCells", json!({"range": "E1:F1"})),
+        ("data.validation", json!({"range": "H1", "type": "whole", "operator": "greater", "formula1": "1"})),
+        ("data.validation", json!({"range": "H1", "clear": true})),
+        ("insert.table", json!({"range": "H1:H3"})),
+        ("home.insertCells", json!({"range": "J1", "shift": "down"})),
+        ("home.deleteCells", json!({"range": "J1", "shift": "up"})),
+        ("edit.clearFormats", json!({"range": "C3"})),
+        ("range.move", json!({"from": "C3", "to": "H5"})),
+    ] {
+        assert!(s.execute(id, params.clone()).is_err(), "{id} {params}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before), "{id} {params}");
+    }
+    s.execute("cell.set", json!({"cell": "H1", "input": "2027-03-15"})).unwrap();
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "A5:B6"})).unwrap();
+}
