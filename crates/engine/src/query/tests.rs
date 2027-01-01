@@ -737,6 +737,7 @@ fn a_query_excel_keeps_is_edited_but_not_removed_or_renamed() {
     run(&mut s, "query.edit", json!({"name": "Sales", "steps": [{"op": "keepTopRows", "count": 1}]}));
     assert_eq!((cell(&s, "Data", "A2"), cell(&s, "Data", "A3")), (Value::text("South"), Value::Empty));
     assert_eq!(run(&mut s, "query.list", json!({}))[0]["excel"], false);
+}
 
 #[test]
 fn a_query_over_part_of_a_filtered_list_turns_its_filter_off() {

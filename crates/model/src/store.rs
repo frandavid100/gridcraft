@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::ops::RangeInclusive;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gridcraft_core::{CellRef, RangeRef};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,37 @@ fn has_value(cell: &Cell) -> bool {
 struct Band {
     /// row → (col → cell)
     rows: BTreeMap<u32, BTreeMap<u32, Cell>>,
+    #[serde(skip)]
+    span: Span,
+}
+
+impl Band {
+    /// The band to add or remove cells in (copied if shared).
+    fn edit(band: &mut Arc<Band>) -> &mut Band {
+        let band = Arc::make_mut(band);
+        band.span = Span::default();
+        band
+    }
+    /// First and last column with a cell in any row.
+    fn span(&self) -> (u32, u32) {
+        *self.span.0.get_or_init(|| {
+            self.rows.values().fold((u32::MAX, 0), |(a, b), cols| match (cols.keys().next(), cols.keys().next_back()) {
+                (Some(first), Some(last)) => (a.min(*first), b.max(*last)),
+                _ => (a, b),
+            })
+        })
+    }
+}
+
+/// The columns a band uses, worked out when first asked for, so finding the used range after an
+/// edit looks only at the rows of the band that changed. It says nothing that `rows` doesn't.
+#[derive(Clone, Debug, Default)]
+struct Span(OnceLock<(u32, u32)>);
+
+impl PartialEq for Span {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -63,7 +94,7 @@ impl CellStore {
     /// Stores a cell even when it is empty and unstyled: one that keeps the look of its row or
     /// column away.
     pub fn keep(&mut self, c: CellRef, cell: Cell) {
-        let band = Arc::make_mut(self.bands.entry(c.row / BAND).or_default());
+        let band = Band::edit(self.bands.entry(c.row / BAND).or_default());
         if band.rows.entry(c.row).or_default().insert(c.col, cell).is_none() {
             self.len += 1;
         }
@@ -96,7 +127,7 @@ impl CellStore {
         if !band.rows.get(&c.row).is_some_and(|r| r.contains_key(&c.col)) {
             return None;
         }
-        let b = Arc::make_mut(band);
+        let b = Band::edit(band);
         let row = b.rows.get_mut(&c.row)?;
         let old = row.remove(&c.col);
         if row.is_empty() {
@@ -137,12 +168,9 @@ impl CellStore {
         let mut c0 = u32::MAX;
         let mut c1 = 0;
         for band in self.bands.values() {
-            for cols in band.rows.values() {
-                if let (Some(a), Some(b)) = (cols.keys().next(), cols.keys().next_back()) {
-                    c0 = c0.min(*a);
-                    c1 = c1.max(*b);
-                }
-            }
+            let (a, b) = band.span();
+            c0 = c0.min(a);
+            c1 = c1.max(b);
         }
         if c0 == u32::MAX {
             return None;
@@ -416,7 +444,7 @@ impl CellStore {
                 }
                 continue;
             }
-            let band = Arc::make_mut(band);
+            let band = Band::edit(band);
             let mut block = band.rows.split_off(&r0);
             let mut tail = match r1.checked_add(1) {
                 Some(next) => block.split_off(&next),
@@ -458,7 +486,7 @@ impl CellStore {
         let mut rows = rows.filter(|(_, cols)| !cols.is_empty()).peekable();
         while let Some((first, cols)) = rows.next() {
             let key = first / BAND;
-            let band = Arc::make_mut(self.bands.entry(key).or_default());
+            let band = Band::edit(self.bands.entry(key).or_default());
             let mut next = Some((first, cols));
             while let Some((row, cols)) = next {
                 match band.rows.entry(row) {
@@ -534,6 +562,37 @@ mod tests {
         assert_eq!(snap.get(c(5, 0)).ok_or("none")?.value, Value::Number(5.0));
         assert_eq!(s.get(c(5, 0)).ok_or("none")?.value, Value::Number(99.0));
         Ok(())
+    }
+
+    #[test]
+    fn the_used_range_follows_every_edit() {
+        let text = || Cell { style: crate::style::StyleId(1), ..Cell::default() };
+        let slow = |s: &CellStore| {
+            s.iter().map(|(c, _)| RangeRef::new(c, c)).reduce(|a, b| {
+                RangeRef::new(
+                    CellRef::new(a.start.row.min(b.start.row), a.start.col.min(b.start.col)),
+                    CellRef::new(a.end.row.max(b.end.row), a.end.col.max(b.end.col)),
+                )
+            })
+        };
+        let mut s = CellStore::new();
+        assert_eq!(s.used_range(), None);
+        let mut seed = 7u32;
+        for i in 0..600 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let at = CellRef::new((seed >> 8) % 300, (seed >> 20) % 12 + 2);
+            let snapshot = s.clone();
+            let before = snapshot.used_range();
+            if i % 3 == 0 {
+                let first = s.iter().next().map(|(c, _)| c);
+                s.remove(first.unwrap_or(at));
+            } else {
+                s.keep(at, text());
+            }
+            assert_eq!(s.used_range(), slow(&s), "step {i}");
+            assert_eq!(snapshot.used_range(), before);
+            assert_eq!(s == snapshot, s.diff(&snapshot).is_empty());
+        }
     }
 
     #[test]
