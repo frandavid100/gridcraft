@@ -536,6 +536,9 @@ pub(crate) fn commit<R>(d: &mut DocState, measure: Option<crate::TextWidth>, f: 
 /// the rest of the workbook; formula cells whose format changed are recalculated, and the
 /// recalculation rounds them. A structural edit recalculates everything anyway, so it only
 /// rounds its constants (a sheet the edit created, for one, holds written numbers).
+///
+/// A number that only moved (lines inserted or deleted, a sort) is not entered again: a file can
+/// hold numbers its formats don't show whole, and Excel leaves them as they are.
 fn round_edited_as_displayed(old: &Workbook, wb: &mut Workbook, changed: &mut Vec<gridcraft_calc::Key>, structural: bool) {
     let mut prec = gridcraft_calc::DisplayedPrecision::new();
     for si in 0..wb.sheets.len() {
@@ -557,7 +560,15 @@ fn round_edited_as_displayed(old: &Workbook, wb: &mut Workbook, changed: &mut Ve
                 anchors.insert(c);
             }
         }
-        let updates = displayed_updates(&mut prec, wb, si, diffs.iter().copied());
+        let number = |sh: &gridcraft_model::Sheet, c: &CellRef| {
+            sh.cell(*c).and_then(|cell| match cell.value {
+                gridcraft_core::Value::Number(n) if cell.formula.is_none() => Some((n.to_bits(), cell.style)),
+                _ => None,
+            })
+        };
+        let had: std::collections::HashSet<_> = before.map(|b| diffs.iter().filter_map(|c| number(b, c)).collect()).unwrap_or_default();
+        let entered = diffs.iter().filter(|c| number(after, c).is_some_and(|n| !had.contains(&n))).copied();
+        let updates = displayed_updates(&mut prec, wb, si, entered);
         // A spill destination is no stored cell: reformatting it (or its row or column) leaves
         // no change in the store, so its anchor is recalculated to round the new element.
         if let (Some(before), false) = (before, structural) {
