@@ -75,6 +75,7 @@ pub fn read(cx: &mut Ctx<'_>, wb_rels: &[Rel], wb: &mut Workbook) {
                 to: if table.is_some() { LoadTo::Table } else { LoadTo::ConnectionOnly },
                 table: table.map(|t| t.name.clone()),
                 columns: table.map(loaded_columns).unwrap_or_default(),
+                removed: table.map(deleted_columns).unwrap_or_default(),
                 ..QueryLoad::default()
             },
             // The others are steps of these, or parameters and functions they use.
@@ -94,6 +95,14 @@ fn loaded_columns(t: &Table) -> Vec<String> {
     let tied = t.columns.iter().any(|c| c.query_field_id.is_some());
     let loaded = t.columns.iter().filter(|c| if tied { c.query_field_id.is_some() } else { c.formula.is_none() });
     loaded.map(|c| c.name.clone()).collect()
+}
+
+/// The columns of the query that were deleted from `t`, which Excel doesn't bring back.
+fn deleted_columns(t: &Table) -> Vec<String> {
+    let Some(root) = t.query_table.as_ref().and_then(|x| xml::parse(x.as_bytes()).ok()) else { return vec![] };
+    let refresh = root.children.iter().find(|e| e.name == "queryTableRefresh");
+    let deleted = refresh.and_then(|r| r.children.iter().find(|e| e.name == "queryTableDeletedFields"));
+    deleted.map(|d| d.children.iter().filter_map(|f| f.attr("name").map(str::to_string)).collect()).unwrap_or_default()
 }
 
 /// The base64 text of the first `DataMashup` custom XML part.

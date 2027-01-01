@@ -1,7 +1,7 @@
 //! `List.*`.
 
 use super::super::eval::{Ev, MAX_LIST, limit};
-use super::super::value::{MError, MResult, MValue, equal, order, sort_order};
+use super::super::value::{MError, MFunc, MResult, MValue, equal, order};
 use super::{Args, cant, folded, folded_key, forced, is_ignore_case, show};
 
 pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MValue>> {
@@ -16,10 +16,12 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
         "List.NonNullCount" => MValue::Number(forced(ev, &a.list(0)?)?.iter().filter(|v| !v.is_null()).count() as f64),
         "List.Distinct" => {
             let fold = is_ignore_case(a.at(1));
+            let by = key_function(a.at(1))?;
             let mut seen = std::collections::HashSet::new();
             let mut out = Vec::new();
             for v in forced(ev, &a.list(0)?)? {
-                if seen.insert(folded_key(&v, fold)) {
+                let k = by.map_or_else(|| Ok(v.clone()), |f| ev.call1(f, v.clone()))?;
+                if seen.insert(folded_key(&k, fold)) {
                     out.push(v);
                 }
             }
@@ -86,11 +88,10 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
         }
         "List.RemoveNulls" => MValue::list(forced(ev, &a.list(0)?)?.into_iter().filter(|v| !v.is_null()).collect()),
         "List.Sort" => {
-            let mut items = forced(ev, &a.list(0)?)?;
-            let desc = matches!(a.at(1), MValue::Number(n) if *n == 1.0);
-            ev.tick(items.len() as u64 * 20)?;
-            items.sort_by(|x, y| if desc { sort_order(y, x) } else { sort_order(x, y) });
-            MValue::list(items)
+            let items = forced(ev, &a.list(0)?)?;
+            let by = super::table::sort_keys(a.at(1), None)?;
+            let order = super::table::sorted(ev, items.len(), &by, |_, i, _| Ok(items.get(i).cloned().unwrap_or(MValue::Null)))?;
+            MValue::list(order.into_iter().filter_map(|(_, i)| items.get(i).cloned()).collect())
         }
         "List.Reverse" => MValue::list(a.list(0)?.iter().rev().cloned().collect()),
         "List.Numbers" => {
@@ -202,17 +203,20 @@ fn statistics(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<M
         }
         "List.Min" | "List.Max" => {
             let items = forced(ev, &a.list(0)?)?;
-            let mut best: Option<MValue> = None;
+            let by = key_function(a.at(2))?;
+            let mut best: Option<(MValue, MValue)> = None;
             for v in items.into_iter().filter(|v| !v.is_null()) {
+                let k = by.map_or_else(|| Ok(v.clone()), |f| ev.call1(f, v.clone()))?;
+                let v = (k, v);
                 best = Some(match best {
                     None => v,
                     Some(b) => {
-                        let o = order(&v, &b).ok_or_else(|| MError::expr(format!("We cannot compare {} and {}.", show(&v), show(&b))))?;
+                        let o = order(&v.0, &b.0).ok_or_else(|| MError::expr(format!("We cannot compare {} and {}.", show(&v.0), show(&b.0))))?;
                         if (name == "List.Min" && o.is_lt()) || (name == "List.Max" && o.is_gt()) { v } else { b }
                     }
                 });
             }
-            best.unwrap_or_else(|| a.at(1).clone())
+            best.map_or_else(|| a.at(1).clone(), |b| b.1)
         }
         "List.Product" | "List.StandardDeviation" => {
             let mut nums = Vec::new();
@@ -364,6 +368,17 @@ fn combining(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MV
 }
 
 /// A count, or how many items from the start (or end) meet a condition.
+/// The function that gives the key to compare by: none for the library's comparers, which compare
+/// the values.
+fn key_function(v: &MValue) -> MResult<Option<&MValue>> {
+    match v {
+        MValue::Function(f) if matches!(&**f, MFunc::Builtin { name, .. } if name.starts_with("Comparer.")) => Ok(None),
+        MValue::Function(_) if super::is_comparer(v) => Err(MError::expr("A comparer function isn't supported here yet.")),
+        MValue::Function(_) => Ok(Some(v)),
+        _ => Ok(None),
+    }
+}
+
 fn list_count(ev: &mut Ev<'_, '_>, items: &[MValue], v: &MValue, from_end: bool) -> MResult<usize> {
     match v {
         MValue::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Ok(if *n > usize::MAX as f64 { usize::MAX } else { *n as usize }),

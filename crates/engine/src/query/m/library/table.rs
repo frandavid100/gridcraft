@@ -76,6 +76,19 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
         "Table.SelectRowsWithErrors" => rows_with_errors(ev, a, true)?,
         "Table.SelectRows" => select_rows(ev, a)?,
         "Table.Sort" => sort(ev, a)?,
+        "Table.AddRankColumn" => add_rank(ev, a)?,
+        "Table.ColumnsOfType" => {
+            let t = a.table(0)?;
+            let mut wanted = Vec::new();
+            for ty in a.list(1)?.iter() {
+                match ty {
+                    MValue::Type(ty) => wanted.push(ty.col_type()),
+                    other => return Err(cant(other, "Type")),
+                }
+            }
+            let named = t.names.iter().zip(&t.types).filter(|(_, ty)| wanted.contains(ty));
+            MValue::list(named.map(|(n, _)| MValue::Text(n.clone())).collect())
+        }
         "Table.ReplaceValue" => replace_value(ev, a)?,
         "Table.ReplaceErrorValues" => replace_error_values(a)?,
         "Table.SplitColumn" => split_column(ev, a)?,
@@ -520,9 +533,10 @@ fn promote_headers(ev: &mut Ev<'_, '_>, a: &Args<'_>) -> MResult<MValue> {
     for (i, v) in first.iter().enumerate() {
         let v = ev.force(v.clone()).unwrap_or(MValue::Null);
         let name = match &v {
-            MValue::Text(s) if !s.is_empty() => Some(s.to_string()),
+            // Empty text is a name too, as an empty title of a CSV file gives; no value isn't.
+            MValue::Text(s) => Some(s.to_string()),
             MValue::Number(n) => Some(convert::number_text(*n)),
-            MValue::Null | MValue::Text(_) => None,
+            MValue::Null => None,
             other if all => convert::text_of(other, ev.region(None)),
             _ => None,
         };
@@ -738,73 +752,164 @@ fn select_rows(ev: &mut Ev<'_, '_>, a: &Args<'_>) -> MResult<MValue> {
 }
 
 enum SortBy {
+    /// The value itself (a list's item).
+    Whole,
     Col(usize),
     Key(MValue),
+    Compare(MValue),
 }
 
-fn sort(ev: &mut Ev<'_, '_>, a: &Args<'_>) -> MResult<MValue> {
-    let t = a.table(0)?;
-    let crit = a.at(1);
-    let mut keys: Vec<(SortBy, bool)> = Vec::new();
-    let one = |v: &MValue, desc: bool, keys: &mut Vec<(SortBy, bool)>| -> MResult<()> {
-        match v {
-            MValue::Text(n) => keys.push((SortBy::Col(t.col(n)?), desc)),
-            MValue::Function(f) => {
-                if let MFunc::Closure { def, .. } = &**f
-                    && def.params.len() == 2
-                {
-                    return Err(MError::expr("Sorting with a comparer function isn't supported by GridCraft yet."));
-                }
-                keys.push((SortBy::Key(v.clone()), desc));
-            }
-            other => return Err(cant(other, "Text")),
-        }
-        Ok(())
-    };
+/// What to sort by, and whether each goes from highest to lowest.
+pub struct SortKeys(Vec<(SortBy, bool)>);
+
+/// Reads the sort criteria of a list, or of the table `t`: an order, a column or key function,
+/// one of these with its order, a list of them, or a function that compares two.
+pub fn sort_keys(crit: &MValue, t: Option<&MTable>) -> MResult<SortKeys> {
     let order_of = |v: Option<&MValue>| matches!(v, Some(MValue::Number(n)) if *n == 1.0);
-    match crit {
-        MValue::List(l) if matches!((l.first(), l.get(1), l.len()), (Some(MValue::Text(_) | MValue::Function(_)), Some(MValue::Number(_)), 2)) => {
-            if let Some(first) = l.first() {
-                one(first, order_of(l.get(1)), &mut keys)?;
-            }
+    let one = |v: &MValue, desc: bool| -> MResult<(SortBy, bool)> {
+        Ok((
+            match (v, t) {
+                (MValue::Text(n), Some(t)) => SortBy::Col(t.col(n)?),
+                (MValue::Function(_), _) if super::is_comparer(v) => SortBy::Compare(v.clone()),
+                (MValue::Function(_), _) => SortBy::Key(v.clone()),
+                (other, Some(_)) => return Err(cant(other, "Text")),
+                (other, None) => return Err(cant(other, "Function")),
+            },
+            desc,
+        ))
+    };
+    Ok(SortKeys(match crit {
+        MValue::Null | MValue::Number(_) if t.is_none() => vec![(SortBy::Whole, order_of(Some(crit)))],
+        MValue::List(l) if matches!(l.as_slice(), [MValue::Text(_) | MValue::Function(_), MValue::Number(_)]) => {
+            vec![one(l.first().unwrap_or(&MValue::Null), order_of(l.get(1)))?]
         }
-        MValue::List(l) => {
-            for item in l.iter() {
-                match item {
-                    MValue::List(p) => match p.first() {
-                        Some(first) => one(first, order_of(p.get(1)), &mut keys)?,
-                        None => return Err(cant(item, "Text")),
-                    },
-                    other => one(other, false, &mut keys)?,
-                }
-            }
-        }
-        other => one(other, false, &mut keys)?,
-    }
-    // Sort keys worked out once per row.
-    let mut decorated: Vec<(Vec<MValue>, usize)> = Vec::with_capacity(t.rows.len());
-    for (i, r) in t.rows.iter().enumerate() {
-        let mut ks = Vec::with_capacity(keys.len());
-        for (k, _) in &keys {
+        MValue::List(l) => l
+            .iter()
+            .map(|item| match item {
+                MValue::List(p) => one(p.first().ok_or_else(|| cant(item, "Text"))?, order_of(p.get(1))),
+                other => one(other, false),
+            })
+            .collect::<MResult<_>>()?,
+        other => vec![one(other, false)?],
+    }))
+}
+
+/// The positions of `n` items in order, each with its keys. `item` gives an item, or the value in
+/// one of its columns.
+pub fn sorted(
+    ev: &mut Ev<'_, '_>,
+    n: usize,
+    by: &SortKeys,
+    mut item: impl FnMut(&mut Ev<'_, '_>, usize, Option<usize>) -> MResult<MValue>,
+) -> MResult<Vec<(Vec<MValue>, usize)>> {
+    // Keys worked out once per item.
+    let mut decorated: Vec<(Vec<MValue>, usize)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut ks = Vec::with_capacity(by.0.len());
+        for (k, _) in &by.0 {
             ks.push(match k {
-                SortBy::Col(c) => ev.force(r.get(*c).cloned().unwrap_or(MValue::Null))?,
-                SortBy::Key(f) => ev.call1(f, MValue::record(t.row_record(r)))?,
+                SortBy::Whole | SortBy::Compare(_) => item(ev, i, None)?,
+                SortBy::Col(c) => item(ev, i, Some(*c))?,
+                SortBy::Key(f) => {
+                    let v = item(ev, i, None)?;
+                    ev.call1(f, v)?
+                }
             });
         }
         decorated.push((ks, i));
     }
-    ev.tick(decorated.len() as u64 * 20)?;
+    ev.tick(n as u64 * 20)?;
+    if by.0.iter().any(|(k, _)| matches!(k, SortBy::Compare(_))) {
+        return merge_sort(decorated, &mut |x, y| {
+            for ((a, b), (k, desc)) in x.0.iter().zip(y.0.iter()).zip(by.0.iter()) {
+                let o = match k {
+                    SortBy::Compare(f) => match ev.call(f, vec![a.clone(), b.clone()])? {
+                        MValue::Number(n) => n.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal),
+                        other => return Err(cant(&other, "Number")),
+                    },
+                    _ => sort_order(a, b),
+                };
+                if o.is_ne() {
+                    return Ok(if *desc { o.reverse() } else { o });
+                }
+            }
+            Ok(std::cmp::Ordering::Equal)
+        });
+    }
     decorated.sort_by(|(x, _), (y, _)| {
-        for ((a, b), (_, desc)) in x.iter().zip(y.iter()).zip(keys.iter()) {
+        for ((a, b), (_, desc)) in x.iter().zip(y.iter()).zip(by.0.iter()) {
             let o = sort_order(a, b);
-            let o = if *desc { o.reverse() } else { o };
             if o.is_ne() {
-                return o;
+                return if *desc { o.reverse() } else { o };
             }
         }
         std::cmp::Ordering::Equal
     });
-    Ok(with_rows(&t, decorated.into_iter().filter_map(|(_, i)| t.rows.get(i).cloned()).collect()))
+    Ok(decorated)
+}
+
+/// A stable sort whose comparison may fail, and may be no order at all (the standard one panics
+/// then).
+fn merge_sort<T>(mut v: Vec<T>, cmp: &mut dyn FnMut(&T, &T) -> MResult<std::cmp::Ordering>) -> MResult<Vec<T>> {
+    if v.len() < 2 {
+        return Ok(v);
+    }
+    let right = v.split_off(v.len() / 2);
+    let (mut l, mut r) = (merge_sort(v, cmp)?.into_iter().peekable(), merge_sort(right, cmp)?.into_iter().peekable());
+    let mut out = Vec::with_capacity(l.len() + r.len());
+    while let (Some(a), Some(b)) = (l.peek(), r.peek()) {
+        let from_right = cmp(a, b)?.is_gt();
+        out.extend(if from_right { r.next() } else { l.next() });
+    }
+    out.extend(l);
+    out.extend(r);
+    Ok(out)
+}
+
+fn sorted_rows(ev: &mut Ev<'_, '_>, t: &MTable, by: &SortKeys) -> MResult<Vec<(Vec<MValue>, usize)>> {
+    sorted(ev, t.rows.len(), by, |ev, i, col| {
+        let row = t.rows.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        match col {
+            Some(c) => ev.force(row.get(c).cloned().unwrap_or(MValue::Null)),
+            None => Ok(MValue::record(t.row_record(row))),
+        }
+    })
+}
+
+fn sort(ev: &mut Ev<'_, '_>, a: &Args<'_>) -> MResult<MValue> {
+    let t = a.table(0)?;
+    let by = sort_keys(a.at(1), Some(&t))?;
+    let order = sorted_rows(ev, &t, &by)?;
+    Ok(with_rows(&t, order.into_iter().filter_map(|(_, i)| t.rows.get(i).cloned()).collect()))
+}
+
+/// `Table.AddRankColumn`: the rows in order, with the place of each in a new column.
+fn add_rank(ev: &mut Ev<'_, '_>, a: &Args<'_>) -> MResult<MValue> {
+    let (t, name) = (a.table(0)?, a.text(1)?);
+    let kind = match a.opt_record(3)?.and_then(|r| r.get("RankKind").cloned()) {
+        None | Some(MValue::Null) => 0,
+        Some(MValue::Number(n)) if (0.0..=2.0).contains(&n) => n as i64,
+        Some(other) => return Err(cant(&other, "RankKind")),
+    };
+    let by = sort_keys(a.at(2), Some(&t))?;
+    if by.0.iter().any(|(k, _)| matches!(k, SortBy::Compare(_))) {
+        return Err(MError::expr("Ranking with a comparer function isn't supported yet."));
+    }
+    let order = sorted_rows(ev, &t, &by)?;
+    let mut ranks = Vec::with_capacity(order.len());
+    let mut rank = 0usize;
+    for (i, (keys, _)) in order.iter().enumerate() {
+        let tied = i.checked_sub(1).and_then(|p| order.get(p)).is_some_and(|(k, _)| k.iter().zip(keys).all(|(a, b)| sort_order(a, b).is_eq()));
+        rank = match kind {
+            0 if tied => rank,
+            1 => rank + usize::from(!tied),
+            _ => i + 1,
+        };
+        ranks.push(MValue::Number(rank as f64));
+    }
+    let t = MTable { rows: order.into_iter().filter_map(|(_, i)| t.rows.get(i).cloned()).collect(), ..(*t).clone() };
+    let mut ranks = ranks.into_iter();
+    add_column(&t, &name, ColType::Whole, |_| Ok(ranks.next().unwrap_or(MValue::Null)))
 }
 
 fn builtin_name(f: &MValue) -> Option<&str> {

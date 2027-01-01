@@ -392,6 +392,7 @@ impl<'e, 'a> Ev<'e, 'a> {
 
     fn lookup(&mut self, name: &str, env: &Option<Rc<Env>>) -> MResult<MValue> {
         let mut scope = env.clone();
+        let mut cyclic = false;
         while let Some(s) = scope {
             if let Some(i) = s.names.iter().position(|n| &**n == name) {
                 let Some(cell) = s.slots.get(i) else { break };
@@ -399,7 +400,12 @@ impl<'e, 'a> Ev<'e, 'a> {
                     let mut slot = cell.borrow_mut();
                     match &*slot {
                         Slot::Done(r) => return r.clone(),
-                        Slot::Running => return Err(MError::expr(format!("A cyclic reference was encountered during evaluation of '{name}'."))),
+                        // Its own definition names the one outside: `[x = x]`.
+                        Slot::Running => {
+                            cyclic = true;
+                            scope = s.parent.clone();
+                            continue;
+                        }
                         Slot::Pending(e) => {
                             let e = e.clone();
                             *slot = Slot::Running;
@@ -426,6 +432,9 @@ impl<'e, 'a> Ev<'e, 'a> {
         }
         if let Some(q) = self.cx.find(|n| n.eq_ignore_ascii_case(name)) {
             return self.query(q);
+        }
+        if cyclic {
+            return Err(MError::expr(format!("A cyclic reference was encountered during evaluation of '{name}'.")));
         }
         Err(unknown_name(name))
     }
@@ -465,6 +474,21 @@ impl<'e, 'a> Ev<'e, 'a> {
                 r
             }
         }
+    }
+
+    /// The value of a formula given as text, which sees only the names in `environment` and the
+    /// library's.
+    pub fn evaluate_text(&mut self, text: &str, environment: Option<&MRecord>) -> MResult<MValue> {
+        let e = super::parser::parse(text)?;
+        let env = environment.map(|r| Env::values(None, r.names.iter().cloned().zip(r.values.iter().cloned()).collect()));
+        self.cx.work.depth += 1;
+        let r = if self.cx.work.depth > MAX_DEPTH {
+            Err(limit("Functions call each other too deeply to evaluate."))
+        } else {
+            self.eval(&e, &env).and_then(|v| self.force(v))
+        };
+        self.cx.work.depth -= 1;
+        r
     }
 
     /// Calls `f` with one argument (the `each` functions of table operations).

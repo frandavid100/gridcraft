@@ -47,11 +47,8 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
         "#date" => MValue::Date(days(whole(a, 0)?, whole(a, 1)?, whole(a, 2)?)?),
         "#datetime" => MValue::DateTime(days(whole(a, 0)?, whole(a, 1)?, whole(a, 2)?)? as f64 + time_of(a, 3)?),
         "#datetimezone" => {
-            let (oh, om) = (whole(a, 6)?, whole(a, 7)?);
-            if !(-14..=14).contains(&oh) || !(-59..=59).contains(&om) {
-                return Err(MError::expr("The time zone offset is out of range."));
-            }
-            MValue::DateTimeZone(days(whole(a, 0)?, whole(a, 1)?, whole(a, 2)?)? as f64 + time_of(a, 3)?, (oh * 60 + om) as i32)
+            let offset = offset(whole(a, 6)?, whole(a, 7)?)?;
+            MValue::DateTimeZone(days(whole(a, 0)?, whole(a, 1)?, whole(a, 2)?)? as f64 + time_of(a, 3)?, offset)
         }
         "#time" => MValue::Time(time_of(a, 0)?),
         "#duration" => MValue::Duration(a.num(0)? + a.num(1)? / 24.0 + a.num(2)? / 1440.0 + a.num(3)? / 86_400.0),
@@ -191,6 +188,39 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
                 })
             }
             other => return Err(cant(other, "Time")),
+        },
+        "DateTimeZone.LocalNow" | "DateTimeZone.FixedLocalNow" => MValue::DateTimeZone(now(), local_offset()),
+        "DateTimeZone.From" | "DateTimeZone.FromText" => {
+            let (_, culture) = format_options(a)?;
+            match super::convert::convert(a.at(0), &MType::prim("datetimezone"), ev.region(culture.as_deref())) {
+                MValue::Error(e) => return Err((*e).clone()),
+                v => v,
+            }
+        }
+        "DateTime.AddZone" => match a.at(0) {
+            MValue::Null => MValue::Null,
+            MValue::DateTime(d) | MValue::DateTimeZone(d, _) => MValue::DateTimeZone(*d, offset_arg(a)?),
+            other => return Err(cant(other, "DateTime")),
+        },
+        "DateTimeZone.RemoveZone"
+        | "DateTimeZone.SwitchZone"
+        | "DateTimeZone.ToLocal"
+        | "DateTimeZone.ToUtc"
+        | "DateTimeZone.ZoneHours"
+        | "DateTimeZone.ZoneMinutes" => match a.at(0) {
+            MValue::Null => MValue::Null,
+            MValue::DateTimeZone(d, o) => {
+                let to = |new: i32| MValue::DateTimeZone(d + f64::from(new - o) / 1440.0, new);
+                match name {
+                    "DateTimeZone.RemoveZone" => MValue::DateTime(*d),
+                    "DateTimeZone.SwitchZone" => to(offset_arg(a)?),
+                    "DateTimeZone.ToLocal" => to(local_offset()),
+                    "DateTimeZone.ToUtc" => to(0),
+                    "DateTimeZone.ZoneHours" => MValue::Number(f64::from(o / 60)),
+                    _ => MValue::Number(f64::from(o % 60)),
+                }
+            }
+            other => return Err(cant(other, "DateTimeZone")),
         },
         "DateTime.FixedLocalNow" => MValue::DateTime(now()),
         "DateTimeZone.UtcNow" | "DateTimeZone.FixedUtcNow" => MValue::DateTimeZone(now(), 0),
@@ -334,6 +364,23 @@ fn now() -> f64 {
 
 fn utc_now() -> f64 {
     gridcraft_core::date::unix_now_ms().unwrap_or(0.0) / 86_400_000.0
+}
+
+/// A time zone's offset in minutes.
+fn offset(hours: i64, minutes: i64) -> MResult<i32> {
+    if !(-14..=14).contains(&hours) || !(-59..=59).contains(&minutes) {
+        return Err(MError::expr("The time zone offset is out of range."));
+    }
+    Ok((hours * 60 + minutes) as i32)
+}
+
+fn offset_arg(a: &Args<'_>) -> MResult<i32> {
+    offset(whole(a, 1)?, if a.has(2) { whole(a, 2)? } else { 0 })
+}
+
+/// The offset from UTC of the local time there is now, in minutes.
+pub fn local_offset() -> i32 {
+    ((now() - utc_now()) * 1440.0).round() as i32
 }
 
 /// A UTC date-time in local time, by the offset there is now.
