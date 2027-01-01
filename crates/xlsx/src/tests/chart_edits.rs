@@ -223,3 +223,15 @@ fn scatter_series_stay_in_a_combination_chart() {
     let scatter = e.find(Local("scatterChart")).unwrap();
     assert_eq!((count(scatter, "val"), count(scatter, "ser"), count(scatter, "yVal")), (0, 2, 2));
 }
+
+#[test]
+fn a_group_with_only_series_hidden_by_a_filter_stays() {
+    let hidden = r#"<c:lineChart><c:grouping val="standard"/><c:axId val="11"/><c:axId val="22"/><c:extLst><c:ext uri="{02D57815-91ED-43cb-92C2-25804820EDAC}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:filteredLineSeries><c15:ser><c:idx val="9"/><c:order val="9"/></c15:ser></c15:filteredLineSeries></c:ext></c:extLst></c:lineChart></c:barChart>"#;
+    let xml = chart().replace("</c:barChart>", &format!("</c:barChart>{}", hidden.replace("</c:barChart>", "")));
+    let (ch, e) = edited(&xml, |c| c.series[0].trendlines.push(Trendline::default()));
+    assert_eq!(ch.series[0].trendlines.len(), 1);
+    assert_eq!((count(&e, "lineChart"), count(&e, "filteredLineSeries")), (1, 1));
+    // Also when the others change and there is a group of its kind.
+    let (_, e) = edited(&xml, |c| c.kind = ChartKind::Line);
+    assert_eq!((count(&e, "lineChart"), count(&e, "filteredLineSeries")), (1, 1));
+}

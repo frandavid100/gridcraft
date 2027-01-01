@@ -347,6 +347,12 @@ fn same_group(a: ChartKind, b: ChartKind) -> bool {
     gridcraft_model::same_family(a, b)
 }
 
+/// Whether a group has series that a filter of the chart hides.
+fn filtered(group: &El) -> bool {
+    let hidden = |e: &El| e.local().starts_with("filtered") && e.local().ends_with("Series");
+    group.child(Local("extLst")).is_some_and(|x| x.elements().flat_map(El::elements).any(hidden))
+}
+
 /// The elements of a chart's series, in the order of the model: the group and the place in it.
 fn series_places(plot: &El) -> Vec<(usize, usize)> {
     let mut found: Vec<(usize, usize, Option<u32>)> = vec![];
@@ -693,6 +699,8 @@ impl Edit<'_> {
         }
         let to = self.to.clone();
         let plot = self.plot()?;
+        let empty = |n: &Node| matches!(n, Node::El(g) if g.local().ends_with("Chart") && g.child(Local("ser")).is_none());
+        let was_empty: Vec<bool> = plot.children.iter().map(empty).collect();
         for (g, group) in plot.children.iter_mut().enumerate() {
             let Node::El(group) = group else { continue };
             if !group.local().ends_with("Chart") || group.child(Local("ser")).is_none() {
@@ -716,8 +724,10 @@ impl Edit<'_> {
                 style.set_attr("val", "lineMarker");
             }
         }
-        // A group left without series draws nothing, and Excel has none.
-        plot.children.retain(|n| !matches!(n, Node::El(g) if g.local().ends_with("Chart") && g.child(Local("ser")).is_none()));
+        // A group left without series draws nothing, and Excel has none, unless it has the ones a
+        // filter of the chart hides.
+        let mut was_empty = was_empty.into_iter();
+        plot.children.retain(|n| was_empty.next() == Some(true) || !empty(n) || matches!(n, Node::El(g) if filtered(g)));
         Some(())
     }
 
@@ -1072,6 +1082,10 @@ impl Edit<'_> {
                         }
                     }
                 }
+            }
+            // The series a filter of the chart hides, which are of the kind of their group.
+            if let Some(hidden) = old_groups.iter().find(|g| g.local() == e.local() && filtered(g)).and_then(|g| g.child(Local("extLst"))) {
+                put(&mut group, hidden.clone(), GROUP);
             }
             let whole = was.or(old_groups.first().copied()).and_then(|g| g.child(Local("dLbls")));
             if let Some(whole) = whole {
