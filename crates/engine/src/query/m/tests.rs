@@ -194,6 +194,9 @@ fn reshaping_steps() {
 #[test]
 fn power_query_naming_and_ordering() {
     // Repeated headers are numbered with one counter over all repeats, skipping taken names.
+    // Empty titles of a CSV file are names; the table on the sheet can't have one.
+    let p = table(r##"Table.PromoteHeaders(Csv.Document("x,,,#(lf)1,2,3,4"))"##);
+    assert_eq!(p.columns, ["x", "", "_1", "_2"]);
     let p = table(r#"Table.PromoteHeaders(#table(6, {{"A", "B", "A", "B", "A_1", "A"}, {1, 2, 3, 4, 5, 6}}))"#);
     assert_eq!(p.columns, vec!["A", "B", "A_2", "B_3", "A_1", "A_4"]);
     // Pivoted rows come out in the order of the other columns' values.

@@ -520,9 +520,10 @@ fn promote_headers(ev: &mut Ev<'_, '_>, a: &Args<'_>) -> MResult<MValue> {
     for (i, v) in first.iter().enumerate() {
         let v = ev.force(v.clone()).unwrap_or(MValue::Null);
         let name = match &v {
-            MValue::Text(s) if !s.is_empty() => Some(s.to_string()),
+            // Empty text is a name too, as an empty title of a CSV file gives; no value isn't.
+            MValue::Text(s) => Some(s.to_string()),
             MValue::Number(n) => Some(convert::number_text(*n)),
-            MValue::Null | MValue::Text(_) => None,
+            MValue::Null => None,
             other if all => convert::text_of(other, ev.region(None)),
             _ => None,
         };
