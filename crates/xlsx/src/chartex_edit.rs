@@ -6,7 +6,7 @@
 //! the ranges instead ([`with_ranges`]), which get names again when it is saved ([`with_names`]).
 
 use craft_xml::{El, Local, Node};
-use gridcraft_model::{Chart, LegendPos, Workbook};
+use gridcraft_model::{Chart, ChartKind, LegendPos, Workbook};
 
 use crate::chart_edit::{add, parse, plain, put, remove};
 use crate::chartex::{NAME_PREFIX, read_chartex, ref_range, write_chartex};
@@ -56,7 +56,7 @@ pub(crate) fn edited(data: &[u8], old: &Chart, new: &Chart, wb: &Workbook, si: u
     let mut root = parse(data)?;
     let prefix = root.name.strip_suffix("chartSpace")?.to_string();
     if !crate::chart_edit::same_in_file(old, new) {
-        if old.kind != new.kind || old.series.len() != new.series.len() {
+        if old.kind != new.kind {
             return None;
         }
         change(&mut root, &prefix, old, new, wb, si)?;
@@ -74,8 +74,29 @@ pub(crate) fn edited(data: &[u8], old: &Chart, new: &Chart, wb: &Workbook, si: u
 }
 
 fn says(data: &[u8], new: &Chart, wb: &Workbook) -> bool {
-    let Some(mut got) = crate::xml::parse(data).ok().and_then(|root| read_chartex(&root)) else { return false };
+    let Ok(root) = crate::xml::parse(data) else { return false };
+    let Some(mut got) = read_chartex(&root) else { return false };
     let mut new = new.clone();
+    // Gridlines and titles of the axes that a treemap, a sunburst and a funnel don't have: writing
+    // the chart from the model wouldn't say them either.
+    let axis = |scale: &str| {
+        let plot = root.path(&["chart", "plotArea"]);
+        plot.is_some_and(|p| p.children.iter().any(|a| a.name.ends_with("axis") && a.child(scale).is_some()))
+    };
+    let flat = matches!(new.kind, ChartKind::Treemap | ChartKind::Sunburst);
+    if flat && !axis("catScaling") {
+        new.x_title = got.x_title.clone();
+    }
+    if (flat || new.kind == ChartKind::Funnel) && !axis("valScaling") {
+        new.y_title = got.y_title.clone();
+        new.gridlines = got.gridlines;
+    }
+    for (got, new) in got.series.iter_mut().zip(&new.series) {
+        // The color a new series has for its place is written out.
+        if new.color.is_none() {
+            got.color = None;
+        }
+    }
     for ch in [&mut got, &mut new] {
         plain(ch, &wb.theme);
         // No title is said in two ways.
@@ -96,27 +117,18 @@ fn change(root: &mut El, prefix: &str, old: &Chart, new: &Chart, wb: &Workbook, 
         root.set_attr("xmlns:a", "http://schemas.openxmlformats.org/drawingml/2006/main");
     }
 
-    // Other cells, wherever they are named: also in what the model doesn't read.
-    let mut moved: Vec<(&str, &str)> = vec![];
-    for (a, b) in old.series.iter().zip(&new.series) {
-        let pairs = [(Some(a.values.as_str()), Some(b.values.as_str())), (a.categories.as_deref(), b.categories.as_deref())];
-        for (a, b) in pairs {
-            match (a, b) {
-                (None, None) => {}
-                (Some(a), Some(b)) if moved.iter().all(|(from, to)| *from != a || *to == b) => moved.push((a, b)),
-                _ => return None,
+    match moved(old, new) {
+        Some(moved) => formulas(root, &mut |f| {
+            let text = f.deep_text();
+            let Some((_, to)) = moved.iter().find(|(from, to)| *from == text && from != to) else { return };
+            f.children = vec![Node::Text((*to).to_string())];
+            match ref_range(wb, si, to).is_some_and(|(_, r)| r.height() == 1 && r.width() > 1) {
+                true => f.set_attr("dir", "row"),
+                false => drop(f.remove_attr("dir")),
             }
-        }
+        }),
+        None => regroup(root, &made, old, new)?,
     }
-    formulas(root, &mut |f| {
-        let text = f.deep_text();
-        let Some((_, to)) = moved.iter().find(|(from, to)| *from == text && from != to) else { return };
-        f.children = vec![Node::Text((*to).to_string())];
-        match ref_range(wb, si, to).is_some_and(|(_, r)| r.height() == 1 && r.width() > 1) {
-            true => f.set_attr("dir", "row"),
-            false => drop(f.remove_attr("dir")),
-        }
-    });
 
     let chart = root.child_mut(Local("chart"))?;
     let made = made.child(Local("chart"))?;
@@ -147,10 +159,9 @@ fn change(root: &mut El, prefix: &str, old: &Chart, new: &Chart, wb: &Workbook, 
 
     let region = plot.child_mut(Local("plotAreaRegion"))?;
     let made: Vec<&El> = made.child(Local("plotAreaRegion"))?.elements().filter(|s| drawn(s)).collect();
-    let hidden = |s: &El| matches!(s.attr("hidden").map(str::trim), Some("1" | "true" | "on" | "t"));
     // As they are read: the hidden ones, which only some kinds have, at the end.
     let mut own: Vec<&mut El> = region.elements_mut().filter(|s| drawn(s)).collect();
-    own.sort_by_key(|s| hidden(s));
+    own.sort_by_key(|s| is_hidden(s));
     for (((s, made), old_s), new_s) in own.into_iter().zip(made).zip(&old.series).zip(&new.series) {
         if old_s.name != new_s.name {
             match made.child(Local("tx")) {
@@ -172,6 +183,87 @@ fn change(root: &mut El, prefix: &str, old: &Chart, new: &Chart, wb: &Workbook, 
         }
     }
     Some(())
+}
+
+/// The cells each formula of `old` names and the ones it has in `new`, wherever they are named: also
+/// in what the model doesn't read. `None` when that isn't all: the series are others.
+fn moved<'a>(old: &'a Chart, new: &'a Chart) -> Option<Vec<(&'a str, &'a str)>> {
+    if old.series.len() != new.series.len() {
+        return None;
+    }
+    let mut moved: Vec<(&str, &str)> = vec![];
+    for (a, b) in old.series.iter().zip(&new.series) {
+        let pairs = [(Some(a.values.as_str()), Some(b.values.as_str())), (a.categories.as_deref(), b.categories.as_deref())];
+        for (a, b) in pairs {
+            match (a, b) {
+                (None, None) => {}
+                (Some(a), Some(b)) if moved.iter().all(|(from, to)| *from != a || *to == b) => moved.push((a, b)),
+                _ => return None,
+            }
+        }
+    }
+    Some(moved)
+}
+
+/// Gives `root` the data and the series of `made` (rows and columns switched, for one). Each series
+/// keeps the format of the one that was in its place, but not the format of its points if they are
+/// others.
+fn regroup(root: &mut El, made: &El, old: &Chart, new: &Chart) -> Option<()> {
+    let data = root.child_mut(Local("chartData"))?;
+    data.children.retain(|n| !matches!(n, Node::El(e) if e.is(Local("data"))));
+    let boxes = made.child(Local("chartData"))?.elements().filter(|e| e.is(Local("data"))).cloned().map(Node::El);
+    let at = data.children.iter().position(|n| matches!(n, Node::El(e) if e.is(Local("extLst")))).unwrap_or(data.children.len());
+    data.children.splice(at..at, boxes);
+
+    let region = root.child_mut(Local("chart"))?.child_mut(Local("plotArea"))?.child_mut(Local("plotAreaRegion"))?;
+    // A Pareto chart has a line for each series.
+    if region.elements().any(|s| s.is(Local("series")) && !drawn(s)) {
+        return None;
+    }
+    let made: Vec<&El> =
+        made.child(Local("chart"))?.child(Local("plotArea"))?.child(Local("plotAreaRegion"))?.elements().filter(|s| drawn(s)).collect();
+    let at = region.children.iter().position(|n| matches!(n, Node::El(e) if drawn(e)))?;
+    let mut own = vec![];
+    region.children.retain(|n| match n {
+        Node::El(e) if drawn(e) => {
+            own.push(e.clone());
+            false
+        }
+        _ => true,
+    });
+    own.sort_by_key(is_hidden);
+    let hide = own.iter().any(is_hidden);
+    let mut all = vec![];
+    let mut own = own.into_iter();
+    for (i, made) in made.into_iter().enumerate() {
+        all.push(Node::El(match own.next() {
+            Some(mut s) => {
+                if old.series.get(i).map(|s| &s.values) != new.series.get(i).map(|s| &s.values) {
+                    remove(&mut s, &["dataPt", "valueColors", "valueColorPositions"]);
+                }
+                for name in ["tx", "dataId"] {
+                    match made.child(Local(name)) {
+                        Some(e) => put(&mut s, e.clone(), SERIES),
+                        None => remove(&mut s, &[name]),
+                    }
+                }
+                s
+            }
+            None => {
+                let mut s = made.clone();
+                if hide {
+                    s.set_attr("hidden", "1");
+                }
+                s
+            }
+        }));
+    }
+    region.children.splice(at..at, all);
+    Some(())
+}
+
+fn is_hidden(s: &El) -> bool {
+    matches!(s.attr("hidden").map(str::trim), Some("1" | "true" | "on" | "t"))
 }
 
 /// Whether `e` is a series of the model, not the line that goes with one.
@@ -216,4 +308,52 @@ fn title(e: &mut El, text: Option<&str>, made: Option<&El>, order: &[&str]) {
         });
         keep
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TREEMAP: &str = r#"<cx:chartSpace xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:f>Data!$A$2:$A$4</cx:f></cx:strDim><cx:numDim type="size"><cx:f>Data!$B$2:$B$4</cx:f></cx:numDim></cx:data></cx:chartData><cx:chart><cx:title pos="t" align="ctr" overlay="0"><cx:tx><cx:txData><cx:v>Areas</cx:v></cx:txData></cx:tx><cx:spPr><a:noFill/></cx:spPr></cx:title><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="treemap" uniqueId="{1}"><cx:tx><cx:txData><cx:f>Data!$B$1</cx:f><cx:v>Size</cx:v></cx:txData></cx:tx><cx:dataPt idx="0"><cx:spPr><a:solidFill><a:srgbClr val="112233"/></a:solidFill></cx:spPr></cx:dataPt><cx:dataLabels pos="inEnd"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/><cx:layoutPr><cx:parentLabelLayout val="banner"/></cx:layoutPr></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#;
+
+    fn treemap(edit: impl FnOnce(&mut Chart)) -> String {
+        let old = read_chartex(&crate::xml::parse(TREEMAP.as_bytes()).unwrap()).unwrap();
+        let mut wb = Workbook::new();
+        wb.sheet_mut(0).unwrap().name = "Data".into();
+        let mut new = old.clone();
+        edit(&mut new);
+        String::from_utf8(edited(TREEMAP.as_bytes(), &old, &new, &wb, 0).unwrap().0).unwrap()
+    }
+
+    #[test]
+    fn what_a_treemap_cant_have_changes_nothing() {
+        assert_eq!(
+            treemap(|c| {
+                c.gridlines = !c.gridlines;
+                c.x_title = Some("X".into());
+                c.y_title = Some("Y".into());
+            }),
+            treemap(|_| {})
+        );
+    }
+
+    #[test]
+    fn other_series_keep_the_format_of_the_chart() {
+        let xml = treemap(|c| {
+            let first = c.series[0].clone();
+            c.series = (2..=4)
+                .map(|row| gridcraft_model::Series {
+                    name: Some(format!("Data!$A${row}")),
+                    categories: Some("Data!$B$1:$C$1".into()),
+                    values: format!("Data!$B${row}:$C${row}"),
+                    ..first.clone()
+                })
+                .collect();
+        });
+        for kept in [r#"<cx:spPr><a:noFill/></cx:spPr></cx:title>"#, r#"pos="inEnd""#, r#"val="banner""#, "Data!$B$4:$C$4"] {
+            assert!(xml.contains(kept), "{kept} in {xml}");
+        }
+        assert!(!xml.contains("112233"), "the first box is another one: {xml}");
+        assert_eq!((xml.matches("<cx:series ").count(), xml.matches("<cx:data ").count()), (3, 3));
+    }
 }
