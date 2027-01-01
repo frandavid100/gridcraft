@@ -592,6 +592,9 @@ pub struct Workbook {
     /// may be placeholders of the program that wrote it. Not in JSON.
     #[serde(skip)]
     pub recalc_on_open: bool,
+    /// Get & Transform queries (Data › Queries & Connections), in the order they were created.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queries: Vec<crate::query::Query>,
 }
 
 fn is_all(s: &ShowObjects) -> bool {
@@ -970,6 +973,7 @@ impl Workbook {
             source_path: None,
             external: crate::ExternalBooks::default(),
             recalc_on_open: false,
+            queries: vec![],
         }
     }
     /// The defined names for writing. Every write to them goes through here, which moves

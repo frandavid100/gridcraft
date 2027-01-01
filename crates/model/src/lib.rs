@@ -17,6 +17,7 @@ pub mod paper;
 pub mod password;
 pub mod preserved;
 pub mod python;
+pub mod query;
 pub mod sheet;
 pub mod store;
 pub mod style;
@@ -35,6 +36,7 @@ pub use preserved::{
     PreservedPivot, PreservedRel, PreservedSheet, PreservedSlicerCache, PreservedXml, ReadObject, SlicerTarget,
 };
 pub use python::{PyCode, PyOutput};
+pub use query::{Query, QuerySource, QueryStep, StepOp};
 pub use sheet::{
     DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Stacked, StackedAt, Visibility, points_to_chars,
 };
