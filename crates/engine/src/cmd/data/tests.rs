@@ -1038,3 +1038,23 @@ fn a_sort_keeps_array_formulas_or_refuses() {
     assert_eq!([0, 1].map(|r| array(&s, r)), [0, 1].map(|r| Some(RangeRef::cell(CellRef::new(r, 1)))));
     assert_eq!(text_of(&s, "B1"), "=SUM(A1*A1)");
 }
+
+#[test]
+fn several_areas_are_inserted_and_grouped_in_one_step() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4], ["=SUM(A1:A4)"], ["=A3"]]})).unwrap();
+    let steps = s.doc().unwrap().undo.len();
+    s.execute("home.insertRows", json!({"rows": "3:3,5:6"})).unwrap();
+    s.execute("data.group", json!({"rows": "1:2,4:5"})).unwrap();
+    assert_eq!(s.doc().unwrap().undo.len(), steps + 2);
+    assert_eq!(get(&mut s, "A4")["value"], json!(3.0));
+    assert_eq!((get(&mut s, "A8")["formula"].clone(), get(&mut s, "A9")["formula"].clone()), (json!("=SUM(A1:A5)"), json!("=A4")));
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap().clone();
+    assert_eq!((0..6).map(|r| sh.rows.get(&r).map_or(0, |l| l.outline)).collect::<Vec<_>>(), [1, 1, 0, 1, 1, 0]);
+    s.execute("edit.undo", json!({"steps": 2})).unwrap();
+    assert_eq!(get(&mut s, "A6")["formula"], "=A3");
+    // Each area counts toward the end of the sheet.
+    assert!(s.execute("home.insertRows", json!({"rows": "1:1048570,2:9"})).is_err());
+}

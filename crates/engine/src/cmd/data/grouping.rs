@@ -36,31 +36,49 @@ pub(super) fn group(s: &mut Session, p: &Json, on: bool) -> Result<Json> {
     if si != s.doc()?.wb.active_sheet() && p.get("rows").is_none() && p.get("cols").is_none() {
         return Err(bad(if on { "data.group" } else { "data.ungroup" }, "missing `rows` or `cols`: the selection is on the active sheet"));
     }
-    let (rows, a, b) = outline_lines(s, p)?;
+    // A list (`"2:5,7:9"`) groups each area on its own, in one step.
+    let several = ["rows", "cols"].into_iter().find_map(|key| Some((key, str_param(p, key).filter(|t| t.contains(','))?)));
+    let areas = match several {
+        Some((key, t)) => t
+            .split(',')
+            .map(|part| {
+                let part = part.trim();
+                parse_lines(part).ok_or_else(|| bad(key, format!("not a range: {part}")))?;
+                outline_lines(s, &json!({key: part}))
+            })
+            .collect::<Result<Vec<_>>>()?,
+        None => vec![outline_lines(s, p)?],
+    };
+    let Some(&(rows, ..)) = areas.first() else { return Ok(Json::Null) };
     refuse_unless_outline_allowed(s, si, rows)?;
     edit(s, |cx| {
-        let sh = cx.sheet_mut(si)?;
-        let before = outline::summary_before(sh, rows);
-        let map = if rows { &mut sh.rows } else { &mut sh.cols };
-        let b = b.min(a.saturating_add(1_048_575));
-        for i in a..=b {
-            let e = map.entry(i).or_default();
-            e.outline = if on { (e.outline + 1).min(outline::MAX_LEVEL) } else { e.outline.saturating_sub(1) };
-            if !on && e.outline == 0 {
-                e.hidden = false;
-            }
-        }
-        // A summary line whose group is gone has nothing left to collapse.
-        let summary = if before { a.checked_sub(1) } else { b.checked_add(1) };
-        if !on
-            && !outline::groups_with(map, before).iter().any(|g| if before { g.start == a } else { g.end == b })
-            && let Some(e) = summary.and_then(|i| map.get_mut(&i))
-        {
-            e.collapsed = false;
+        for &(rows, a, b) in &areas {
+            group_lines(cx.sheet_mut(si)?, rows, a, b, on);
         }
         cx.structural = true; // ungrouping reveals hidden rows: SUBTOTAL(10x) depends on it
         Ok(Json::Null)
     })
+}
+
+fn group_lines(sh: &mut gridcraft_model::Sheet, rows: bool, a: u32, b: u32, on: bool) {
+    let before = outline::summary_before(sh, rows);
+    let map = if rows { &mut sh.rows } else { &mut sh.cols };
+    let b = b.min(a.saturating_add(1_048_575));
+    for i in a..=b {
+        let e = map.entry(i).or_default();
+        e.outline = if on { (e.outline + 1).min(outline::MAX_LEVEL) } else { e.outline.saturating_sub(1) };
+        if !on && e.outline == 0 {
+            e.hidden = false;
+        }
+    }
+    // A summary line whose group is gone has nothing left to collapse.
+    let summary = if before { a.checked_sub(1) } else { b.checked_add(1) };
+    if !on
+        && !outline::groups_with(map, before).iter().any(|g| if before { g.start == a } else { g.end == b })
+        && let Some(e) = summary.and_then(|i| map.get_mut(&i))
+    {
+        e.collapsed = false;
+    }
 }
 
 /// Hide Detail / Show Detail: the innermost group (or the one at `level`) that holds the lines, or

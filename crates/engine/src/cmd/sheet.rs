@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Sheet Rows",
             ["Home", "Cells", "Insert"],
             Some("Ctrl+Shift+="),
-            "{rows?: \"3:5\", count?}",
+            "{rows?: \"3:5\" (or several, \"3:3,7:8\", counted before inserting), count?}",
             has_doc,
             |s, p| insert_lines(s, p, Axis::Rows)
         ),
@@ -342,25 +342,40 @@ pub(crate) fn edit_lines(cx: &mut Ctx, sheet: usize, axis: Axis, at: u32, count:
 }
 
 fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
-    let (at, count) = lines(s, p, axis)?;
+    let (key, cmd) = if axis == Axis::Rows { ("rows", "home.insertRows") } else { ("cols", "home.insertColumns") };
+    // A list (`"3:3,7:8"`) inserts at each area, counted before any is inserted. From the last to
+    // the first, so inserting one never moves the next.
+    let several = str_param(p, key).filter(|t| t.contains(',') && u32_param(p, "count").is_none());
+    let mut areas = match several {
+        Some(t) => t.split(',').map(|part| lines(s, &json!({key: part.trim()}), axis)).collect::<Result<Vec<_>>>()?,
+        None => vec![lines(s, p, axis)?],
+    };
+    areas.sort_by_key(|&(at, _)| std::cmp::Reverse(at));
     let limit = if axis == Axis::Rows { MAX_ROWS } else { MAX_COLS };
-    if at.checked_add(count).is_none_or(|end| end > limit) {
-        let cmd = if axis == Axis::Rows { "home.insertRows" } else { "home.insertColumns" };
+    let total = areas.iter().fold(0u32, |n, &(_, count)| n.saturating_add(count));
+    if areas.iter().any(|&(at, _)| at.checked_add(total).is_none_or(|end| end > limit)) {
         return Err(bad(cmd, "the inserted lines would extend past the end of the worksheet"));
     }
-    check_lines_protection(s, p, axis, at, count, true)?;
+    for &(at, count) in &areas {
+        check_lines_protection(s, p, axis, at, count, true)?;
+    }
     let sheet = target_sheet(s, p)?;
-    check_push_off_sheet(s, sheet, axis, at, count, limit)?;
+    if let Some(&(first, _)) = areas.last() {
+        check_push_off_sheet(s, sheet, axis, first, total, limit)?;
+    }
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
         {
             let sh = cx.sheet_mut(sheet)?;
-            move_lines(sh, axis, at, count, true);
-            // New lines take the format of the line before (Excel's "Format Same As Above").
-            inherit_line_format(sh, axis, at, count);
+            for &(at, count) in &areas {
+                move_lines(sh, axis, at, count, true);
+                // New lines take the format of the line before (Excel's "Format Same As Above").
+                inherit_line_format(sh, axis, at, count);
+            }
         }
-        rewrite(cx, &name, &Edit::Insert { axis, at, count })?;
+        let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Insert { axis, at, count }).collect();
+        rewrite_many(cx, &name, &edits)?;
         cx.structural = true;
         Ok(Json::Null)
     })?;
