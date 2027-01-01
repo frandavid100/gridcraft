@@ -366,7 +366,7 @@ impl CellStore {
         for (c, cell) in moved {
             let to = if rows { map(c.row).map(|r| CellRef::new(r, c.col)) } else { map(c.col).map(|x| CellRef::new(c.row, x)) };
             if let Some(to) = to {
-                self.set(to, cell);
+                self.keep(to, cell);
             }
         }
     }
@@ -384,7 +384,7 @@ impl CellStore {
         let range = RangeRef::new(CellRef::new(from, c0), CellRef::new(gridcraft_core::MAX_ROWS - 1, c1));
         for (c, cell) in self.take_range(range) {
             if let Some(nr) = shifted(c.row, delta, gridcraft_core::MAX_ROWS) {
-                self.set(CellRef::new(nr, c.col), cell);
+                self.keep(CellRef::new(nr, c.col), cell);
             }
         }
     }
@@ -450,59 +450,31 @@ impl CellStore {
         }
         out
     }
-    /// Stores rows of cells (each row at most once) the way `set` stores each cell: a cell
-    /// replaces what is there, and a blank cell clears its destination instead of being stored.
-    /// A row with nothing stored yet takes the whole map. Rows in order share one band lookup.
+    /// Stores rows of moved cells (each row at most once): a cell replaces what is there. An empty
+    /// one without style stays stored where it lands, as it is there to keep the look of its row or
+    /// column away ([`CellStore::keep`]). A row with nothing stored yet takes the whole map. Rows in
+    /// order share one band lookup.
     fn put_rows(&mut self, rows: impl Iterator<Item = (u32, BTreeMap<u32, Cell>)>) {
-        let mut rows = rows.peekable();
-        let mut group = Vec::new();
+        let mut rows = rows.filter(|(_, cols)| !cols.is_empty()).peekable();
         while let Some((first, cols)) = rows.next() {
             let key = first / BAND;
-            group.clear();
-            group.push((first, cols));
-            while let Some(next) = rows.next_if(|(row, _)| row / BAND == key) {
-                group.push(next);
-            }
-            // Leave the band shared when only blank cells land on empty positions.
-            let existing = self.bands.get(&key);
-            let writes = group.iter().any(|(row, cols)| {
-                let dest = existing.and_then(|band| band.rows.get(row));
-                cols.iter().any(|(col, cell)| !cell.is_blank() || dest.is_some_and(|d| d.contains_key(col)))
-            });
-            if !writes {
-                continue;
-            }
             let band = Arc::make_mut(self.bands.entry(key).or_default());
-            for (row, mut cols) in group.drain(..) {
+            let mut next = Some((first, cols));
+            while let Some((row, cols)) = next {
                 match band.rows.entry(row) {
                     Entry::Vacant(slot) => {
-                        if cols.values().any(Cell::is_blank) {
-                            cols.retain(|_, cell| !cell.is_blank());
-                        }
-                        if !cols.is_empty() {
-                            self.len += cols.len();
-                            slot.insert(cols);
-                        }
+                        self.len += cols.len();
+                        slot.insert(cols);
                     }
                     Entry::Occupied(mut slot) => {
-                        let dest = slot.get_mut();
                         for (col, cell) in cols {
-                            if cell.is_blank() {
-                                if dest.remove(&col).is_some() {
-                                    self.len -= 1;
-                                }
-                            } else if dest.insert(col, cell).is_none() {
+                            if slot.get_mut().insert(col, cell).is_none() {
                                 self.len += 1;
                             }
                         }
-                        if dest.is_empty() {
-                            slot.remove();
-                        }
                     }
                 }
-            }
-            if band.rows.is_empty() {
-                self.bands.remove(&key);
+                next = rows.next_if(|(row, _)| row / BAND == key);
             }
         }
     }
@@ -611,7 +583,7 @@ mod tests {
         fn reset(s: &mut CellStore, moved: Vec<(CellRef, Cell)>, to: impl Fn(CellRef) -> Option<CellRef>) {
             for (at, cell) in moved {
                 if let Some(at) = to(at) {
-                    s.set(at, cell);
+                    s.keep(at, cell);
                 }
             }
         }
@@ -672,8 +644,7 @@ mod tests {
     }
 
     /// Random store with values, styled-only cells, a few cells off the grid, and blank cells left
-    /// behind by `get_mut` (which `set` never stores, but the old shifts dropped and let clear
-    /// their destination).
+    /// behind by `get_mut` (which `set` never stores, but `keep` does).
     fn random_store(rng: &mut Lcg, max_r: u32, max_c: u32) -> CellStore {
         let row_edges = [0, 1, 62, 63, 64, 65, 127, 128, 129, 191, 192, MAX_ROWS - 64, MAX_ROWS - 1];
         let col_edges = [0, 1, 2, 63, 64, 65, MAX_COLS - 2, MAX_COLS - 1];
@@ -780,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn moved_blank_cell_clears_its_destination() {
+    fn a_moved_blank_cell_stays_stored() {
         let mut s = CellStore::new();
         s.set(c(3, 0), Cell::value(1.0.into()));
         s.set(c(5, 0), Cell::value(2.0.into()));
@@ -789,9 +760,13 @@ mod tests {
             *cell = Cell::default();
         }
         s.shift_rows(5, -2);
-        assert!(s.get(c(3, 0)).is_none());
+        assert!(s.get(c(3, 0)).is_some_and(Cell::is_blank), "it keeps its column's look away");
         assert_eq!(s.get(c(3, 1)).map(|x| x.value.clone()), Some(Value::Number(3.0)));
-        assert_eq!(s.len(), 1);
+        assert_eq!(s.len(), 2);
+        s.delete_rows(&[(1, 1)]);
+        assert!(s.get(c(2, 0)).is_some_and(Cell::is_blank));
+        s.shift_rows_in_cols(0, 0, 0, 1);
+        assert!(s.get(c(3, 0)).is_some_and(Cell::is_blank));
     }
 
     #[test]
