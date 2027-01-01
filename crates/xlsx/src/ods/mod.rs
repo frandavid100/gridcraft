@@ -12,7 +12,7 @@ pub(crate) mod crypt;
 mod drawing;
 mod formula;
 mod lines;
-mod links;
+pub(crate) mod links;
 mod page;
 mod pivot;
 mod rules;

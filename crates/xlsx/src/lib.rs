@@ -51,6 +51,7 @@ mod write;
 mod xls;
 mod xls_blips;
 mod xls_chart;
+mod xls_links;
 mod xls_more;
 mod xls_pivot;
 mod xls_rules;

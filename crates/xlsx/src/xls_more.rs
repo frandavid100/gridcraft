@@ -22,7 +22,7 @@ use crate::{LeftOut, ReadReport};
 
 /// The stream `craft-xls` accepts at most.
 const MAX_STREAM: u64 = 1 << 30;
-const MAX_RECORDS: usize = 50_000_000;
+pub(crate) const MAX_RECORDS: usize = 50_000_000;
 /// Cells the links of a sheet cover at most, and bytes of the links, each cell with its copy.
 const MAX_LINK_CELLS: u64 = 65_530;
 const MAX_LINK_BYTES: usize = 16 << 20;
@@ -203,9 +203,10 @@ pub(crate) struct Rule {
     pub goes_on: bool,
 }
 
-/// Completes `wb`, which has the sheets `craft-xls` read, from the bytes of the file.
-pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport) {
-    let Some(stream) = stream(bytes) else { return };
+/// Completes `wb`, which has the sheets `craft-xls` read, from the bytes of the file. `linked` is the
+/// workbook it read instead, if its formulas refer to others (see `xls_links`).
+pub(crate) fn complete(bytes: &[u8], linked: Option<&[u8]>, wb: &mut Workbook, report: &mut ReadReport) {
+    let Some(stream) = self::stream(bytes) else { return };
     let Some(g) = globals(&stream) else {
         report.warn("Links, page setup, panes and other features of this .xls file were not read: it is encrypted.");
         return;
@@ -242,14 +243,17 @@ pub(crate) fn complete(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport)
             None => {}
         }
     }
-    crate::xls_rules::add(rules, &stream, &g.palette, &g.theme, wb, report);
+    if rules.iter().any(|(_, r)| !r.is_empty()) {
+        let linked = linked.and_then(self::stream);
+        crate::xls_rules::add(rules, linked.as_deref().unwrap_or(&stream), &g.palette, &g.theme, wb, report);
+    }
     pivots.place(&g.pivots, bytes, &g.formats, wb, report);
     // Once every sheet is read, as a chart may show the cells of any.
     let book = Book { refs: &g.refs, look: Look { fonts: &g.fonts, palette: &g.palette }, formats: &g.formats };
     crate::xls_chart::place(charts, &book, wb, report);
 }
 
-fn stream(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn stream(bytes: &[u8]) -> Option<Vec<u8>> {
     let cf = craft_cfb::CompoundFile::open(bytes).ok()?;
     let id = cf.child(0, "Workbook")?;
     cf.read_capped(id, MAX_STREAM).ok()
@@ -311,7 +315,7 @@ fn globals(stream: &[u8]) -> Option<Globals> {
 pub(crate) struct BoundSheet {
     at: usize,
     state: u8,
-    kind: u8,
+    pub kind: u8,
     pub name: String,
 }
 

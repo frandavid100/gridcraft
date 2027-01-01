@@ -58,6 +58,7 @@ mod trendline_roundtrip;
 mod unstyled_cells;
 mod x14_rules;
 mod xls_dv_tests;
+mod xls_links_tests;
 mod xls_more_tests;
 mod xls_pivot_tests;
 mod xls_rules_tests;
