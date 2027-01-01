@@ -2753,7 +2753,8 @@ fn sorting_cells_a_criteria_formula_reads_through_another_formula_refilters() {
 #[test]
 fn sorting_cells_a_colour_criteria_formula_reads_keeps_hidden_rows() {
     let mut s = s();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 20], ["R02", "", 10], ["R03", "", 5]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 20], ["R02", "", 10], ["R03", "", 5]]}))
+        .unwrap();
     s.execute("cell.set", json!({"cell": "B2", "input": "=C2"})).unwrap();
     s.execute("cell.set", json!({"cell": "B3", "input": "=C3"})).unwrap();
     s.execute("cell.set", json!({"cell": "B4", "input": "=C4"})).unwrap();
