@@ -480,15 +480,14 @@ impl Preserved {
 
 /// Relationship kinds of what can't be on two sheets: it has a name in the workbook, or it is a
 /// table's, which a copy has as its own.
-const NOT_COPIED: &[&str] = &["querytable", "tablesinglecells", "pivottable"];
+const NOT_COPIED: &[&str] = &["querytable", "tablesinglecells"];
 
 impl Preserved {
     /// What a copy of the sheet keeps: its groups, controls, embedded objects, header pictures and
     /// the originals of its charts, whose references are rewritten as in [`Self::rewrite_charts`].
-    /// PivotTables and slicers stay with the sheet.
+    /// PivotTables are copied with their cache, which is of the workbook. Slicers stay with the sheet.
     pub fn for_copy(&self, rewrite_chart: &dyn Fn(&mut Chart), rewrite: &dyn Fn(&mut String) -> bool) -> Option<Preserved> {
         let mut out = self.rewrite_charts(&|_| true, rewrite_chart, rewrite).unwrap_or_else(|| self.clone());
-        out.pivots.clear();
         out.slicers.clear();
         let shared = |r: &PreservedRel| r.rel_type.rsplit('/').next().is_some_and(|k| NOT_COPIED.contains(&k.to_ascii_lowercase().as_str()));
         if out.rels.iter().any(shared) {

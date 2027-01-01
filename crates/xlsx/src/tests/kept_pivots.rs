@@ -271,3 +271,38 @@ fn a_report_says_its_value_cells_without_its_source() {
     let (wb, _) = read_xlsx(&zipped(&parts)).unwrap();
     assert_eq!(cells(&wb).unwrap()[0].3, [("Jan".to_string(), Value::Number(1.0))]);
 }
+
+/// The copy has the PivotTables of the sheet, with the cache they share: also those that only
+/// their parts hold, as their source is not in the workbook.
+#[test]
+fn a_copied_sheet_has_its_pivot_tables() {
+    for source in [RANGE, r#"ref="A1:B3" sheet="Data" r:id="rId2""#] {
+        let mut parts = parts(source);
+        if source != RANGE {
+            let path = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath";
+            let link = format!(r#"<Relationship Id="rId2" Type="{path}" Target="other.xlsx" TargetMode="External"/></Relationships>"#);
+            let rels = parts.get_mut("xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels").unwrap();
+            *rels = rels.replace("</Relationships>", &link);
+        }
+        let (mut wb, _) = read_xlsx(&zipped(&parts)).unwrap();
+        assert_eq!(wb.sheet(1).unwrap().pivots.len(), if source == RANGE { 2 } else { 0 });
+        let mut copy = (*wb.sheets[1]).clone();
+        copy.name = "Report (2)".into();
+        copy.preserved = copy.preserved.and_then(|p| p.for_copy(&|_| {}, &|_| false)).map(std::sync::Arc::new);
+        wb.sheets.push(std::sync::Arc::new(copy));
+        let check = |saved: &[u8]| {
+            let names = Package::open(saved).unwrap().names();
+            let tables: Vec<&String> = names.iter().filter(|n| n.starts_with("xl/pivottables/") && n.ends_with(".xml")).collect();
+            assert_eq!(tables.len(), 4, "{names:?}");
+            for t in tables {
+                let now = tree(&text(saved, t).unwrap());
+                let was = if now.attr("name") == Some("One") { "xl/pivotTables/pivotTable1.xml" } else { "xl/pivotTables/pivotTable2.xml" };
+                assert_eq!(now, tree(&parts[was]));
+            }
+            assert_eq!(text(saved, "xl/workbook.xml").unwrap().matches("<pivotCache ").count(), 1);
+        };
+        let saved = write_xlsx(&wb).unwrap();
+        check(&saved);
+        check(&write_xlsx(&read_xlsx(&saved).unwrap().0).unwrap());
+    }
+}
