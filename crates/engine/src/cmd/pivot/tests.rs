@@ -240,9 +240,21 @@ fn date_grouping_by_quarter_and_month() {
     s.execute("pivot.group", json!({"field": "Date", "by": "months"})).unwrap();
     assert_eq!(text(&s, "A4"), "Jan");
     assert_eq!(text(&s, "A15"), "Dec");
+    // GETPIVOTDATA knows a group by its number too, as Excel writes it, and by its name.
+    let ask = |s: &mut Session, item: &str| {
+        s.execute("cell.set", json!({"cell": "H1", "input": format!("=GETPIVOTDATA(\"Sales\",A3,\"Date\",{item})")})).unwrap();
+        val(s, "H1")
+    };
+    assert_eq!(ask(&mut s, "12"), val(&s, "B15"));
+    assert_eq!(ask(&mut s, "\"Dec\""), val(&s, "B15"));
     s.execute("pivot.group", json!({"field": "Date", "by": "years"})).unwrap();
     assert_eq!(text(&s, "A4"), "2026");
+    assert_eq!(ask(&mut s, "2026"), val(&s, "B4"));
     assert!(s.execute("pivot.group", json!({"field": "Region", "by": "years"})).is_err());
+    // A day, by its place in a leap year: 3 March is the 63rd.
+    s.execute("pivot.group", json!({"field": "Date", "by": "days"})).unwrap();
+    assert_eq!(text(&s, "A6"), "3-Mar");
+    assert_eq!(ask(&mut s, "63"), val(&s, "B6"));
 }
 
 #[test]

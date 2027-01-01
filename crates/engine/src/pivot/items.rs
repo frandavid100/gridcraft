@@ -28,6 +28,20 @@ impl Item {
     pub(super) fn shown_value(&self) -> Value {
         self.caption.as_deref().map(Value::text).unwrap_or_else(|| self.value.clone())
     }
+    /// What GETPIVOTDATA knows the item by: a group of dates, by its number (the year, or its
+    /// place among the quarters, months or days of a leap year, from 1).
+    pub(super) fn asked_value(&self, group: PivotDateGroup) -> Value {
+        const BEFORE: [f64; 12] = [0.0, 31.0, 60.0, 91.0, 121.0, 152.0, 182.0, 213.0, 244.0, 274.0, 305.0, 335.0];
+        match group {
+            _ if self.class != 0 => self.value.clone(),
+            PivotDateGroup::None => self.value.clone(),
+            PivotDateGroup::Days => {
+                let (month, day) = ((self.num / 100.0).floor(), self.num % 100.0);
+                Value::Number(BEFORE.get((month as usize).wrapping_sub(1)).copied().unwrap_or_default() + day)
+            }
+            _ => Value::Number(self.num),
+        }
+    }
     pub(super) fn shown_label(&self) -> &str {
         self.caption.as_deref().unwrap_or(&self.label)
     }

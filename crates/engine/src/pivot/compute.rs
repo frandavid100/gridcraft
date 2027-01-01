@@ -1057,7 +1057,7 @@ fn item_refs(fields: &[&PivotField], items: &[FieldItems], path: &[u32]) -> Vec<
         .enumerate()
         .filter_map(|(d, it)| {
             let (f, item) = (fields.get(d)?, items.get(d)?.get(*it)?);
-            Some(PivotItemRef { field: f.source_col.clone(), label: item.label.clone(), value: item.value.clone() })
+            Some(PivotItemRef { field: f.source_col.clone(), label: item.label.clone(), value: item.asked_value(f.date_group) })
         })
         .collect()
 }
