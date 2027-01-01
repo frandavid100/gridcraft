@@ -2695,3 +2695,42 @@ fn a_report_refreshed_here_answers_after_it_is_saved() {
     }
     assert_eq!(known, now);
 }
+
+#[test]
+fn a_report_of_grouped_items_is_computed_and_not_changed() {
+    use gridcraft_model::{PivotField, PivotGroupBy, PivotGroups, PivotTable, PivotValue};
+    let s = sales();
+    let (north, coast) = (Value::text("North"), Value::text("Coast"));
+    let numbers = |end| PivotGroupBy::Numbers { start: None, end, by: 5.0, whole: true, blank: " or (blank)".into() };
+    let group = |name: &str, base: &str, by| PivotGroups { name: name.into(), base: base.into(), by };
+    let labels = |field: &str, sort, groups: &[PivotGroups]| {
+        let pt = PivotTable {
+            source: "Sheet1!$A$1:$E$13".into(),
+            rows: vec![PivotField { source_col: field.into(), sort, ..PivotField::default() }],
+            values: vec![PivotValue { source_col: "Sales".into(), name: "Sum".into(), ..PivotValue::default() }],
+            groups: groups.to_vec(),
+            ..PivotTable::default()
+        };
+        let out = crate::pivot::compute(&s.doc().unwrap().wb, &pt, 0).unwrap();
+        let known: Vec<String> = out.data.iter().flat_map(|c| &c.items).map(|i| i.field.clone()).collect();
+        (out.grid.iter().skip(1).map(|r| r.iter().map(|c| c.value.display()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(), known)
+    };
+    // East and West are a group, and North is in none.
+    let towns = PivotGroupBy::Items(vec![(Value::text("east"), coast.clone()), (Value::text("West"), coast), (north.clone(), north)]);
+    let (report, known) = labels("Region2", PivotSort::Desc, &[group("Region2", "Region", towns)]);
+    assert_eq!(report, ["North 135", "Coast 700", "Grand Total 835"]);
+    assert_eq!(known, ["Region2"; 2]);
+    // From the lowest to the highest, 1 to 12, in the order of the numbers.
+    let (report, known) = labels("Units*", PivotSort::Asc, &[group("Units*", "Units", numbers(None))]);
+    assert_eq!(report, ["1-5 275", "6-10 440", "11-15 120", "Grand Total 835"]);
+    assert_eq!(known, ["Units"; 3]);
+    // The last has its end too, and the others are after it.
+    let (report, _) = labels("Units*", PivotSort::None, &[group("Units*", "Units", numbers(Some(6.0)))]);
+    assert_eq!(report, ["1-6 335", ">6 500", "Grand Total 835"]);
+    // One that isn't as its file has it can't be written with its groups.
+    let mut wb = report_of_a_file();
+    let pt = &mut wb.sheet_mut(0).unwrap().pivots[0];
+    pt.groups = vec![group("x", "Region", PivotGroupBy::Items(vec![]))];
+    assert_eq!(pt.not_editable(), Some("grouped items"));
+    assert!(crate::pivot::refresh(&mut wb, 0, 0, false).unwrap_err().contains("grouped items"));
+}

@@ -21,6 +21,8 @@ pub(super) struct Item {
     pub(super) caption: Option<String>,
     /// Position in the field's manual item order.
     rank: Option<usize>,
+    /// A group of numbers, which goes by where it starts (`num`).
+    stretch: bool,
 }
 
 impl Item {
@@ -72,6 +74,7 @@ fn make_item(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, date: b
         first,
         formatted,
         rank: None,
+        stretch: false,
     };
     match v {
         Value::Empty => ("b".into(), it(Value::text("(blank)"), "(blank)".into(), 5, 0.0, false)),
@@ -130,6 +133,15 @@ impl FieldItems {
         let l = label.to_lowercase();
         let i = self.items.iter().position(|it| it.text == l || (it.formatted && number_to_text(it.num).to_lowercase() == l))?;
         u32::try_from(i).ok()
+    }
+    /// Puts the groups of numbers in the order of `names`.
+    pub(super) fn in_order_of(&mut self, names: &[String]) {
+        let places: HashMap<String, usize> = names.iter().enumerate().map(|(i, n)| (n.to_lowercase(), i)).collect();
+        for it in &mut self.items {
+            if let Some(i) = places.get(&it.text) {
+                (it.num, it.stretch) = (*i as f64, true);
+            }
+        }
     }
     /// Applies a field's renamed items and manual item order. Settings name items by label; a
     /// number item also matches its unformatted number text (how a file's cache names it).
@@ -380,7 +392,7 @@ pub(super) fn build_tree(
             PivotSort::Desc => cmp_items(y, x),
             PivotSort::None => x.rank.unwrap_or(usize::MAX).cmp(&y.rank.unwrap_or(usize::MAX)).then_with(|| {
                 // Date groups are in date order, like the groups Excel's cache lists.
-                if field.date_group == PivotDateGroup::None { x.first.cmp(&y.first) } else { cmp_items(x, y) }
+                if field.date_group == PivotDateGroup::None && !x.stretch { x.first.cmp(&y.first) } else { cmp_items(x, y) }
             }),
         },
         _ => Ordering::Equal,

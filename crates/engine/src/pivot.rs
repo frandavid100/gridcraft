@@ -13,14 +13,15 @@ pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
     BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PIVOT_MONTHS, PIVOT_QUARTERS, PivotDataCell, PivotDateGroup,
-    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShape, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    PivotWords, Series, Sheet, Style, StyleId, Workbook,
+    PivotField, PivotFilter, PivotFunc, PivotGroupBy, PivotItemRef, PivotLayout, PivotLookup, PivotShape, PivotShowAs, PivotSort, PivotTable,
+    PivotValue, PivotWords, Series, Sheet, Style, StyleId, Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
 
 mod charts;
 mod compute;
+mod groups;
 mod items;
 mod keep;
 mod output;
@@ -63,9 +64,25 @@ pub struct Source {
     /// The sheet row of each record. Like Excel, a blank row among the others is a record of
     /// blanks, and the blank rows at the end of the range are a single one.
     pub record_rows: Vec<u32>,
+    /// The column that each of those after the range groups (see [`groups`]).
+    grouped: Vec<usize>,
+    /// Of the columns that group numbers: the names of their groups, in order.
+    stretches: HashMap<usize, Vec<String>>,
 }
 
 impl Source {
+    /// Takes out the columns that the source doesn't have (see [`groups`]).
+    fn without_groups(mut self) -> Source {
+        let own = self.range.width() as usize;
+        self.rows.iter_mut().for_each(|r| r.truncate(own));
+        self.headers.truncate(own);
+        self.formats.truncate(own);
+        self.numeric.truncate(own);
+        self.dates.truncate(own);
+        self.grouped.clear();
+        self.stretches.clear();
+        self
+    }
     /// The column named `name`: the exact header (case-insensitive) first, then, when exactly one
     /// header matches it without its leading and trailing spaces, that one (so `Region` finds
     /// `Region `).
@@ -83,6 +100,10 @@ impl Source {
     /// with a non-date format: a number in any General cell is a number item, whatever the row
     /// order or report filter. Looks up each distinct style once.
     pub fn date_cells(&self, wb: &Workbook, col: usize) -> Vec<bool> {
+        if let Some(&base) = col.checked_sub(self.range.width() as usize).and_then(|g| self.grouped.get(g)) {
+            let dates = self.date_cells(wb, base);
+            return dates.into_iter().zip(&self.rows).map(|(d, rec)| d && rec.get(col) == rec.get(base)).collect();
+        }
         let (Some(sh), Ok(off)) = (wb.sheet(self.sheet), u32::try_from(col)) else {
             return vec![false; self.rows.len()];
         };
@@ -273,12 +294,19 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
         *n = *n && *a;
     }
     let dates = numeric.iter().zip(formats.iter()).map(|(n, f)| *n && crate::display::parsed(f).is_date()).collect();
-    Ok(Source { sheet: si, range: r, headers, formats, numeric, dates, rows, record_rows })
+    Ok(Source { sheet: si, range: r, headers, formats, numeric, dates, rows, record_rows, grouped: vec![], stretches: HashMap::new() })
+}
+
+/// Reads the source list of `pt`, and after its columns one for each field that groups another.
+fn read_source_of(wb: &Workbook, pt: &PivotTable, default_sheet: usize) -> Result<Source, String> {
+    let mut src = read_source(wb, &pt.source, default_sheet)?;
+    groups::add(&mut src, &pt.groups)?;
+    Ok(src)
 }
 
 /// Computes a PivotTable report from the workbook.
 pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Output, String> {
-    let src = read_source(wb, &pt.source, pivot_sheet)?;
+    let src = read_source_of(wb, pt, pivot_sheet)?;
     compute_from(wb, pt, &src, None)
 }
 
@@ -289,7 +317,14 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     if let Some(what) = &pt.not_modelled {
         return Err(format!("This PivotTable can't be refreshed here because it uses {what}. It stays as it is."));
     }
-    let src = read_source(wb, &pt.source, sheet)?;
+    if !pt.groups.is_empty() {
+        // Only the file's own parts have the groups, and a definition that changed is written anew.
+        let read = wb.sheet(sheet).and_then(|s| s.preserved.as_deref()).and_then(|p| p.pivots.iter().find(|k| k.table.id == pt.id));
+        if !read.is_some_and(|k| pt.same_report(&k.table)) {
+            return Err("This PivotTable can't be changed here because it uses grouped items. It can only be refreshed.".into());
+        }
+    }
+    let src = read_source_of(wb, &pt, sheet)?;
     let out = compute_from(wb, &pt, &src, None)?;
     // The headers as read, a repeated one not numbered, so a save can tell a numbered copy from a
     // header that ends in a number.
@@ -530,6 +565,8 @@ mod tests {
             dates: vec![],
             rows: vec![],
             record_rows: vec![],
+            grouped: vec![],
+            stretches: HashMap::new(),
         }
     }
 

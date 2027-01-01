@@ -213,7 +213,7 @@ impl Cache {
 }
 
 /// The value of an item of a cache.
-fn shared_item(e: &El, dates: DateSystem) -> Value {
+pub(super) fn shared_item(e: &El, dates: DateSystem) -> Value {
     let v = e.attr("v").unwrap_or_default();
     match e.name.as_str() {
         "m" => Value::Empty,

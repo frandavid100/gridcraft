@@ -4,8 +4,8 @@ use super::output::{
 };
 use super::{
     CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, PivotDataCell, PivotDateGroup,
-    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, PivotWords, Source, Value, Workbook,
-    number_to_text, read_source,
+    PivotField, PivotFilter, PivotFunc, PivotGroupBy, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, PivotWords, Source, Value,
+    Workbook, number_to_text, read_source_of,
 };
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
@@ -17,7 +17,7 @@ pub const NOT_A_VALUE_CELL: &str = "select a value cell in a PivotTable";
 /// that cell holds no value (a label, a header, a blank). An error, for any cell, when the report
 /// on the sheet is no longer what the source computes: the cell's records would be another cell's.
 pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u32, col: u32) -> Result<Option<(Source, Vec<usize>)>, String> {
-    let src = read_source(wb, &pt.source, pivot_sheet)?;
+    let src = read_source_of(wb, pt, pivot_sheet)?;
     let mut probe = Probe { at: Some((row as usize, col as usize)), hit: None, paths: Some(Vec::new()), cells: None };
     let out = compute_from(wb, pt, &src, Some(&mut probe))?;
     // Checked first: in a stale report even a cell that computes as a label may show a value.
@@ -25,14 +25,14 @@ pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u
     let Some((rp, cp)) = probe.hit else { return Ok(None) };
     let records =
         probe.paths.unwrap_or_default().into_iter().filter(|(_, r, c)| r.starts_with(&rp) && c.starts_with(&cp)).map(|(i, _, _)| i).collect();
-    Ok(Some((src, records)))
+    Ok(Some((src.without_groups(), records)))
 }
 
 /// The cells of the report grid (relative to its top-left) where [`detail_records`] finds
 /// records: its value, subtotal and grand total cells, from one computation of the report. The
 /// same errors as [`detail_records`].
 pub fn detail_cells(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<HashSet<(u32, u32)>, String> {
-    let src = read_source(wb, &pt.source, pivot_sheet)?;
+    let src = read_source_of(wb, pt, pivot_sheet)?;
     let mut probe = Probe { at: None, hit: None, paths: None, cells: Some(HashSet::new()) };
     let out = compute_from(wb, pt, &src, Some(&mut probe))?;
     check_current(wb, pt, pivot_sheet, &out)?;
@@ -680,11 +680,17 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
     let col_all: Vec<Vec<u32>> =
         col_items.iter_mut().zip(&cols).zip(&col_fmts).zip(&col_dates).map(|(((fi, (c, f)), fmt), d)| all_items(fi, *c, f, fmt, d)).collect();
 
-    for (fi, (_, f)) in row_items.iter_mut().zip(rows.iter()) {
+    for (fi, (c, f)) in row_items.iter_mut().zip(rows.iter()) {
         fi.apply(f);
+        if let Some(names) = src.stretches(*c) {
+            fi.in_order_of(names);
+        }
     }
-    for (fi, (_, f)) in col_items.iter_mut().zip(cols.iter()) {
+    for (fi, (c, f)) in col_items.iter_mut().zip(cols.iter()) {
         fi.apply(f);
+        if let Some(names) = src.stretches(*c) {
+            fi.in_order_of(names);
+        }
     }
 
     let get = |rp: &[u32], cp: &[u32], vi: usize| -> Option<Value> {
@@ -1038,8 +1044,8 @@ fn fill_line_values(
         if data.len() >= MAX_INDEXED_CELLS {
             return Err(format!("A PivotTable report can have at most {MAX_INDEXED_CELLS} value cells."));
         }
-        let mut items = item_refs(&ctx.rows, &ctx.row_items, rp);
-        items.extend(item_refs(col_fields, col_items, cp));
+        let mut items = item_refs(pt, &ctx.rows, &ctx.row_items, rp);
+        items.extend(item_refs(pt, col_fields, col_items, cp));
         data.push(PivotDataCell {
             data_field: vdef.name.clone(),
             source_col: vdef.source_col.clone(),
@@ -1081,12 +1087,22 @@ fn set_caption(g: &mut Grid, (r, c): (usize, usize), ck: CellKind, caption: &str
     g.set(r, c, number.map_or_else(|| Value::text(caption), Value::number), ck, 0, fmt);
 }
 
-fn item_refs(fields: &[&PivotField], items: &[FieldItems], path: &[u32]) -> Vec<PivotItemRef> {
+fn item_refs(pt: &PivotTable, fields: &[&PivotField], items: &[FieldItems], path: &[u32]) -> Vec<PivotItemRef> {
     path.iter()
         .enumerate()
         .filter_map(|(d, it)| {
             let (f, item) = (fields.get(d)?, items.get(d)?.get(*it)?);
-            Some(PivotItemRef { field: f.source_col.clone(), label: item.label.clone(), value: item.asked_value(f.date_group) })
+            // A group of chosen items isn't asked for where each of them has its own place, and one of
+            // numbers is known by the name of their field.
+            let group = pt.groups.iter().find(|g| g.name.eq_ignore_ascii_case(&f.source_col));
+            let field = match group.map(|g| &g.by) {
+                Some(PivotGroupBy::Items(_)) if group.is_some_and(|g| fields.iter().any(|o| o.source_col.eq_ignore_ascii_case(&g.base))) => {
+                    return None;
+                }
+                Some(PivotGroupBy::Numbers { .. }) => group.map_or_else(String::new, |g| g.base.clone()),
+                _ => f.source_col.clone(),
+            };
+            Some(PivotItemRef { field, label: item.label.clone(), value: item.asked_value(f.date_group) })
         })
         .collect()
 }

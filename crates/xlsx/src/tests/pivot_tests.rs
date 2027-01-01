@@ -158,6 +158,7 @@ fn workbook() -> Workbook {
         cache_fields: vec![],
         values_row: None,
         not_modelled: None,
+        groups: vec![],
         shape: None,
     };
     // Pivot 2: table source, date grouping on two levels, show-values-as, multi-select page

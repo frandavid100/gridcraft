@@ -37,8 +37,8 @@ use gridcraft_core::date::{datetime_from_serial, iso_ymd, serial_from_iso_ymd};
 use gridcraft_core::{CellRef, DateSystem, RangeRef, Value, number_to_text};
 use gridcraft_formula::quote_sheet;
 use gridcraft_model::{
-    Cell, PIVOT_MONTHS, PIVOT_QUARTERS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShape,
-    PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
+    Cell, PIVOT_MONTHS, PIVOT_QUARTERS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotGroupBy, PivotGroups, PivotLayout,
+    PivotScopeItem, PivotShape, PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
 };
 
 use crate::read::Ctx;

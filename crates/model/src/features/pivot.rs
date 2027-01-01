@@ -233,6 +233,10 @@ pub struct PivotTable {
     pub values_row: Option<bool>,
     /// What the report uses that isn't modelled, so a refresh would change it: it is left as it is.
     pub not_modelled: Option<String>,
+    /// The fields that group the items of another, as its file has them. The areas name them as
+    /// they name a source column. They can be refreshed, not edited (see [`Self::not_editable`]).
+    #[serde(default)]
+    pub groups: Vec<PivotGroups>,
     /// Where the parts of the report that the file brought are on its sheet, so a refresh gives the
     /// new cells the look of the old ones. `None` = the report has the look of its `style`.
     #[serde(default)]
@@ -290,6 +294,7 @@ impl PartialEq for PivotTable {
             show_values_row,
             values_row,
             not_modelled,
+            groups,
             shape: _,
             classic_layout,
             calculated_fields,
@@ -324,11 +329,80 @@ impl PartialEq for PivotTable {
             && *show_values_row == other.show_values_row
             && *values_row == other.values_row
             && *not_modelled == other.not_modelled
+            && *groups == other.groups
             && *classic_layout == other.classic_layout
             && *calculated_fields == other.calculated_fields
             && *data_index == other.data_index
             && *values_on_rows == other.values_on_rows
             && *values_position == other.values_position
+    }
+}
+
+impl PivotTable {
+    /// Whether it has the definition of `read`; only its place and its source can be others.
+    pub fn same_report(&self, read: &PivotTable) -> bool {
+        *read == PivotTable { anchor: read.anchor, last_range: read.last_range, source: read.source.clone(), ..self.clone() }
+    }
+
+    /// What the report uses that keeps its definition from being changed, if anything does.
+    pub fn not_editable(&self) -> Option<&str> {
+        self.not_modelled.as_deref().or_else(|| (!self.groups.is_empty()).then_some("grouped items"))
+    }
+}
+
+/// A field whose items are groups of those of another.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PivotGroups {
+    /// What the areas call it: no source column nor other field has this name.
+    pub name: String,
+    /// The source column, or the field listed before this one, that it groups.
+    pub base: String,
+    pub by: PivotGroupBy,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PivotGroupBy {
+    /// Items chosen by hand: (item, its group). One that isn't listed is in no group and shows as
+    /// it is. `Value::Empty` is the blank item.
+    Items(Vec<(Value, Value)>),
+    /// Stretches of numbers.
+    Numbers {
+        /// Where the first starts; `None` = the lowest number of the source.
+        start: Option<f64>,
+        /// Where the last ends; `None` = the highest number of the source.
+        end: Option<f64>,
+        by: f64,
+        /// The numbers are whole: a stretch ends one before the next.
+        whole: bool,
+        /// What follows the start in the name of the first group, which has the blank cells too.
+        blank: String,
+    },
+}
+
+impl PivotGroupBy {
+    /// The groups of numbers from `start` to `end`, by name, from that of those before the start to
+    /// that of those after the end, and what each of the others starts at. `None` when they are
+    /// too many or not numbers.
+    pub fn stretches(start: f64, end: f64, by: f64, whole: bool, blank: &str) -> Option<(Vec<String>, Vec<f64>)> {
+        const MOST: f64 = 100_000.0;
+        let text = gridcraft_core::number_to_text;
+        let count = ((end - start) / by).floor();
+        if !(by > 0.0 && count >= 0.0 && count < MOST) {
+            return None;
+        }
+        // One that would start at the end isn't made: the last has the end too.
+        let exact = count > 0.0 && start + count * by == end;
+        let count = count as u32 + u32::from(!exact);
+        let starts: Vec<f64> = (0..count).map(|i| start + f64::from(i) * by).collect();
+        let last = if exact { end } else { start + f64::from(count) * by };
+        let mut names = vec![format!("<{}{blank}", text(start))];
+        for (i, from) in starts.iter().enumerate() {
+            let to = from + by;
+            let inner = whole && !(exact && i + 1 == starts.len());
+            names.push(format!("{}-{}", text(*from), text(if inner { to - 1.0 } else { to })));
+        }
+        names.push(format!(">{}", text(last)));
+        Some((names, starts))
     }
 }
 
@@ -589,6 +663,7 @@ impl Default for PivotTable {
             show_values_row: true,
             values_row: None,
             not_modelled: None,
+            groups: vec![],
             shape: None,
             classic_layout: false,
             calculated_fields: vec![],

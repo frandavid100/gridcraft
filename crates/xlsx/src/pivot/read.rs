@@ -1,8 +1,9 @@
-use super::write::group_names;
+use super::write::{group_names, shared_item};
 use super::{
     CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShape, PivotShowAs, PivotSort, PivotTable,
-    PivotValue, RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotGroupBy, PivotGroups, PivotLayout, PivotScopeItem, PivotShape,
+    PivotShowAs, PivotSort, PivotTable, PivotValue, RangeRef, VALUES_FIELD, Value, abs_range, func_caption, func_from, number_to_text, quote_sheet,
+    same, serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -20,6 +21,15 @@ struct FieldIn {
     group: Option<(Option<usize>, Option<PivotDateGroup>, Vec<String>)>,
     /// A calculated field's formula.
     formula: Option<String>,
+    /// Its name among the groups of the cache: the areas use those and not the field itself.
+    grouped: Option<String>,
+}
+
+impl FieldIn {
+    /// What the report calls it when its name here is only ours: a column grouped in place.
+    fn shown(&self) -> Option<&str> {
+        (self.database && self.grouped.is_some()).then_some(self.name.as_str())
+    }
 }
 
 impl FieldIn {
@@ -34,6 +44,8 @@ impl FieldIn {
 #[derive(Clone, Debug, Default)]
 struct CacheIn {
     source: String,
+    /// The fields that group the items of another.
+    groups: Vec<PivotGroups>,
     fields: Vec<FieldIn>,
     /// Set when the PivotTables on this cache are kept as they are, not modelled.
     kept: Option<KeptSource>,
@@ -151,7 +163,7 @@ const EXTERNAL_LINKS: [&str; 6] = ["externalLinkPath", "xlPathMissing", "xlStart
 
 /// The cache of PivotTables that are kept as they are.
 fn unmodelled(source: KeptSource) -> Option<CacheIn> {
-    Some(CacheIn { source: String::new(), fields: vec![], kept: Some(source) })
+    Some(CacheIn { source: String::new(), groups: vec![], fields: vec![], kept: Some(source) })
 }
 
 fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &HashMap<u32, bool>) -> Option<CacheIn> {
@@ -234,7 +246,10 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
                 local = own;
                 (base, by, gi)
             });
+            // One that others group, without groups of its own.
+            let group = group.filter(|(base, by, items): &(_, _, Vec<String>)| base.is_some() || by.is_some() || !items.is_empty());
             fields.push(FieldIn {
+                grouped: None,
                 local,
                 blank: f.child("sharedItems").is_some_and(|si| si.flag("containsBlank", false)),
                 name: f.attr("name").unwrap_or("").to_string(),
@@ -251,7 +266,74 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
     if fields.is_empty() {
         return unmodelled(KeptSource::Workbook);
     }
-    Some(CacheIn { source, fields, kept: None })
+    let groups = x.child("cacheFields").map(|cf| groups_of(cf, &mut fields, sys)).unwrap_or_default();
+    Some(CacheIn { source, groups, fields, kept: None })
+}
+
+/// The fields of a cache that group the items of another, chosen by hand or stretches of numbers.
+/// The others, which aren't known here, stay without a name in `fields` ([`FieldIn::grouped`]).
+fn groups_of(list: &El, fields: &mut [FieldIn], sys: DateSystem) -> Vec<PivotGroups> {
+    let mut out: Vec<PivotGroups> = vec![];
+    let all: Vec<&El> = list.kids("cacheField").take(fields.len()).collect();
+    for (i, f) in all.iter().enumerate() {
+        let Some(g) = f.child("fieldGroup") else { continue };
+        let (Some(items), Some(base)) = (g.child("groupItems"), g.attr_u32("base").map(|b| b as usize)) else { continue };
+        let own = !f.flag("databaseField", true);
+        let Some(by) = (if own { chosen_groups(g, items, all.get(base).copied().filter(|_| base < i), sys) } else { None })
+            .or_else(|| if base == i { number_groups(g, items, sys) } else { None })
+        else {
+            continue;
+        };
+        let Some(base) = fields.get(base).map(|b| b.grouped.clone().unwrap_or_else(|| b.name.clone())) else { continue };
+        let mut name = f.attr("name").unwrap_or("").to_string();
+        if !own {
+            name.push_str(" (grouped)");
+            while fields.iter().any(|f| same(&f.name, &name)) {
+                name.push('*');
+            }
+        }
+        if let Some(f) = fields.get_mut(i) {
+            f.grouped = Some(name.clone());
+        }
+        out.push(PivotGroups { name, base: if own { base } else { f.attr("name").unwrap_or("").to_string() }, by });
+    }
+    out
+}
+
+/// The groups of items chosen by hand of the field `of`.
+fn chosen_groups(g: &El, items: &El, of: Option<&El>, sys: DateSystem) -> Option<PivotGroupBy> {
+    let places = g.child("discretePr")?;
+    let of = of?;
+    let shared = match of.child("fieldGroup").and_then(|g| g.child("groupItems").map(|i| (g, i))) {
+        // Groups of groups; those of dates or numbers have other items than the source.
+        Some((g, items)) => g.child("discretePr").map(|_| items)?,
+        None => of.child("sharedItems")?,
+    };
+    let named: Vec<(Value, Value)> = shared
+        .children
+        .iter()
+        .zip(places.kids("x"))
+        .map(|(item, x)| Some((shared_item(item, sys), shared_item(items.children.get(x.attr_u32("v")? as usize)?, sys))))
+        .collect::<Option<_>>()?;
+    (named.len() == shared.children.len()).then_some(PivotGroupBy::Items(named))
+}
+
+/// The stretches of numbers of a field. `None` too when it names them as we wouldn't: then it is
+/// a grouping that isn't known here.
+fn number_groups(g: &El, items: &El, sys: DateSystem) -> Option<PivotGroupBy> {
+    let r = g.child("rangePr").filter(|r| r.attr("groupBy").unwrap_or("range") == "range")?;
+    let number = |a: &str| r.attr(a).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
+    let (start, end, by) = (number("startNum")?, number("endNum")?, number("groupInterval").unwrap_or(1.0));
+    let names: Vec<String> = items.children.iter().map(|e| item_label_el(e, sys)).collect();
+    let blank = names.first()?.strip_prefix(&format!("<{}", number_to_text(start)))?;
+    let whole = [true, false].into_iter().find(|w| PivotGroupBy::stretches(start, end, by, *w, blank).is_some_and(|(n, _)| n == names))?;
+    Some(PivotGroupBy::Numbers {
+        start: (!r.flag("autoStart", true)).then_some(start),
+        end: (!r.flag("autoEnd", true)).then_some(end),
+        by,
+        whole,
+        blank: blank.to_string(),
+    })
 }
 
 /// Reads the PivotTables related to a worksheet part. Those whose source is in another workbook,
@@ -330,7 +412,9 @@ fn not_modelled(x: &El, cache: &CacheIn, layout: PivotLayout) -> Option<&'static
     let rows = on("rowFields");
     for &i in rows.iter().chain(&on("colFields")) {
         let (Some(f), Some(e)) = (cache.fields.get(i), fields.get(i)) else { continue };
-        if f.group.as_ref().is_some_and(|(_, by, _)| by.is_none()) || (f.group.is_none() && f.formula.is_none() && !f.database) {
+        if (f.grouped.is_none() && f.group.as_ref().is_some_and(|(_, by, _)| by.is_none()))
+            || (f.group.is_none() && f.formula.is_none() && !f.database)
+        {
             return Some("grouped items");
         }
         if has_custom_subtotals(e) {
@@ -431,6 +515,9 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
     if f.formula.is_some() {
         cx.warn("calculated PivotTable fields are not supported");
         return None;
+    }
+    if let Some(name) = &f.grouped {
+        return Some((name.clone(), PivotDateGroup::None));
     }
     match &f.group {
         Some((base, by, _)) => {
@@ -563,6 +650,8 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 if custom {
                     cx.warn(format!("PivotTable field \"{name}\": custom subtotal functions are not supported; it shows the automatic subtotal"));
                 }
+                let shown = cache.fields.get(i).and_then(FieldIn::shown);
+                f.caption = f.caption.take().or_else(|| shown.map(str::to_string));
                 f.show_empty = e.flag("showAll", true);
                 let own = field_subtotals(e);
                 f.subtotal = (own != table_subtotals).then_some(own);
@@ -593,7 +682,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 // so they keep a list only when it was reordered.
                 let xs: Vec<u32> = items.iter().filter_map(|it| it.attr_u32("x")).collect();
                 let reordered = xs.windows(2).any(|w| w[0] > w[1]);
-                if f.sort == PivotSort::None && (group == PivotDateGroup::None || reordered) {
+                if f.sort == PivotSort::None && ((group == PivotDateGroup::None && shown.is_none()) || reordered) {
                     f.item_order = items.iter().filter_map(|it| lab(it)).collect();
                 }
                 if items.iter().any(|it| it.flag("h", false)) && axis_filtered.insert(name.to_lowercase()) {
@@ -629,7 +718,8 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 })
             })
         };
-        let caption = pf(i).and_then(|e| e.attr("name")).filter(|n| !n.is_empty()).map(str::to_string);
+        let shown = || cache.fields.get(i).and_then(FieldIn::shown);
+        let caption = pf(i).and_then(|e| e.attr("name")).filter(|n| !n.is_empty()).or_else(shown).map(str::to_string);
         let item_captions = pf(i).map(|e| renamed_items(e, labels)).unwrap_or_default();
         page_filters.push(PivotFilter { source_col: name, selected, caption, item_captions, off_report: false });
     }
@@ -772,6 +862,17 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         pt.values_row = x.child("location").and_then(|l| l.attr_u32("firstDataRow")).map(|n| n > 1);
     }
     pt.not_modelled = not_modelled(x, cache, pt.layout).map(str::to_string);
+    // The groups that it uses, with those that they are made from.
+    let axes = pt.rows.iter().chain(&pt.columns).map(|f| f.source_col.as_str());
+    let mut needed: Vec<&str> = axes.chain(pt.filters.iter().map(|f| f.source_col.as_str())).collect();
+    let mut groups: Vec<PivotGroups> = vec![];
+    for g in cache.groups.iter().rev() {
+        if needed.contains(&g.name.as_str()) {
+            needed.push(&g.base);
+            groups.insert(0, g.clone());
+        }
+    }
+    pt.groups = groups;
     pt.anchor = loc.start;
     let grand = |list: &str| x.child(list).is_some_and(|l| l.kids("i").last().is_some_and(|i| i.attr("t") == Some("grand")));
     pt.shape = x.child("location").and_then(|l| {
@@ -811,5 +912,28 @@ mod tests {
         assert_eq!(own, [("Qtr1", "Trim.1"), ("Qtr3", "Trim.3"), ("Qtr4", "Trim.4")].map(|(a, b)| (a.to_string(), b.to_string())));
         // Not one for each of the year: they stay as they are.
         assert_eq!(date_names(Some(PivotDateGroup::Months), of(&["<", "ene", ">"])), (of(&["<", "ene", ">"]), vec![]));
+    }
+
+    #[test]
+    fn the_groups_of_items_are_read() {
+        let cache = br#"<cacheFields>
+            <cacheField name="Age"><sharedItems/><fieldGroup base="0"><rangePr autoStart="0" autoEnd="0" startNum="10" endNum="25" groupInterval="5"/>
+                <groupItems><s v="&lt;10 or (blank)"/><s v="10-14"/><s v="15-19"/><s v="20-25"/><s v="&gt;25"/></groupItems></fieldGroup></cacheField>
+            <cacheField name="Town"><sharedItems><s v="Vigo"/><n v="3"/><m/></sharedItems><fieldGroup par="2"/></cacheField>
+            <cacheField name="Town2" databaseField="0"><fieldGroup base="1"><discretePr><x v="1"/><x v="1"/><x v="0"/></discretePr>
+                <groupItems><m/><s v="Group1"/></groupItems></fieldGroup></cacheField>
+            <cacheField name="Size"><sharedItems/><fieldGroup base="3"><rangePr startNum="0" endNum="8" groupInterval="5"/>
+                <groupItems><s v="&lt;0"/><s v="de 0 a 4"/><s v="de 5 a 9"/><s v="&gt;10"/></groupItems></fieldGroup></cacheField>
+        </cacheFields>"#;
+        let mut fields: Vec<FieldIn> =
+            ["Age", "Town", "Town2", "Size"].map(|name| FieldIn { name: name.into(), database: name != "Town2", ..FieldIn::default() }).into();
+        let groups = groups_of(&crate::xml::parse(cache).unwrap(), &mut fields, DateSystem::default());
+        let numbers = PivotGroupBy::Numbers { start: Some(10.0), end: Some(25.0), by: 5.0, whole: true, blank: " or (blank)".into() };
+        let group = Value::text("Group1");
+        let chosen = PivotGroupBy::Items(vec![(Value::text("Vigo"), group.clone()), (Value::Number(3.0), group), (Value::Empty, Value::Empty)]);
+        let of = |name: &str, base: &str, by| PivotGroups { name: name.into(), base: base.into(), by };
+        // Those of Size have names that we wouldn't give.
+        assert_eq!(groups, [of("Age (grouped)", "Age", numbers), of("Town2", "Town", chosen)]);
+        assert_eq!(fields.iter().map(|f| f.grouped.as_deref()).collect::<Vec<_>>(), [Some("Age (grouped)"), None, Some("Town2"), None]);
     }
 }
