@@ -732,7 +732,7 @@ fn query_table_field_remapping_leaves_extensions_untouched() {
 }
 
 #[test]
-fn a_query_field_whose_column_is_gone_is_dropped_on_save() {
+fn a_query_field_whose_column_is_gone_is_listed_as_deleted_on_save() {
     let (mut wb, _) = read_xlsx(&query_table_package()).unwrap();
     Arc::make_mut(&mut wb.sheets[0]).tables[0].columns.pop();
     let out = write_xlsx(&wb).unwrap();
@@ -743,7 +743,8 @@ fn a_query_field_whose_column_is_gone_is_dropped_on_save() {
     let (_, query) = u.rels(&table).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
     let text = u.text(&query);
     assert!(text.contains("<queryTableField id=\"1\" name=\"Id\" tableColumnId=\"1\"/>"), "{text}");
-    assert!(!text.contains("name=\"Name\""), "{text}");
+    assert!(!text.contains("name=\"Name\" tableColumnId"), "{text}");
+    assert!(text.contains("<deletedField name=\"Name\"/>"), "{text}");
     assert!(text.contains("<queryTableFields count=\"1\">"), "{text}");
 }
 
