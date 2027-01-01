@@ -122,7 +122,7 @@ pub(super) fn fields(cache: &El, dates: DateSystem) -> Vec<Field> {
         .collect()
 }
 
-fn item(e: &El, dates: DateSystem) -> (String, Value) {
+pub(super) fn item(e: &El, dates: DateSystem) -> (String, Value) {
     let v = e.attr("v").unwrap_or("");
     let number = |n: f64| (number_to_text(n), Value::Number(n));
     let text = || (v.to_string(), Value::text(v));

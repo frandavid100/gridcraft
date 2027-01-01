@@ -581,11 +581,13 @@ pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels,
 }
 
 /// Writes the definition part of a kept PivotTable, whose cache the workbook has written.
-pub fn write_kept_pivot(part: PreservedPart, sheet_rels: &mut Rels, out: &mut Out) {
+/// Returns the name it is written with.
+pub fn write_kept_pivot(part: PreservedPart, sheet_rels: &mut Rels, out: &mut Out) -> String {
     let name = out.kept.claim(&part.name);
     let names = write_parts_named(out, std::slice::from_ref(&part), NameMap::from([(normalize(&part.name), name.clone())]));
     debug_assert!(names.contains_key(&normalize(&part.name)));
     sheet_rels.add("pivotTable", &format!("/{name}"));
+    name
 }
 
 /// Writes the parts of a sheet's kept groups ([`Preserved::drawing`]) and the drawing's
@@ -678,7 +680,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             .filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId"))
             .filter_map(|id| cache_of_id.get(&id).cloned()),
     );
-    out.kept.pivots = crate::pivot::KeptPivots::new(wb);
+    out.kept.pivots = crate::pivot::KeptPivots::new(wb, out.functions.cell_text);
     let pivots = &out.kept.pivots;
     let unused_caches: Vec<&PreservedRel> = p
         .rels

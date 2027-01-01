@@ -1,5 +1,7 @@
 use super::carry::{self, Original};
 use super::names::{cache_names, cached_texts};
+use gridcraft_core::CellError;
+
 use super::*;
 
 #[derive(Default)]
@@ -65,6 +67,7 @@ pub(super) struct Group {
     pub(super) items: Vec<String>,
 }
 
+#[derive(Default)]
 pub(super) struct CField {
     pub(super) name: String,
     /// Column offset in the source (database fields only).
@@ -79,6 +82,12 @@ pub(super) struct CField {
     pub(super) group: Option<Group>,
     /// A calculated field's formula (without `=`); such fields aren't database fields.
     formula: Option<String>,
+    /// The definition lists the items of the field wherever it is, as a slicer of it needs.
+    listed: bool,
+    /// The file lists which items a report filter of it hides, and not the only one it shows.
+    multiple: bool,
+    /// The items that the source no longer has, of a cache that stays (see [`Cache::laid_out_as`]).
+    gone: Vec<bool>,
 }
 
 impl CField {
@@ -112,6 +121,107 @@ pub(super) struct Cache {
     records: Option<(u64, String)>,
 }
 
+impl Cache {
+    /// This cache of `pt` with the fields and items where `file` has them, the definition of the
+    /// cache that the PivotTable `table` was on, for it to stay on that one. `None` when `file`
+    /// lacks something that `pt` needs: a grouping, a calculated field or an item.
+    pub(super) fn laid_out_as(self, file: &El, table: &El, pt: &PivotTable, dates: DateSystem) -> Option<Cache> {
+        let old: Vec<&El> = file.child("cacheFields")?.kids("cacheField").collect();
+        let names = report::fields(file, dates);
+        let listed: Vec<(bool, bool)> =
+            carry::pivot_fields(table).iter().map(|f| (f.child("items").is_some(), f.flag("multipleItemSelectionAllowed", false))).collect();
+        let filtered: Vec<usize> = pt.filters.iter().filter_map(|f| find_db_field(&self.fields, &f.source_col)).collect();
+        let used: Vec<bool> = (0..self.fields.len()).map(|i| self.axis_map.contains(&Some(i)) || filtered.contains(&i)).collect();
+        let base_of = |f: &El| f.child("fieldGroup").and_then(|g| g.attr_u32("base")).map(|b| b as usize);
+        let by_of = |f: &El| f.child("fieldGroup").and_then(|g| g.child("rangePr")).and_then(|r| r.attr("groupBy")).map(str::to_string);
+        // Where each field of the file is in this cache; those of an unused grouping or a
+        // calculated field that `pt` dropped aren't.
+        let found: Vec<Option<usize>> = old
+            .iter()
+            .enumerate()
+            .map(|(j, f)| {
+                let name = f.attr("name").unwrap_or_default();
+                if let Some(base) = base_of(f).filter(|b| *b != j && !f.flag("databaseField", true)) {
+                    let base = find_db_field(&self.fields, old.get(base)?.attr("name")?)?;
+                    let by = by_of(f)?;
+                    return self.fields.iter().position(|n| n.group.as_ref().is_some_and(|g| g.base == base && group_by_name(g.by) == by));
+                }
+                match f.attr("formula") {
+                    Some(_) => self.fields.iter().position(|n| n.formula.is_some() && same(&n.name, name)),
+                    None => find_db_field(&self.fields, name),
+                }
+            })
+            .collect();
+        let place = |i: usize| found.iter().position(|f| *f == Some(i));
+        if !(0..self.fields.len()).all(|i| place(i).is_some()) {
+            return None;
+        }
+        let axis_map = self.axis_map.iter().map(|i| i.and_then(place)).collect();
+        let base_place: Vec<Option<usize>> = self.fields.iter().map(|f| f.group.as_ref().and_then(|g| place(g.base))).collect();
+        let mut mine: Vec<Option<CField>> = self.fields.into_iter().map(Some).collect();
+        let mut fields = Vec::with_capacity(old.len());
+        for (j, f) in old.iter().enumerate() {
+            let (listed, multiple) = listed.get(j).copied().unwrap_or_default();
+            let name = f.attr("name").unwrap_or_default().to_string();
+            let Some((i, mut new)) = found.get(j).copied().flatten().and_then(|i| Some((i, mine.get_mut(i)?.take()?))) else {
+                fields.push(CField { name, formula: f.attr("formula").map(str::to_string), ..CField::default() });
+                continue;
+            };
+            let used = used.get(i).copied().unwrap_or(false);
+            let labels = names.get(j).map(|n| n.items.as_slice()).unwrap_or_default();
+            let grouped = f.child("fieldGroup").is_some_and(|g| g.child("groupItems").is_some());
+            match &mut new.group {
+                Some(g) => {
+                    g.base = base_place.get(i).copied().flatten()?;
+                    g.par = None;
+                    // The first and the last are those before and after the dates.
+                    let inner = |x: usize| x > 0 && x + 1 < labels.len();
+                    let years = |g: &Group| g.items.iter().zip(labels).enumerate().all(|(x, (a, (b, _)))| !inner(x) || same(a, b));
+                    if by_of(f).as_deref() != Some(group_by_name(g.by))
+                        || g.items.len() != labels.len()
+                        || (g.by == PivotDateGroup::Years && !years(g))
+                    {
+                        return None;
+                    }
+                }
+                None if grouped && used => return None,
+                None if grouped => new.itemized = false,
+                None => {
+                    let items: Vec<Value> =
+                        f.child("sharedItems").map(|s| s.children.iter().map(|e| shared_item(e, dates)).collect()).unwrap_or_default();
+                    let index: HashMap<Key, u32> = items.iter().enumerate().rev().map(|(x, v)| (key(v), x as u32)).collect();
+                    if (used || listed) && !new.index.keys().all(|k| index.contains_key(k)) {
+                        return None;
+                    }
+                    let shown = |v: &Value| new.index.get(&key(v)).and_then(|x| new.shown.get(*x as usize)).cloned();
+                    let texts = items.iter().map(|v| shown(v).unwrap_or_else(|| label(v))).collect();
+                    new.gone = if new.itemized { items.iter().map(|v| !new.index.contains_key(&key(v))).collect() } else { vec![] };
+                    (new.items, new.shown, new.index, new.listed) = (items, texts, index, listed);
+                }
+            }
+            new.multiple = multiple;
+            fields.push(new);
+        }
+        Some(Cache { fields, axis_map, source_xml: self.source_xml, records: None })
+    }
+
+    /// Whether each item of the database field `name` is among `selected`.
+    pub(super) fn chosen(&self, name: &str, selected: Option<&[String]>) -> Option<Vec<bool>> {
+        let labels = self.fields.get(find_db_field(&self.fields, name)?)?.item_labels();
+        Some(labels.iter().map(|l| selected.is_none_or(|s| s.iter().any(|s| l.is(s)))).collect())
+    }
+}
+
+/// The value of an item of a cache.
+fn shared_item(e: &El, dates: DateSystem) -> Value {
+    let v = e.attr("v").unwrap_or_default();
+    match e.name.as_str() {
+        "m" => Value::Empty,
+        "e" => CellError::parse(v).map_or_else(|| Value::text(v), Value::Error),
+        _ => report::item(e, dates).1,
+    }
+}
+
 /// PivotTables being written; the tables themselves are finished after the styles part (their
 /// value number formats need style number-format ids).
 #[derive(Default)]
@@ -137,6 +247,8 @@ struct Pending {
     cache: Cache,
     /// What the file had, when it was edited.
     original: Option<Original>,
+    /// It stays on the cache of the file, and its part is there already.
+    on_kept_cache: bool,
 }
 
 impl PivotWriter {
@@ -169,8 +281,21 @@ impl PivotWriter {
                 continue;
             }
             let read = sheet.preserved.as_deref().and_then(|p| p.pivots.iter().find(|k| k.table.id == pt.id));
-            let Some(cache) = build_cache(wb, pt, si, out.functions.cell_text) else { continue };
+            let edited = out.kept.pivots.take_edited(si, idx);
+            let on_kept_cache = edited.is_some();
+            let (cache, kept) = match edited {
+                Some((cache, id, part)) => (cache, Some((id, part))),
+                None => {
+                    let Some(cache) = build_cache(wb, pt, si, out.functions.cell_text) else { continue };
+                    (cache, None)
+                }
+            };
             let original = read.and_then(|k| Original::new(wb, k, |style| crate::styles::dxf_id(&mut out.dxfs, style)));
+            if let Some((cache_id, part)) = kept {
+                let part = crate::passthrough::write_kept_pivot(part, rels, out);
+                self.pending.push(Pending { part, sheet: si, idx, cache_id, cache, original, on_kept_cache });
+                continue;
+            }
             let n = self.caches.len() as u32 + 1;
             // A kept data-model PivotTable already owns names in `xl/pivotCache/`, so the name is
             // claimed through the kept content's table rather than numbered blindly.
@@ -202,7 +327,7 @@ impl PivotWriter {
             let mut tr = Rels::default();
             tr.add("pivotCacheDefinition", &format!("../pivotCache/{cache_file}"));
             out.part(&crate::passthrough::rels_part_name(&table_part), None, tr.xml().into_bytes());
-            self.pending.push(Pending { part: table_part, sheet: si, idx, cache_id, cache, original });
+            self.pending.push(Pending { part: table_part, sheet: si, idx, cache_id, cache, original, on_kept_cache });
         }
     }
 
@@ -249,9 +374,15 @@ impl PivotWriter {
             let Some(pt) = wb.sheet(p.sheet).and_then(|s| s.pivots.get(p.idx)) else { continue };
             let xml = table_xml(pt, p.idx, p.cache_id, &p.cache, fmt_id);
             let xml = match &p.original {
-                Some(original) => original.carry(xml, &p.cache, fmt_id),
+                Some(original) => original.carry(xml, &p.cache, p.on_kept_cache, fmt_id),
                 None => xml,
             };
+            if p.on_kept_cache {
+                if let Some((_, data)) = out.parts.iter_mut().rev().find(|(name, _)| *name == p.part) {
+                    *data = xml.into_bytes();
+                }
+                continue;
+            }
             out.part(&p.part, Some(CT_PIVOT_TABLE), xml.into_bytes());
         }
     }
@@ -377,21 +508,7 @@ fn find_db_field(fields: &[CField], name: &str) -> Option<usize> {
 
 /// One cache field per source column, named by [`cache_names`].
 fn cache_fields(headers: &[String], cached: &[String]) -> Vec<CField> {
-    cache_names(headers, cached)
-        .into_iter()
-        .enumerate()
-        .map(|(k, name)| CField {
-            name,
-            col: Some(k as u32),
-            stats: Stats::default(),
-            items: vec![],
-            shown: vec![],
-            index: HashMap::new(),
-            itemized: false,
-            group: None,
-            formula: None,
-        })
-        .collect()
+    cache_names(headers, cached).into_iter().enumerate().map(|(k, name)| CField { name, col: Some(k as u32), ..CField::default() }).collect()
 }
 
 fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem) {
@@ -445,23 +562,13 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
             if let Some(g) = fields.get_mut(prev).and_then(|f| f.group.as_mut()) {
                 g.par = Some(new);
             }
-            fields.push(CField {
-                name: n,
-                col: None,
-                stats: Stats::default(),
-                items: vec![],
-                shown: vec![],
-                index: HashMap::new(),
-                itemized: false,
-                group: Some(make(*by)),
-                formula: None,
-            });
+            fields.push(CField { name: n, group: Some(make(*by)), ..CField::default() });
             prev = new;
         }
     }
 }
 
-fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: CellText) -> Option<Cache> {
+pub(super) fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: CellText) -> Option<Cache> {
     let Source { sheet: si, range: r, attrs } = resolve_source(wb, &pt.source, pivot_sheet, 0)?;
     let mut source_xml = String::from("<worksheetSource");
     for (k, v) in attrs {
@@ -592,17 +699,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: Ce
         if cf.name.trim().is_empty() || f.is_empty() || fields.iter().any(|x| same(&x.name, &cf.name)) {
             continue;
         }
-        fields.push(CField {
-            name: cf.name.clone(),
-            col: None,
-            stats: Stats::default(),
-            items: vec![],
-            shown: vec![],
-            index: HashMap::new(),
-            itemized: false,
-            group: None,
-            formula: Some(f.to_string()),
-        });
+        fields.push(CField { name: cf.name.clone(), formula: Some(f.to_string()), ..CField::default() });
     }
     Some(Cache { fields, axis_map, source_xml, records })
 }
@@ -972,7 +1069,7 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         let is_page = axis == Some("axisPage");
         // Hidden items; never hide every item (a field needs one visible item).
         let mut hide: Vec<bool> = match filter.and_then(|f| f.selected.as_ref()) {
-            Some(sel) if !(is_page && sel.len() == 1 && only_item(&labels, sel).is_some()) => {
+            Some(sel) if !(is_page && !f.multiple && sel.len() == 1 && only_item(&labels, sel).is_some()) => {
                 let sel: HashSet<String> = sel.iter().map(|x| x.to_lowercase()).collect();
                 let has = |l: &String| sel.contains(&l.to_lowercase());
                 labels.iter().map(|l| !has(&l.plain) && !l.shown.as_ref().is_some_and(has)).collect()
@@ -1004,7 +1101,7 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         if !pt.subtotals_top {
             s.push_str(" subtotalTop=\"0\"");
         }
-        if axis.is_some() || filter.is_some() {
+        if axis.is_some() || filter.is_some() || f.listed {
             let collapsed: &[String] = af.map(|f| f.collapsed_items.as_slice()).unwrap_or(&[]);
             let captions: &[(String, String)] = af.map(|f| f.item_captions.as_slice()).or(filter.map(|f| f.item_captions.as_slice())).unwrap_or(&[]);
             // Items in display order: the manual order (unlisted items after), else cache order.
@@ -1020,6 +1117,9 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
                 let _ = write!(s, " x=\"{x}\"");
                 if hide.get(x).copied().unwrap_or(false) {
                     s.push_str(" h=\"1\"");
+                }
+                if f.gone.get(x).copied().unwrap_or(false) {
+                    s.push_str(" m=\"1\"");
                 }
                 if collapsed.iter().any(|cl| l.is(cl)) {
                     s.push_str(" sd=\"0\"");
@@ -1093,7 +1193,7 @@ fn write_page_fields(s: &mut String, c: &Cache, layout: &PivotTableLayout<'_>) {
     for (i, filter) in &layout.page_fields {
         let _ = write!(s, "<pageField fld=\"{i}\"");
         if let Some(selected) = &filter.selected
-            && let Some(x) = c.fields.get(*i).and_then(|field| only_item(&field.item_labels(), selected))
+            && let Some(x) = c.fields.get(*i).filter(|field| !field.multiple).and_then(|field| only_item(&field.item_labels(), selected))
         {
             let _ = write!(s, " item=\"{x}\"");
         }

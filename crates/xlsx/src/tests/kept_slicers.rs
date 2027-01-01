@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use gridcraft_model::Workbook;
+use gridcraft_core::{CellRef, Value};
+use gridcraft_model::{PivotFilter, Workbook};
 
 use super::kept_pivots::{parts, zipped};
 use crate::package::Package;
@@ -164,8 +165,9 @@ fn slicers_of_pivot_tables_and_tables_are_saved() {
 #[test]
 fn a_slicer_goes_with_what_it_filters() {
     let mut wb = open();
-    // An edited PivotTable gets another cache: the slicer stays with the other one.
+    // An edited PivotTable with another source gets another cache: the slicer stays with the other.
     wb.sheet_mut(1).unwrap().pivots[0].grand_totals_rows = false;
+    wb.sheet_mut(1).unwrap().pivots[0].source = "Data!A1:B2".into();
     check(&wb, &[("Kind", "Two"), ("Amount", "1.2")], &[]);
     wb.sheet_mut(1).unwrap().pivots.pop();
     check(&wb, &[("Amount", "1.2")], &["Kind"]);
@@ -181,4 +183,54 @@ fn a_copied_sheet_has_no_slicers_of_the_original() {
     copy.preserved = None;
     wb.sheets.push(Arc::new(copy));
     check(&wb, &[("Kind", "One Two"), ("Amount", "1.2")], &[]);
+}
+
+/// The PivotTable `name` of a saved file, and the slicer cache of "Kind".
+fn saved_table(saved: &[u8], name: &str) -> (xml::El, xml::El) {
+    let one = |i: u32| xml::parse(text(saved, &format!("xl/pivotTables/pivotTable{i}.xml"))?.as_bytes()).ok();
+    let table = (1..9).filter_map(one).find(|t| t.attr("name") == Some(name)).unwrap();
+    (table, xml::parse(text(saved, "xl/slicerCaches/slicerCache1.xml").unwrap().as_bytes()).unwrap())
+}
+
+fn items<'a>(e: &'a xml::El, path: &[&str], item: &'a str) -> Vec<&'a xml::El> {
+    e.path(path).into_iter().flat_map(|l| l.kids(item)).collect()
+}
+
+#[test]
+fn an_edited_pivot_table_stays_with_its_slicer() {
+    let mut wb = open();
+    wb.sheet_mut(1).unwrap().pivots[0].grand_totals_rows = false;
+    check(&wb, &[("Kind", "One Two"), ("Amount", "1.2")], &[]);
+    let saved = write_xlsx(&wb).unwrap();
+    let (table, slicer) = saved_table(&saved, "One");
+    // On the cache of the file, which is made again on open, with the items where that has them.
+    assert_eq!((table.attr("cacheId"), table.attr("colGrandTotals")), (Some("7"), Some("0")));
+    let workbook = text(&saved, "xl/workbook.xml").unwrap();
+    assert_eq!(workbook.matches("<pivotCache ").count(), 1, "{workbook}");
+    let mut pkg = Package::open(&saved).unwrap();
+    let caches: Vec<String> = pkg.names().into_iter().filter(|n| n.contains("pivotcachedefinition") && !n.contains("_rels")).collect();
+    assert_eq!(caches.len(), 1);
+    assert!(text(&saved, &caches[0]).unwrap().contains(r#"refreshOnLoad="1""#));
+    let was = xml::parse(package()["xl/pivotTables/pivotTable1.xml"].as_bytes()).unwrap();
+    let places = |t: &xml::El| items(t, &["pivotFields", "pivotField", "items"], "item").iter().map(|i| i.attr_u32("x")).collect::<Vec<_>>();
+    assert_eq!(places(&table), places(&was));
+    let chosen = |s: &xml::El| items(s, &["data", "tabular", "items"], "i").iter().map(|i| (i.attr_u32("x"), i.flag("s", false))).collect::<Vec<_>>();
+    assert_eq!(chosen(&slicer), [(Some(1), true), (Some(0), false)]);
+
+    // A value that the cache doesn't have: it needs one of its own.
+    let mut with_new = wb.clone();
+    with_new.sheet_mut(0).unwrap().set_value(CellRef::parse("A3").unwrap(), Value::text("new"));
+    check(&with_new, &[("Kind", "Two"), ("Amount", "1.2")], &[]);
+
+    // A filter of what the slicer chooses: the slicer follows it once all its PivotTables have it.
+    let filter = PivotFilter { source_col: "K".into(), selected: Some(vec!["a".into()]), ..PivotFilter::default() };
+    wb.sheet_mut(1).unwrap().pivots[0].filters = vec![filter.clone()];
+    check(&wb, &[("Kind", "Two"), ("Amount", "1.2")], &[]);
+    wb.sheet_mut(1).unwrap().pivots[1].filters = vec![filter];
+    check(&wb, &[("Kind", "One Two"), ("Amount", "1.2")], &[]);
+    let (table, slicer) = saved_table(&write_xlsx(&wb).unwrap(), "Two");
+    let hidden: Vec<_> =
+        items(&table, &["pivotFields", "pivotField", "items"], "item").iter().filter(|i| i.flag("h", false)).map(|i| i.attr_u32("x")).collect();
+    let out: Vec<_> = chosen(&slicer).into_iter().filter(|(_, s)| !s).map(|(x, _)| x).collect();
+    assert_eq!((hidden.len(), &hidden), (1, &out));
 }

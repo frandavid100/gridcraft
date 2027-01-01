@@ -217,7 +217,7 @@ pub struct KeptSlicers {
     pub table_ids: HashMap<u32, u32>,
 }
 
-/// The PivotTables that a save writes from their original parts, by the `sheetId` of their sheet
+/// The PivotTables that a save writes on the caches they had, by the `sheetId` of their sheet
 /// and their name.
 fn live_pivots(wb: &Workbook, pivots: &crate::pivot::KeptPivots) -> HashSet<(u32, String)> {
     let caches = wb.preserved.as_deref();
@@ -228,7 +228,7 @@ fn live_pivots(wb: &Workbook, pivots: &crate::pivot::KeptPivots) -> HashSet<(u32
         if sheet.file_id == 0 || !ids.insert(sheet.file_id) {
             continue;
         }
-        let modelled = sheet.pivots.iter().enumerate().filter(|(i, _)| pivots.table(si, *i).is_some()).map(|(_, pt)| pt.name.clone());
+        let modelled = sheet.pivots.iter().enumerate().filter(|(i, _)| pivots.on_its_cache(si, *i)).map(|(_, pt)| pt.name.clone());
         let unmodelled = sheet.preserved.as_deref().into_iter().flat_map(|p| &p.parts).filter(|q| q.content_type == CT_PIVOT_TABLE).filter(|q| {
             let mut to = q.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]));
             to.all(|r| caches.is_some_and(|c| c.parts.iter().any(|k| normalize(&k.name) == normalize(&r.target))))
@@ -251,7 +251,7 @@ fn table_column(wb: &Workbook, filters: &SlicerTarget) -> Option<(u32, usize)> {
 /// because the PivotTables they filter were edited or what they filter was deleted.
 pub fn slicers_left_out(wb: &Workbook) -> Vec<String> {
     let Some(p) = wb.preserved.as_deref().filter(|p| !p.slicer_caches.is_empty()) else { return vec![] };
-    let pivots = live_pivots(wb, &crate::pivot::KeptPivots::new(wb));
+    let pivots = live_pivots(wb, &crate::pivot::KeptPivots::new(wb, crate::FunctionInfo::default().cell_text));
     let gone = |c: &&PreservedSlicerCache| match &c.filters {
         SlicerTarget::Pivots(on) => !on.iter().any(|p| pivots.contains(p)),
         table => table_column(wb, table).is_none(),
@@ -273,6 +273,10 @@ pub(super) fn write_caches(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> 
             SlicerTarget::Pivots(on) if on.iter().any(|p| pivots.contains(p)) => {
                 if !on.iter().all(|p| pivots.contains(p)) {
                     let Some(data) = without_pivots(&part.data, &pivots) else { continue };
+                    part.data = data.into();
+                }
+                if let Some(chosen) = out.kept.pivots.chosen(&c.name) {
+                    let Some(data) = with_chosen(&part.data, chosen) else { continue };
                     part.data = data.into();
                 }
             }
@@ -309,6 +313,20 @@ fn without_pivots(data: &[u8], live: &HashSet<(u32, String)>) -> Option<Vec<u8>>
         matches!(id, (Some(tab), Some(name)) if live.contains(&(tab, name.clone())))
     });
     edit(data, &mut |name, _| name != "pivotTable" || keep.next().unwrap_or(false))
+}
+
+/// A cache with other items chosen, by their place in the pivot cache.
+fn with_chosen(data: &[u8], chosen: &[bool]) -> Option<Vec<u8>> {
+    edit(data, &mut |name, attrs| {
+        if name == "i" {
+            let x = attrs.iter().find(|(k, _)| k == "x").and_then(|(_, v)| v.trim().parse::<usize>().ok()).unwrap_or(0);
+            attrs.retain(|(k, _)| k != "s");
+            if chosen.get(x).copied().unwrap_or(false) {
+                set(attrs, "s", "1");
+            }
+        }
+        true
+    })
 }
 
 /// Writes the slicers and timelines of a sheet whose caches are written; returns the sheet's

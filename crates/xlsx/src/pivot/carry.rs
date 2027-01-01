@@ -84,8 +84,10 @@ const FIELD: &[&str] = &[
     "showDropDowns",
 ];
 const FIELD_OFF_REPORT: &[&str] = &["name", "sortType"];
-const FIELD_OFF_REPORT_WRITTEN: &[&str] = &["defaultSubtotal", "numFmtId", "showAll"];
+const FIELD_OFF_REPORT_WRITTEN: &[&str] = &["numFmtId", "showAll"];
 const STYLE_WRITTEN: &[&str] = &["showRowHeaders", "showColHeaders", "showRowStripes", "showColStripes", "showLastColumn"];
+/// The versions of a definition, which go with those of its cache.
+const VERSIONS: &[&str] = &["createdVersion", "updatedVersion", "minRefreshableVersion"];
 /// Where the parts of the report are, which stays while its fields do.
 const PLACE: &[&str] = &["firstHeaderRow", "firstDataRow", "firstDataCol"];
 
@@ -124,12 +126,13 @@ impl Original {
     }
 
     /// `written`, the definition made from the model with the cache `c`, with what it lacks of
-    /// the original. `fmt_id` gives the number of a number format's code.
-    pub(super) fn carry(&self, written: String, c: &Cache, fmt_id: &dyn Fn(&str) -> Option<u32>) -> String {
-        self.carried(&written, c, fmt_id).unwrap_or(written)
+    /// the original. `same_cache` when `c` is the one it had. `fmt_id` gives the number of a number
+    /// format's code.
+    pub(super) fn carry(&self, written: String, c: &Cache, same_cache: bool, fmt_id: &dyn Fn(&str) -> Option<u32>) -> String {
+        self.carried(&written, c, same_cache, fmt_id).unwrap_or(written)
     }
 
-    fn carried(&self, written: &str, c: &Cache, fmt_id: &dyn Fn(&str) -> Option<u32>) -> Option<String> {
+    fn carried(&self, written: &str, c: &Cache, same_cache: bool, fmt_id: &dyn Fn(&str) -> Option<u32>) -> Option<String> {
         let new = xml::parse(written.as_bytes()).ok()?;
         let map = Places::new(self, &new, c);
         let (old_fields, new_fields) = (pivot_fields(&self.table), pivot_fields(&new));
@@ -153,6 +156,9 @@ impl Original {
                 "pivotTableDefinition" if has(attrs, "cacheId") => {
                     add(attrs, &self.table, TABLE);
                     replace(attrs, &self.table, TABLE_WRITTEN);
+                    if same_cache {
+                        replace(attrs, &self.table, VERSIONS);
+                    }
                 }
                 "location" if same_place => {
                     if let Some(l) = self.table.child("location") {
@@ -161,12 +167,17 @@ impl Original {
                 }
                 "pivotField" if has(attrs, "showAll") => {
                     let old = of_new.get(field).copied().flatten();
+                    let listed = new_fields.get(field).is_some_and(|f| f.child("items").is_some());
                     field += 1;
                     let Some(old) = old else { return true };
                     add(attrs, old, FIELD);
                     if !has(attrs, "axis") {
                         add(attrs, old, FIELD_OFF_REPORT);
                         replace(attrs, old, FIELD_OFF_REPORT_WRITTEN);
+                        // The list of items has the subtotal or not.
+                        if !listed {
+                            replace(attrs, old, &["defaultSubtotal"]);
+                        }
                         if let Some((_, id)) = attrs.iter_mut().find(|(k, _)| k == "numFmtId")
                             && let Some(new) = num_fmt(id)
                         {
@@ -210,7 +221,7 @@ impl Original {
     }
 }
 
-fn pivot_fields(table: &El) -> Vec<&El> {
+pub(super) fn pivot_fields(table: &El) -> Vec<&El> {
     table.child("pivotFields").map(|f| f.kids("pivotField").collect()).unwrap_or_default()
 }
 
