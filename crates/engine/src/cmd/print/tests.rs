@@ -223,6 +223,24 @@ fn print_range_covers_text_overflowing_the_last_column() {
     assert_eq!(pv["pageList"][0]["range"], "A1:B2");
 }
 
+/// Justified and distributed text goes in several lines even where the cell does not say that it
+/// wraps, so it takes no room to its right: a long one shrank the whole sheet when fitted to a page.
+#[test]
+fn justified_text_does_not_widen_the_print_range() {
+    for (h, v) in [("Justify", "Bottom"), ("Distributed", "Bottom"), ("General", "Justify")] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A1", "input": "AAAA AAAA AAAA AAAA AAAA"})).unwrap();
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let mut st = wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, 0))).clone();
+        st.align.h = serde_json::from_value(json!(h)).unwrap();
+        st.align.v = serde_json::from_value(json!(v)).unwrap();
+        let id = wb.styles.intern(st);
+        wb.sheet_mut(0).unwrap().set_style(CellRef::new(0, 0), id);
+        let pv = s.execute("file.printPreview", json!({})).unwrap();
+        assert_eq!(pv["pageList"][0]["range"], "A1", "{h} {v}");
+    }
+}
+
 /// Text that runs over the edge of a page goes on in the next one, as in Excel.
 #[test]
 fn overflowing_text_goes_on_in_the_next_page() {

@@ -279,7 +279,7 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
         let look = cell_look(wb, si, sh, c, &mut cf);
         let st = &look.style;
         let a = &st.align;
-        if a.wrap
+        if a.wraps()
             || a.shrink
             || a.rotation != 0
             || matches!(a.h, HAlign::Right | HAlign::CenterAcross)
