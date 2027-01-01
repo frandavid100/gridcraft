@@ -2753,11 +2753,12 @@ fn sorting_cells_a_criteria_formula_reads_through_another_formula_refilters() {
 #[test]
 fn sorting_cells_a_colour_criteria_formula_reads_keeps_hidden_rows() {
     let mut s = s();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 20], ["R02", "", 10]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 20], ["R02", "", 10], ["R03", "", 5]]})).unwrap();
     s.execute("cell.set", json!({"cell": "B2", "input": "=C2"})).unwrap();
     s.execute("cell.set", json!({"cell": "B3", "input": "=C3"})).unwrap();
-    s.execute("home.fillColor", json!({"range": "B2:B3", "color": "#FFFF00"})).unwrap();
-    s.execute("insert.table", json!({"range": "A1:C3", "header": true, "name": "Orders"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B4", "input": "=C4"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "B2:B4", "color": "#FFFF00"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C4", "header": true, "name": "Orders"})).unwrap();
     s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
     {
         let fill = {
@@ -2769,9 +2770,10 @@ fn sorting_cells_a_colour_criteria_formula_reads_keeps_hidden_rows() {
         sh.tables[0].filter = vec![(1, gridcraft_model::FilterCriterion::FillColor(fill))];
     }
 
-    s.execute("data.sort", json!({"range": "C2:C3", "header": false, "keys": [{"column": "C", "order": "asc"}]})).unwrap();
+    s.execute("data.sort", json!({"range": "C2:C4", "header": false, "keys": [{"column": "C", "order": "asc"}]})).unwrap();
 
-    assert_eq!(v(&s, "B2"), Value::Number(10.0));
+    // The hidden row keeps its content and the others are sorted around it.
+    assert_eq!(["B2", "B3", "B4"].map(|c| v(&s, c)), [20.0, 5.0, 10.0].map(Value::Number));
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(sh.rows.get(&1).is_some_and(|row| row.hidden), "row 2 was hidden by hand and must stay hidden after a colour-filter sort");
 }

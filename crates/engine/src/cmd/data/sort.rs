@@ -109,9 +109,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
     }
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(Json::Null) };
-        if sh.merges.iter().any(|m| m.intersects(&body) && !m.is_single()) {
-            return Err(EngineError::Other("To do this, all the merged cells need to be the same size.".into()));
-        }
+        check_movable(sh, body)?;
         let n = if by_cols { body.width() } else { body.height() };
         let line = |i: u32, k: u32| if by_cols { CellRef::new(k, body.start.col + i) } else { CellRef::new(body.start.row + i, k) };
         let theme = cx.wb.theme.clone();
@@ -130,7 +128,19 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
             };
             (v, color)
         };
-        let mut order: Vec<u32> = (0..n).collect();
+        // As in Excel, a line hidden by hand keeps its place: moving another one's content there would
+        // hide it. Rows a filter hides do move, and the filter is applied again afterwards.
+        let filtered = if by_cols { Default::default() } else { super::rows_hidden_by_filters(&cx.wb, sheet) };
+        let stays = |i: u32| {
+            if by_cols {
+                sh.is_col_hidden(body.start.col + i)
+            } else {
+                let row = body.start.row + i;
+                sh.is_row_hidden(row) && !filtered.contains(&row)
+            }
+        };
+        let places: Vec<u32> = (0..n).filter(|i| !stays(*i)).collect();
+        let mut order = places.clone();
         let keyed: Vec<Vec<(Value, u32)>> = (0..n).map(|i| keys.iter().map(|k| key_val(i, k)).collect()).collect();
         order.sort_by(|&a, &b| {
             for (ki, k) in keys.iter().enumerate() {
@@ -168,141 +178,168 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
             }
             Ordering::Equal
         });
-        if order.iter().enumerate().all(|(i, &o)| i as u32 == o) {
-            return Ok(Json::Null);
-        }
-        // Move whole lines (cells with formulas adjusted for relative references).
-        let lanes: Vec<u32> = if by_cols { (body.start.row..=body.end.row).collect() } else { (body.start.col..=body.end.col).collect() };
-        // Notes and hyperlinks hang off a cell, not a row, so they travel with the row they
-        // describe — the way cell pictures and row heights do. Collect them before inserting,
-        // so a swap can't resurrect one from a destination that is also a source.
-        let side: Vec<(CellRef, Comment)> = order
-            .iter()
-            .enumerate()
-            .flat_map(|(dst_i, &src_i)| lanes.iter().map(move |&k| (src_i, dst_i as u32, k)))
-            .filter_map(|(src_i, dst_i, k)| sh.comments.get(&line(src_i, k)).map(|cm| (line(dst_i, k), cm.clone())))
-            .collect();
-        let links: Vec<(CellRef, Hyperlink)> = order
-            .iter()
-            .enumerate()
-            .flat_map(|(dst_i, &src_i)| lanes.iter().map(move |&k| (src_i, dst_i as u32, k)))
-            .filter_map(|(src_i, dst_i, k)| sh.hyperlinks.get(&line(src_i, k)).map(|h| (line(dst_i, k), h.clone())))
-            .collect();
-        let mut moved: Vec<(CellRef, Option<Cell>)> = Vec::with_capacity(body.count() as usize);
-        let mut pictures = Vec::new();
-        for (dst_i, &src_i) in order.iter().enumerate() {
-            for &k in &lanes {
-                let src = line(src_i, k);
-                let dst = line(dst_i as u32, k);
-                let mut cell = sh.cell(src).cloned();
-                if let Some(c) = cell.as_mut()
-                    && let Some(f) = &c.formula
-                    && let Some(e) = f.expr()
-                {
-                    let shifted = gridcraft_formula::adjust::shift_relative(e, dst.row as i64 - src.row as i64, dst.col as i64 - src.col as i64);
-                    c.formula = Some(Arc::new(Formula::from_expr(shifted)));
-                }
-                if let Some(picture) = sh.cell_pictures.get(&src) {
-                    pictures.push((dst, picture.clone()));
-                }
-                moved.push((dst, cell));
+        let mut full: Vec<u32> = (0..n).collect();
+        for (at, from) in places.into_iter().zip(order) {
+            if let Some(slot) = full.get_mut(at as usize) {
+                *slot = from;
             }
         }
-        // Row heights travel with rows.
-        let heights: Vec<Option<LineInfo>> =
-            if by_cols { vec![] } else { order.iter().map(|&i| sh.rows.get(&(body.start.row + i)).copied()).collect() };
-        // Floating objects anchored inside the sorted body travel with their lines, unless they
-        // are pinned absolutely ("Don't move or size with cells", `editAs="absolute"`). Reordering
-        // is the inverse of `order`: `dst_of[src] = dst`.
-        let dst_of: Vec<u32> = {
-            let mut v = vec![0u32; order.len()];
-            for (dst_i, &src_i) in order.iter().enumerate() {
-                if let Some(slot) = v.get_mut(src_i as usize) {
-                    *slot = dst_i as u32;
-                }
-            }
-            v
-        };
-        // The object's own geometry (its top-left anchor cell, offset and size) is read from the
-        // pre-sort `sh`; a two-cell object's bottom-right cell is derived from its size here so it
-        // can be re-fitted to the lines it spans after the sort.
-        let objs: Vec<Anchor> = sh.object_anchors().copied().collect();
-        let descs: Vec<(u32, u32, f32, f32)> = objs
-            .iter()
-            .map(|a| {
-                let x2 = sh.col_left(a.cell.col) + a.dx as f64 + a.width.max(0.0) as f64;
-                let y2 = sh.row_top(a.cell.row) + a.dy as f64 + a.height.max(0.0) as f64;
-                let tc = sh.col_at(x2);
-                let tr = sh.row_at(y2);
-                (tc, tr, (x2 - sh.col_left(tc)) as f32, (y2 - sh.row_top(tr)) as f32)
-            })
-            .collect();
-        let shm = cx.sheet_mut(sheet)?;
-        for (c, cell) in &moved {
-            match cell {
-                Some(x) => shm.set_cell(*c, x.clone()),
-                None => {
-                    shm.remove_cell(*c);
-                }
-            }
-        }
-        // Every cell of the body is the destination of exactly one source cell, so clearing the
-        // body and inserting the permuted entries is the same permutation the cells went through.
-        for c in body.iter() {
-            shm.comments.remove(&c);
-            shm.hyperlinks.remove(&c);
-        }
-        for (at, cm) in side {
-            shm.comments.insert(at, cm);
-        }
-        for (at, h) in links {
-            shm.hyperlinks.insert(at, h);
-        }
-        shm.cell_pictures.extend(pictures);
-        for (i, h) in heights.into_iter().enumerate() {
-            let row = body.start.row + i as u32;
-            match h {
-                Some(info) => {
-                    shm.rows.insert(row, LineInfo { hidden: shm.rows.get(&row).is_some_and(|x| x.hidden), ..info });
-                }
-                None => {
-                    if let Some(e) = shm.rows.get_mut(&row) {
-                        e.size = None;
-                    }
-                }
-            }
-        }
-        // Re-anchor floating objects now that the row heights are final. `objs` was collected in
-        // `object_anchors` order, which `object_anchors_mut` repeats.
-        // Only objects anchored inside the sorted block move: within its lines on the sort axis
-        // and within its span on the other axis (a picture beside the block stays put).
-        let (b0, b1) = if by_cols { (body.start.col, body.end.col) } else { (body.start.row, body.end.row) };
-        let (o0, o1) = if by_cols { (body.start.row, body.end.row) } else { (body.start.col, body.end.col) };
-        let new_anchors: Vec<Anchor> = objs
-            .into_iter()
-            .zip(descs)
-            .map(|(a, desc)| {
-                let other = if by_cols { a.cell.row } else { a.cell.col };
-                if other < o0 || other > o1 { a } else { sorted_anchor(shm, a, desc, by_cols, b0, b1, &dst_of) }
-            })
-            .collect();
-        for (a, n) in shm.object_anchors_mut().zip(new_anchors) {
-            *a = n;
-        }
-        // A sort can change which rows match the filter (see `sort_changes_filter`). The filter
-        // reapplies after the commit recalculates formulas, not here, where they are still stale.
-        // The rows the filters hid are taken from the pre-sort workbook, before the cells moved.
-        if super::sort_changes_filter(&cx.wb, sheet, body) {
-            let hidden_before = super::rows_hidden_by_filters(cx.before, sheet);
-            cx.filter_resorts.push((sheet, body, hidden_before));
-        }
-        for (c, _) in moved {
-            cx.changed.push((sheet, c));
-        }
-        cx.structural = true;
-        Ok(Json::Null)
+        move_lines(cx, sheet, body, by_cols, &full)
     })?;
     Ok(json!({"sorted": body.a1()}))
+}
+
+/// Refuses to reorder the lines of `body` when it holds merged cells or part of a multi-cell array.
+pub(super) fn check_movable(sh: &Sheet, body: RangeRef) -> Result<()> {
+    if sh.merges.iter().any(|m| m.intersects(&body) && !m.is_single()) {
+        return Err(EngineError::Other("To do this, all the merged cells need to be the same size.".into()));
+    }
+    let array = |at: &CellRef| sh.cell(*at).and_then(|c| c.formula.as_ref()).and_then(|f| f.array);
+    if sh.spill_ranges.keys().filter_map(array).any(|a| !a.is_single() && a.intersects(&body)) {
+        return Err(EngineError::Other("You can't change part of an array.".into()));
+    }
+    Ok(())
+}
+
+/// Reorders the lines of `body`: line `i` takes what line `order[i]` held, with its notes, links,
+/// pictures and height. `order` holds every line of the body once.
+pub(super) fn move_lines(cx: &mut crate::cmd::Ctx, sheet: usize, body: RangeRef, by_cols: bool, order: &[u32]) -> Result<Json> {
+    let Some(sh) = cx.wb.sheet(sheet) else { return Ok(Json::Null) };
+    if order.iter().enumerate().all(|(i, &o)| i as u32 == o) {
+        return Ok(Json::Null);
+    }
+    let line = |i: u32, k: u32| if by_cols { CellRef::new(k, body.start.col + i) } else { CellRef::new(body.start.row + i, k) };
+    // Move whole lines (cells with formulas adjusted for relative references).
+    let lanes: Vec<u32> = if by_cols { (body.start.row..=body.end.row).collect() } else { (body.start.col..=body.end.col).collect() };
+    // Notes and hyperlinks hang off a cell, not a row, so they travel with the row they
+    // describe — the way cell pictures and row heights do. Collect them before inserting,
+    // so a swap can't resurrect one from a destination that is also a source.
+    let side: Vec<(CellRef, Comment)> = order
+        .iter()
+        .enumerate()
+        .flat_map(|(dst_i, &src_i)| lanes.iter().map(move |&k| (src_i, dst_i as u32, k)))
+        .filter_map(|(src_i, dst_i, k)| sh.comments.get(&line(src_i, k)).map(|cm| (line(dst_i, k), cm.clone())))
+        .collect();
+    let links: Vec<(CellRef, Hyperlink)> = order
+        .iter()
+        .enumerate()
+        .flat_map(|(dst_i, &src_i)| lanes.iter().map(move |&k| (src_i, dst_i as u32, k)))
+        .filter_map(|(src_i, dst_i, k)| sh.hyperlinks.get(&line(src_i, k)).map(|h| (line(dst_i, k), h.clone())))
+        .collect();
+    let mut moved: Vec<(CellRef, Option<Cell>)> = Vec::with_capacity(body.count() as usize);
+    let mut pictures = Vec::new();
+    for (dst_i, &src_i) in order.iter().enumerate() {
+        for &k in &lanes {
+            let src = line(src_i, k);
+            let dst = line(dst_i as u32, k);
+            let mut cell = sh.cell(src).cloned();
+            if let Some(c) = cell.as_mut()
+                && let Some(f) = &c.formula
+                && let Some(e) = f.expr()
+            {
+                let shifted = gridcraft_formula::adjust::shift_relative(e, dst.row as i64 - src.row as i64, dst.col as i64 - src.col as i64);
+                // A one-cell array formula stays one, and keeps Excel's dynamic-array mark.
+                let array = f.array.and(Some(RangeRef::cell(dst)));
+                c.formula = Some(Arc::new(Formula { array, dynamic: f.dynamic, ..Formula::from_expr(shifted) }));
+            }
+            if let Some(picture) = sh.cell_pictures.get(&src) {
+                pictures.push((dst, picture.clone()));
+            }
+            moved.push((dst, cell));
+        }
+    }
+    // Row heights travel with rows.
+    let heights: Vec<Option<LineInfo>> = if by_cols { vec![] } else { order.iter().map(|&i| sh.rows.get(&(body.start.row + i)).copied()).collect() };
+    // Floating objects anchored inside the sorted body travel with their lines, unless they
+    // are pinned absolutely ("Don't move or size with cells", `editAs="absolute"`). Reordering
+    // is the inverse of `order`: `dst_of[src] = dst`.
+    let dst_of: Vec<u32> = {
+        let mut v = vec![0u32; order.len()];
+        for (dst_i, &src_i) in order.iter().enumerate() {
+            if let Some(slot) = v.get_mut(src_i as usize) {
+                *slot = dst_i as u32;
+            }
+        }
+        v
+    };
+    // The object's own geometry (its top-left anchor cell, offset and size) is read from the
+    // pre-sort `sh`; a two-cell object's bottom-right cell is derived from its size here so it
+    // can be re-fitted to the lines it spans after the sort.
+    let objs: Vec<Anchor> = sh.object_anchors().copied().collect();
+    let descs: Vec<(u32, u32, f32, f32)> = objs
+        .iter()
+        .map(|a| {
+            let x2 = sh.col_left(a.cell.col) + a.dx as f64 + a.width.max(0.0) as f64;
+            let y2 = sh.row_top(a.cell.row) + a.dy as f64 + a.height.max(0.0) as f64;
+            let tc = sh.col_at(x2);
+            let tr = sh.row_at(y2);
+            (tc, tr, (x2 - sh.col_left(tc)) as f32, (y2 - sh.row_top(tr)) as f32)
+        })
+        .collect();
+    let shm = cx.sheet_mut(sheet)?;
+    for (c, cell) in &moved {
+        match cell {
+            Some(x) => shm.set_cell(*c, x.clone()),
+            None => {
+                shm.remove_cell(*c);
+            }
+        }
+    }
+    // Every cell of the body is the destination of exactly one source cell, so clearing the
+    // body and inserting the permuted entries is the same permutation the cells went through.
+    for c in body.iter() {
+        shm.comments.remove(&c);
+        shm.hyperlinks.remove(&c);
+    }
+    for (at, cm) in side {
+        shm.comments.insert(at, cm);
+    }
+    for (at, h) in links {
+        shm.hyperlinks.insert(at, h);
+    }
+    shm.cell_pictures.extend(pictures);
+    for (i, h) in heights.into_iter().enumerate() {
+        let row = body.start.row + i as u32;
+        match h {
+            Some(info) => {
+                shm.rows.insert(row, LineInfo { hidden: shm.rows.get(&row).is_some_and(|x| x.hidden), ..info });
+            }
+            None => {
+                if let Some(e) = shm.rows.get_mut(&row) {
+                    e.size = None;
+                }
+            }
+        }
+    }
+    // Re-anchor floating objects now that the row heights are final. `objs` was collected in
+    // `object_anchors` order, which `object_anchors_mut` repeats.
+    // Only objects anchored inside the sorted block move: within its lines on the sort axis
+    // and within its span on the other axis (a picture beside the block stays put).
+    let (b0, b1) = if by_cols { (body.start.col, body.end.col) } else { (body.start.row, body.end.row) };
+    let (o0, o1) = if by_cols { (body.start.row, body.end.row) } else { (body.start.col, body.end.col) };
+    let new_anchors: Vec<Anchor> = objs
+        .into_iter()
+        .zip(descs)
+        .map(|(a, desc)| {
+            let other = if by_cols { a.cell.row } else { a.cell.col };
+            if other < o0 || other > o1 { a } else { sorted_anchor(shm, a, desc, by_cols, b0, b1, &dst_of) }
+        })
+        .collect();
+    for (a, n) in shm.object_anchors_mut().zip(new_anchors) {
+        *a = n;
+    }
+    // A sort can change which rows match the filter (see `sort_changes_filter`). The filter
+    // reapplies after the commit recalculates formulas, not here, where they are still stale.
+    // The rows the filters hid are taken from the pre-sort workbook, before the cells moved.
+    if super::sort_changes_filter(&cx.wb, sheet, body) {
+        let hidden_before = super::rows_hidden_by_filters(cx.before, sheet);
+        cx.filter_resorts.push((sheet, body, hidden_before));
+    }
+    for (c, _) in moved {
+        cx.changed.push((sheet, c));
+    }
+    cx.structural = true;
+    Ok(Json::Null)
 }
 
 /// Re-anchor one floating object for a sort. `bottom` is the object's bottom-right line and the

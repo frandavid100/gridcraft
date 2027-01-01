@@ -963,3 +963,58 @@ fn list_search_source_matches_list_items_within_budget() {
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
+
+fn text_of(s: &Session, at: &str) -> String {
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let c = CellRef::parse(at).unwrap();
+    sh.cell(c).and_then(|x| x.formula.as_ref().map(|f| format!("={}", f.text))).unwrap_or_else(|| sh.value(c).display())
+}
+
+#[test]
+fn the_formulas_of_the_rows_that_stay_follow_them_when_duplicates_go() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a", 1, "=B1*2"], ["a", 1, "=B2*2"], ["b", 5, "=B3*2"]]})).unwrap();
+    s.execute("data.removeDuplicates", json!({"range": "A1:C3", "header": false})).unwrap();
+    assert_eq!(text_of(&s, "C2"), "=B2*2");
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("C2").unwrap()), Value::Number(10.0));
+    assert_eq!(text_of(&s, "A3"), "");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&s, "C3"), "=B3*2");
+}
+
+#[test]
+fn a_row_hidden_by_hand_keeps_its_own_content() {
+    let values = json!({"range": "A1", "values": [[3], [1], [2], [1]]});
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", values).unwrap();
+    s.execute("home.hideRows", json!({"rows": "2"})).unwrap();
+    s.execute("data.sort", json!({"range": "A1:A4", "header": false, "keys": [{"column": "A"}]})).unwrap();
+    assert_eq!(["A1", "A2", "A3", "A4"].map(|c| text_of(&s, c)), ["1", "1", "2", "3"]);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "3"})).unwrap();
+    s.execute("home.unhideRows", json!({"rows": "1:2"})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "3"})).unwrap();
+    s.execute("data.removeDuplicates", json!({"range": "A1:A4", "header": false})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!([0, 1, 2, 3].map(|r| sh.is_row_hidden(r)), [false, false, true, false]);
+}
+
+#[test]
+fn a_sort_keeps_array_formulas_or_refuses() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[2], [1]]})).unwrap();
+    for row in 0..2 {
+        let d = s.active_mut().unwrap();
+        let at = CellRef::new(row, 1);
+        let mut f = Formula::new(&format!("SUM(A{0}*A{0})", row + 1));
+        f.array = Some(RangeRef::cell(at));
+        Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap().set_cell(at, Cell::formula(f));
+    }
+    s.execute("data.sort", json!({"range": "A1:B2", "header": false, "keys": [{"column": "A"}]})).unwrap();
+    let array = |s: &Session, r| s.doc().unwrap().wb.active().unwrap().cell(CellRef::new(r, 1)).unwrap().formula.as_ref().unwrap().array;
+    assert_eq!([0, 1].map(|r| array(&s, r)), [0, 1].map(|r| Some(RangeRef::cell(CellRef::new(r, 1)))));
+    assert_eq!(text_of(&s, "B1"), "=SUM(A1*A1)");
+}

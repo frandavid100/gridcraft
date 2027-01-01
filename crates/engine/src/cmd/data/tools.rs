@@ -33,78 +33,45 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let start = r.start.row + header as u32;
     let mut removed = 0;
+    let Some(body) = (start <= r.end.row).then(|| RangeRef::new(CellRef::new(start, r.start.col), r.end)) else {
+        return Ok(json!({"removed": 0, "remaining": 0}));
+    };
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
+        super::sort::check_movable(sh, body)?;
         let mut seen = std::collections::HashSet::new();
-        let mut keep: Vec<u32> = Vec::new();
         // Cells are compared by the text they show, as in Excel: the same date in two formats
         // isn't a duplicate, while 1.01 and 1.02 shown as 1.0 are.
         let shown = |c: CellRef| crate::display::format(&sh.value(c), cx.wb.styles.get(sh.style_id(c)).num_fmt.as_str(), &cx.wb).text;
+        let (mut order, mut repeated) = (Vec::new(), Vec::new());
         for row in start..=r.end.row {
             let key: Vec<String> = cols.iter().map(|c| shown(CellRef::new(row, *c)).to_lowercase()).collect();
-            if seen.insert(key) {
-                keep.push(row);
-            } else {
-                removed += 1;
-            }
+            if seen.insert(key) { &mut order } else { &mut repeated }.push(row - start);
         }
-        let pictures: Vec<_> = keep
-            .iter()
-            .enumerate()
-            .flat_map(|(i, row)| {
-                (r.start.col..=r.end.col)
-                    .filter_map(move |col| sh.cell_pictures.get(&CellRef::new(*row, col)).map(|p| (CellRef::new(start + i as u32, col), p.clone())))
-            })
-            .collect();
-        // Rows a filter keeps are compacted to `start + i`, so the notes and hyperlinks that
-        // describe them move with them; the ones on removed rows are dropped with the row.
-        let notes: Vec<_> = keep
-            .iter()
-            .enumerate()
-            .flat_map(|(i, row)| {
-                (r.start.col..=r.end.col)
-                    .filter_map(move |col| sh.comments.get(&CellRef::new(*row, col)).map(|cm| (CellRef::new(start + i as u32, col), cm.clone())))
-            })
-            .collect();
-        let links: Vec<_> = keep
-            .iter()
-            .enumerate()
-            .flat_map(|(i, row)| {
-                (r.start.col..=r.end.col)
-                    .filter_map(move |col| sh.hyperlinks.get(&CellRef::new(*row, col)).map(|h| (CellRef::new(start + i as u32, col), h.clone())))
-            })
-            .collect();
-        let rows: Vec<Vec<Option<Cell>>> =
-            keep.iter().map(|row| (r.start.col..=r.end.col).map(|c| sh.cell(CellRef::new(*row, c)).cloned()).collect()).collect();
+        removed = repeated.len();
+        if removed == 0 {
+            return Ok(());
+        }
+        // The rows that stay move up as a sort moves them, with their formulas, notes, links and
+        // pictures; the repeated ones end up below them and are emptied.
+        let first = start + order.len() as u32;
+        order.extend(repeated);
+        // A row hidden by hand stays hidden where it lands, and no other takes its place.
+        let filtered = super::rows_hidden_by_filters(&cx.wb, sheet);
+        let hidden: Vec<bool> = order.iter().map(|i| sh.is_row_hidden(start + i)).collect();
+        super::sort::move_lines(cx, sheet, body, false, &order)?;
         let shm = cx.sheet_mut(sheet)?;
-        for row in start..=r.end.row {
-            for c in r.start.col..=r.end.col {
-                shm.remove_cell(CellRef::new(row, c));
-            }
-        }
-        for row in start..=r.end.row {
-            for c in r.start.col..=r.end.col {
-                let at = CellRef::new(row, c);
-                shm.comments.remove(&at);
-                shm.hyperlinks.remove(&at);
-            }
-        }
-        for (i, cells) in rows.into_iter().enumerate() {
-            for (j, cell) in cells.into_iter().enumerate() {
-                if let Some(cell) = cell {
-                    shm.set_cell(CellRef::new(start + i as u32, r.start.col + j as u32), cell);
+        if filtered.is_empty() && hidden.contains(&true) {
+            for (row, hidden) in (start..).zip(hidden) {
+                if hidden || shm.rows.contains_key(&row) {
+                    shm.rows.entry(row).or_default().hidden = hidden && row < first;
                 }
             }
         }
-        shm.cell_pictures.extend(pictures);
-        for (at, cm) in notes {
-            shm.comments.insert(at, cm);
-        }
-        for (at, h) in links {
-            shm.hyperlinks.insert(at, h);
-        }
-        for c in RangeRef::new(CellRef::new(start, r.start.col), r.end).iter() {
-            cx.changed.push((sheet, c));
+        for c in RangeRef::new(CellRef::new(first, r.start.col), r.end).iter() {
+            shm.remove_cell(c);
+            shm.comments.remove(&c);
+            shm.hyperlinks.remove(&c);
         }
         Ok(())
     })?;
