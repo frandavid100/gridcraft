@@ -1060,7 +1060,7 @@ mod turned_text_tests {
         s.execute("range.setValues", json!({"range": "A1", "values": [["A long header"]]})).unwrap();
         let height = |s: &crate::Session| s.doc().unwrap().wb.sheets[0].row_height(0);
         let flat = height(&s);
-        let mut turn = |s: &mut crate::Session, angle: serde_json::Value| {
+        let turn = |s: &mut crate::Session, angle: serde_json::Value| {
             s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
             height(s)
         };

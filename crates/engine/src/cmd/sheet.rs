@@ -120,7 +120,7 @@ fn shift_anchor(sh: &Sheet, a: Anchor, corner: (u32, u32, f32, f32), axis: Axis,
 }
 
 /// Shifts everything that has a position on the sheet for an insert/delete.
-fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
+fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool, inherit: bool) {
     let map_line = |v: u32| -> Option<u32> {
         if insert {
             if v >= at { v.checked_add(count) } else { Some(v) }
@@ -152,6 +152,10 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         {
             lines.insert(n, v);
         }
+    }
+    // Before the objects over them are measured: the new lines are as tall or wide as that one.
+    if inherit {
+        inherit_line_format(sh, axis, at, count);
     }
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
@@ -191,8 +195,10 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     }
     sh.cell_pictures =
         std::mem::take(&mut sh.cell_pictures).into_iter().filter_map(|(c, v)| map_cell(c).filter(CellRef::is_valid).map(|c| (c, v))).collect();
-    sh.comments = std::mem::take(&mut sh.comments).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
-    sh.hyperlinks = std::mem::take(&mut sh.hyperlinks).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
+    sh.comments = std::mem::take(&mut sh.comments).into_iter().filter_map(|(c, v)| map_cell(c).filter(CellRef::is_valid).map(|c| (c, v))).collect();
+    // A link over whole lines is one in each cell: the last ones go off the sheet.
+    sh.hyperlinks =
+        std::mem::take(&mut sh.hyperlinks).into_iter().filter_map(|(c, v)| map_cell(c).filter(CellRef::is_valid).map(|c| (c, v))).collect();
     // Floating objects follow their anchor lines per their [`AnchorMode`]. New anchors are
     // computed against the post-shift grid first (the re-fit needs its sizes), then written back
     // in the same `object_anchors` order the corners were snapshotted in.
@@ -301,6 +307,12 @@ fn check_push_off(wb: &gridcraft_model::Workbook, sheet: usize, axis: Axis, at: 
 /// Inserts `count` blank lines at `at`, or deletes those there: cells and everything with a
 /// position on the sheet. References are the caller's ([`rewrite`]).
 pub(crate) fn move_lines(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
+    move_lines_formatted(sh, axis, at, count, insert, false);
+}
+
+/// [`move_lines`]; with `inherit`, new lines take the format of the line before (Excel's "Format
+/// Same As Above").
+fn move_lines_formatted(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool, inherit: bool) {
     match (axis, insert) {
         (Axis::Rows, true) => sh.cells.shift_rows(at, count as i64),
         (Axis::Rows, false) => sh.cells.delete_rows(&[(at, count)]),
@@ -315,7 +327,7 @@ pub(crate) fn move_lines(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert
             sh.csv_min_columns -= count.min(sh.csv_min_columns.saturating_sub(at));
         }
     }
-    shift_sheet_features(sh, axis, at, count, insert);
+    shift_sheet_features(sh, axis, at, count, insert, inherit);
 }
 
 /// Whether `count` lines can be inserted at `at` on sheet `sheet`, or deleted, for the reasons
@@ -366,13 +378,8 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
-        {
-            let sh = cx.sheet_mut(sheet)?;
-            for &(at, count) in &areas {
-                move_lines(sh, axis, at, count, true);
-                // New lines take the format of the line before (Excel's "Format Same As Above").
-                inherit_line_format(sh, axis, at, count);
-            }
+        for &(at, count) in &areas {
+            move_lines_formatted(cx.sheet_mut(sheet)?, axis, at, count, true, true);
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Insert { axis, at, count }).collect();
         rewrite_many(cx, &name, &edits)?;
@@ -474,7 +481,7 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
                         cell.value = gridcraft_core::Value::Empty;
                         cell.formula = None;
                         cell.py = None;
-                        sh.cells.set(at, cell);
+                        sh.cells.keep(at, cell);
                     }
                 }
             }
@@ -491,7 +498,7 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
             }
             // Last area first, so the earlier ones keep their positions.
             for &(at, count) in &areas {
-                shift_sheet_features(sh, axis, at, count, false);
+                shift_sheet_features(sh, axis, at, count, false, false);
             }
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Delete { axis, at, count }).collect();
@@ -565,7 +572,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
         {
             let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_cols(before, count as i64);
-            shift_sheet_features(sh, Axis::Cols, before, count, true);
+            shift_sheet_features(sh, Axis::Cols, before, count, true, false);
         }
         rewrite(cx, &name, &insert)?;
 
@@ -594,7 +601,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
             }
             for (cell, value) in cells {
                 let dest = CellRef::new(cell.row, destination + (cell.col - moved_from));
-                sh.cells.set(dest, value);
+                sh.cells.keep(dest, value);
                 touched.extend([cell, dest]);
             }
             for (cell, picture) in pictures {
@@ -613,7 +620,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
         {
             let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_cols(delete_at + count, -(count as i64));
-            shift_sheet_features(sh, Axis::Cols, delete_at, count, false);
+            shift_sheet_features(sh, Axis::Cols, delete_at, count, false, false);
         }
         rewrite(cx, &name, &Edit::Delete { axis: Axis::Cols, at: delete_at, count })?;
         *cx.sel = crate::Selection {

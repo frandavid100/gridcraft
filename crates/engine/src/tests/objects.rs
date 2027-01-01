@@ -589,3 +589,49 @@ fn clearing_a_cell_of_a_filled_column_leaves_it_plain() {
     s.execute("edit.clearFormats", json!({"range": "B:B"})).unwrap();
     assert_eq!(plain(&s), [true; 3]);
 }
+
+/// An object that moves and sizes with cells grows by the new row, as tall as the one above, and
+/// gets its size back when the row goes.
+#[test]
+fn an_object_gets_its_size_back_when_an_inserted_row_goes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.rowHeight", json!({"rows": "1:1", "height": 40})).unwrap();
+    s.execute("insert.shape", json!({"kind": "rectangle", "cell": "A1", "width": 60, "height": 70})).unwrap();
+    let doc = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().shapes[0].anchor.mode = AnchorMode::MoveAndSize;
+    let height = |s: &Session| s.doc().unwrap().wb.sheets[0].shapes[0].anchor.height;
+    let before = height(&s);
+    s.execute("home.insertRows", json!({"rows": "2:2"})).unwrap();
+    assert_eq!(height(&s), before + 40.0);
+    s.execute("home.deleteRows", json!({"rows": "2:2"})).unwrap();
+    assert_eq!(height(&s), before);
+}
+
+/// Columns in front of a link over a whole row push its last cells off the sheet; a cell that keeps
+/// the look of its column away still does where it goes.
+#[test]
+fn lines_inserted_before_links_and_plain_cells() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.active_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    let mut bold = wb.styles.get(Default::default()).clone();
+    bold.font.bold = true;
+    let bold = wb.styles.intern(bold);
+    let sh = wb.sheet_mut(0).unwrap();
+    let last = gridcraft_core::MAX_COLS - 1;
+    sh.cols.entry(0).or_default().style = Some(bold);
+    sh.set_cell(CellRef::new(4, 0), gridcraft_model::Cell::default());
+    let link: gridcraft_model::Hyperlink = serde_json::from_value(json!({"target": "https://example.com", "tooltip": null})).unwrap();
+    for col in [1, last] {
+        sh.hyperlinks.insert(CellRef::new(3, col), link.clone());
+    }
+    s.execute("home.insertRows", json!({"rows": "2:2"})).unwrap();
+    let style = |s: &Session, r| s.doc().unwrap().wb.sheets[0].style_id(CellRef::new(r, 0));
+    assert_eq!((style(&s, 4), style(&s, 5)), (bold, Default::default()));
+    s.execute("home.deleteRows", json!({"rows": "2:2"})).unwrap();
+    assert_eq!((style(&s, 4), style(&s, 5)), (Default::default(), bold));
+    s.execute("home.insertColumns", json!({"cols": "A:A"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheets[0].hyperlinks.keys().copied().collect::<Vec<_>>(), [CellRef::new(3, 2)]);
+}
