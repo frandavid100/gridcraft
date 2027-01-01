@@ -8,14 +8,15 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use gridcraft_core::CellRef;
+use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
 use gridcraft_model::{
-    Anchor, AnchorMode, CONTROL_MAX, Color, ControlKind, Font, FormControl, KeptControl, KeptControlKind, KeptObject, Shape, ShapeTextAlign, Sheet,
-    Stacked, Underline,
+    Anchor, AnchorMode, CONTROL_MAX, Color, ControlKind, Font, FormControl, Image, KeptControl, KeptControlKind, KeptObject, LineIndex, Shape,
+    ShapeTextAlign, Sheet, Underline,
 };
 
 use crate::drawing::{Keeper, shape_of};
 use crate::tables::EMU_PER_PX;
+use crate::xls_blips::Blips;
 use crate::xml::{esc, esc_attr};
 
 /// Bytes of the drawing of a sheet.
@@ -23,6 +24,7 @@ const MAX_DRAWING: usize = 64 << 20;
 const MAX_DEPTH: usize = 16;
 /// Shapes read from one sheet, and points of one figure.
 const MAX_SHAPES: usize = 20_000;
+const MAX_PICTURES: usize = 65_536;
 const MAX_POINTS: usize = 100_000;
 
 /// The text of a shape, from a TxO record.
@@ -255,6 +257,20 @@ impl Found<'_> {
         Some(clean(&String::from_utf16_lossy(&units))).filter(|s| !s.is_empty())
     }
 
+    /// How its box of `area` is before it turns: the file has the one it takes then, for one that
+    /// lies on its side.
+    fn size(&self, area: Area) -> (f64, f64) {
+        let (w, h) = (area.w.abs().min(1e7), area.h.abs().min(1e7));
+        if (45.0..135.0).contains(&(self.turn() % 180.0)) { (h, w) } else { (w, h) }
+    }
+
+    /// How it is turned and flipped, as the attributes of an `a:xfrm`.
+    fn turns(&self) -> Vec<(&'static str, String)> {
+        let turn = (self.turn() != 0.0).then(|| ("rot", format!("{}", (self.turn() * 60_000.0).round() as i64)));
+        let flips = [(0x40, "flipH"), (0x80, "flipV")].into_iter().filter(|(bit, _)| self.flags & bit != 0);
+        turn.into_iter().chain(flips.map(|(_, name)| (name, "1".into()))).collect()
+    }
+
     /// Degrees with the clock.
     fn turn(&self) -> f64 {
         self.signed(0x0004).map_or(0.0, |v| f64::from(v) / 65536.0).rem_euclid(360.0)
@@ -267,20 +283,18 @@ fn clean(text: &str) -> String {
 }
 
 /// Puts the shapes of `d` in the sheet, and its objects in their order. Gives how many shapes
-/// and controls could not be read, and its charts: the place of their object in the drawing, the id each has got
-/// and where it goes. `next` is the last object id taken.
-pub(crate) fn read(d: &Drawing, look: &Look<'_>, sheet: &mut Sheet, next: &mut u32) -> (Lost, Vec<(usize, u32, Anchor)>) {
-    let mut reader = Reader { d, look, sheet, next, left: MAX_SHAPES, order: vec![], charts: vec![], chart: None, drawn: vec![] };
+/// and controls could not be read, and its charts: the place of their object in the drawing, the id
+/// each has got and where it goes. `next` is the last object id taken: they grow from the lowest
+/// object to the topmost.
+pub(crate) fn read(d: &Drawing, look: &Look<'_>, blips: &Blips, sheet: &mut Sheet, next: &mut u32) -> (Lost, Vec<(usize, u32, Anchor)>) {
+    let mut reader = Reader::new(d, look, sheet, next);
+    reader.blips = Some(blips);
     reader.level(&d.records, 0, None, 0);
-    let Reader { order, charts, .. } = reader;
+    let charts = reader.charts;
     let lost = Lost {
         shapes: d.holds.shapes.saturating_sub(sheet.shapes.len() as u32),
         controls: d.holds.controls.saturating_sub((sheet.controls.len() + sheet.kept_objects.len()) as u32),
     };
-    // An image that isn't in the list goes above, so with one the list says nothing sure.
-    if sheet.images.iter().all(|i| order.contains(&i.id)) && !order.is_sorted() {
-        sheet.stacking = order.into_iter().map(Stacked::Object).collect();
-    }
     (lost, charts)
 }
 
@@ -289,7 +303,8 @@ pub(crate) fn read(d: &Drawing, look: &Look<'_>, sheet: &mut Sheet, next: &mut u
 pub(crate) fn over_chart(d: &Drawing, look: &Look<'_>, size: (f64, f64)) -> Option<(String, u32)> {
     let (mut sheet, mut next) = (Sheet::new(String::new()), 0);
     let (sheet, next) = (&mut sheet, &mut next);
-    let mut reader = Reader { d, look, sheet, next, left: MAX_SHAPES, order: vec![], charts: vec![], chart: Some(size), drawn: vec![] };
+    let mut reader = Reader::new(d, look, sheet, next);
+    reader.chart = Some(size);
     reader.level(&d.records, 0, None, 0);
     if reader.drawn.is_empty() {
         return None;
@@ -311,17 +326,25 @@ pub(crate) fn over_chart(d: &Drawing, look: &Look<'_>, size: (f64, f64)) -> Opti
 struct Reader<'a> {
     d: &'a Drawing,
     look: &'a Look<'a>,
+    blips: Option<&'a Blips>,
+    /// Where the columns and the rows of the sheet are.
+    lines: (LineIndex, LineIndex),
     sheet: &'a mut Sheet,
     next: &'a mut u32,
     left: usize,
-    order: Vec<u32>,
     charts: Vec<(usize, u32, Anchor)>,
     /// The size of the chart the drawing is over, and what is drawn on it.
     chart: Option<(f64, f64)>,
     drawn: Vec<(String, Area)>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(d: &'a Drawing, look: &'a Look<'a>, sheet: &'a mut Sheet, next: &'a mut u32) -> Self {
+        let cols = LineIndex::new(&sheet.cols, sheet.default_col_width, MAX_COLS);
+        let rows = LineIndex::new(&sheet.rows, sheet.default_row_height, MAX_ROWS);
+        Reader { d, look, blips: None, lines: (cols, rows), sheet, next, left: MAX_SHAPES, charts: vec![], chart: None, drawn: vec![] }
+    }
+
     fn level(&mut self, records: &[u8], at: usize, group: Option<Group>, depth: usize) {
         for (kind, id, body, at) in children(records, at) {
             match id {
@@ -351,15 +374,12 @@ impl Reader<'_> {
         }
         let [col1, dx1, row1, dy1, col2, dx2, row2, dy2] = f.cells?;
         // How far into its column, or its row, a corner is.
-        let x = |col: u16, part: u16| {
-            let col = u32::from(col.min(255));
-            let start = self.sheet.col_left(col);
-            start + (self.sheet.col_left(col + 1) - start) * (f64::from(part) / 1024.0).min(1.0)
+        let at = |lines: &LineIndex, line: u16, part: u16, of: f64| {
+            let start = lines.start(line.into());
+            start + (lines.start(u32::from(line) + 1) - start) * (f64::from(part) / of).min(1.0)
         };
-        let y = |row: u16, part: u16| {
-            let start = self.sheet.row_top(row.into());
-            start + (self.sheet.row_top(u32::from(row) + 1) - start) * (f64::from(part) / 256.0).min(1.0)
-        };
+        let x = |col: u16, part: u16| at(&self.lines.0, col.min(255), part, 1024.0);
+        let y = |row: u16, part: u16| at(&self.lines.1, row, part, 256.0);
         let (x1, y1) = (x(col1, dx1), y(row1, dy1));
         Some(Area { x: x1, y: y1, w: x(col2, dx2) - x1, h: y(row2, dy2) - y1 })
     }
@@ -370,13 +390,8 @@ impl Reader<'_> {
         if f.flags & 0x040D != 0 {
             return;
         }
-        // Pictures are read already, and the notes; charts and controls are other things.
         if f.object == Some(0x08) || f.kind == 75 {
-            let at = f.cells.map(|[col, _, row, ..]| CellRef::new(row.into(), col.into()));
-            let known = |id: &u32| self.order.contains(id);
-            if let Some(image) = self.sheet.images.iter().find(|i| Some(i.anchor.cell) == at && !known(&i.id)) {
-                self.order.push(image.id);
-            }
+            self.image(&f, group);
             return;
         }
         if f.object == Some(0x05)
@@ -384,7 +399,6 @@ impl Reader<'_> {
             && let Some(area) = self.place(&f, group)
         {
             *self.next += 1;
-            self.order.push(*self.next);
             self.charts.push((at, *self.next, self.anchor(&f, area)));
         }
         if self.chart.is_none()
@@ -412,7 +426,6 @@ impl Reader<'_> {
         let Some(shape) = made else { return };
         self.left -= 1;
         *self.next += 1;
-        self.order.push(*self.next);
         self.sheet.shapes.push(Shape { id: *self.next, ..shape });
     }
 
@@ -497,11 +510,14 @@ impl Reader<'_> {
     fn anchor(&self, f: &Found<'_>, area: Area) -> Anchor {
         // Where it starts, for one that a flip of its group turned inside out.
         let (x, y) = (area.x.min(area.x + area.w).max(0.0), area.y.min(area.y + area.h).max(0.0));
-        let (col, row) = (self.sheet.col_at(x), self.sheet.row_at(y));
+        // The cell the file says, as one that is hidden starts where the next does.
+        let own = f.cells.map(|[col, _, row, ..]| (u32::from(col.min(255)), u32::from(row)));
+        let own = own.filter(|(col, row)| self.lines.0.start(*col) <= x && self.lines.1.start(*row) <= y && area.w >= 0.0 && area.h >= 0.0);
+        let (col, row) = own.unwrap_or_else(|| (self.lines.0.at(x), self.lines.1.at(y)));
         Anchor {
             cell: CellRef::new(row, col),
-            dx: (x - self.sheet.col_left(col)) as f32,
-            dy: (y - self.sheet.row_top(row)) as f32,
+            dx: (x - self.lines.0.start(col)) as f32,
+            dy: (y - self.lines.1.start(row)) as f32,
             width: area.w.abs().min(1e7) as f32,
             height: area.h.abs().min(1e7) as f32,
             mode: match f.fixed & 3 {
@@ -513,11 +529,28 @@ impl Reader<'_> {
     }
 
     fn xml(&self, f: &Found<'_>, area: Area) -> Option<String> {
-        let (w, h) = (area.w.abs().min(1e7), area.h.abs().min(1e7));
-        // The box of one that lies on its side is the one it takes then.
-        let on_its_side = (45.0..135.0).contains(&(f.turn() % 180.0));
-        let size = if on_its_side { (h, w) } else { (w, h) };
-        xml(f, size, self.look)
+        xml(f, f.size(area), self.look)
+    }
+
+    /// Puts a picture in the sheet, with what is cut from its sides and how it is turned.
+    fn image(&mut self, f: &Found<'_>, group: Option<Group>) {
+        let data = f.value(0x0104).zip(self.blips).and_then(|(number, blips)| blips.get(number));
+        let Some(((data, mime), area)) = data.zip(self.place(f, group)) else { return };
+        if self.sheet.images.len() >= MAX_PICTURES {
+            return;
+        }
+        *self.next += 1;
+        let anchor = self.anchor(f, area);
+        let anchor = Anchor { width: anchor.width.max(1.0), height: anchor.height.max(1.0), ..anchor };
+        let alt = f.string(0x0381).unwrap_or_default();
+        let mut image = Image { id: *self.next, anchor, data, mime: mime.into(), alt, source: Default::default() };
+        // Left, top, right and bottom, in thousandths of a percent.
+        let crop = [0x0102, 0x0100, 0x0103, 0x0101].map(|side| f.signed(side).map_or(0, |v| (f64::from(v) / 65536.0 * 100_000.0).round() as i64));
+        let turns = f.turns();
+        if crop != [0; 4] || !turns.is_empty() {
+            image.source = Keeper::framed(&image, crop, &turns, f.size(area));
+        }
+        self.sheet.images.push(image);
     }
 
     fn made(&self, f: &Found<'_>, area: Area) -> Option<Shape> {
@@ -542,15 +575,7 @@ fn xml(f: &Found<'_>, size: (f64, f64), look: &Look<'_>) -> Option<String> {
         esc_attr(&name)
     )
     .ok()?;
-    let mut flips = String::new();
-    if f.turn() != 0.0 {
-        flips.push_str(&format!(" rot=\"{}\"", (f.turn() * 60_000.0).round() as i64));
-    }
-    for (bit, name) in [(0x40, "flipH"), (0x80, "flipV")] {
-        if f.flags & bit != 0 {
-            flips.push_str(&format!(" {name}=\"1\""));
-        }
-    }
+    let flips: String = f.turns().iter().map(|(name, value)| format!(" {name}=\"{value}\"")).collect();
     write!(s, "<a:xfrm{flips}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>", emu(size.0), emu(size.1)).ok()?;
     match f.bytes.get(&0x0145).filter(|_| f.kind == 0 || f.kind == 100) {
         Some(points) => s.push_str(&figure(f, points)?),
@@ -1138,7 +1163,7 @@ mod tests {
 
     /// The drawing of a sheet, each shape with its object's kind and its text.
     #[derive(Default)]
-    struct Made(Drawing);
+    struct Made(Drawing, Blips);
 
     impl Made {
         fn put(&mut self, content: Vec<u8>, kind: u16, text: Option<Text>) {
@@ -1156,7 +1181,7 @@ mod tests {
         fn read(&self) -> (Sheet, u32) {
             let mut sheet = Sheet::new("Sheet1");
             let fonts = [Font { bold: true, ..Font::default() }, Font { name: "Arial".into(), color: Color::Rgb(0xFF), ..Font::default() }];
-            let (lost, _) = read(&self.0, &Look { fonts: &fonts, palette: &[0, 0, 0xFF_0000] }, &mut sheet, &mut 7);
+            let (lost, _) = read(&self.0, &Look { fonts: &fonts, palette: &[0, 0, 0xFF_0000] }, &self.1, &mut sheet, &mut 7);
             (sheet, lost.shapes)
         }
     }
@@ -1221,7 +1246,7 @@ mod tests {
         let content = [record(0x0F, 0xF004, &group), record(0x0F, 0xF004, &[inside, record(0, 0xF011, &[])].concat())].concat();
         let mut d = Drawing { records: record(0x0F, 0xF003, &content), ..Drawing::default() };
         d.object(0x02);
-        let (sheet, lost) = Made(d).read();
+        let (sheet, lost) = Made(d, Blips::default()).read();
         assert_eq!((sheet.shapes.len(), lost), (1, 0));
         let a = &sheet.shapes[0].anchor;
         assert_eq!((a.cell, a.dx, a.dy), (CellRef::new(2, 2), 0.0, 0.0));
@@ -1263,8 +1288,37 @@ mod tests {
         d.put(shape(1, 0xA00, &[options(&[(0xC145, u32::MAX), (0x0004, 0x7FFF_FFFF)], &[1]), cells([0, 0, 0, 0, 900, 0, 1, 0])]), 0x02, None);
         for cut in 0..d.0.records.len() {
             let drawing = Drawing { records: d.0.records[..cut].to_vec(), ..Drawing::default() };
-            Made(drawing).read();
+            Made(drawing, Blips::default()).read();
         }
         assert_eq!(d.read().0.shapes.len(), 1);
+    }
+
+    #[test]
+    fn a_picture_is_placed_in_its_group_as_it_is_cut_and_turned() {
+        let mut d = Made::default();
+        d.1.add(&[&crate::xls_blips::tests::group(&[(0x6E0, 0xF01E, b"\xFFfirst".to_vec()), (0x6E0, 0xF01E, b"\xFFsecond".to_vec())])]);
+        d.1.find();
+        d.put(shape(75, 0xA00, &[options(&[(0x4104, 2)], &[]), cells([1, 512, 2, 0, 3, 0, 4, 128])]), 0x08, None);
+        // In a group of 100 by 100 units over A1:B10: cut by a quarter above and turned a quarter.
+        let alone = d.0.records.len();
+        let inner =
+            shape(75, 0xA02, &[options(&[(0x0100, 0x4000), (0x4104, 1), (0x0004, 90 << 16)], &[]), record(0, 0xF00F, &numbers(&[50, 50, 100, 100]))]);
+        d.put(inner, 0x08, None);
+        let object = d.0.objects.remove(&(d.0.records.len() - 8)).unwrap();
+        let inner = d.0.records.split_off(alone);
+        let units = record(1, 0xF009, &numbers(&[0, 0, 100, 100]));
+        let first = record(0x0F, 0xF004, &[units, shape(0, 0x201, &[cells([0, 0, 0, 0, 2, 0, 10, 0])])].concat());
+        d.0.records.extend(record(0x0F, 0xF003, &[first, inner].concat()));
+        d.0.objects.insert(d.0.records.len() - 8, object);
+
+        let (sheet, _) = d.read();
+        let [one, two] = &sheet.images[..] else { panic!("{:?}", sheet.images) };
+        assert_eq!((one.data.as_slice(), one.anchor.cell, one.source.0.is_none()), (&b"second"[..], CellRef::new(2, 1), true));
+        assert_eq!((one.anchor.dx, one.anchor.width, one.anchor.height), (32.0, 96.0, 50.0));
+        assert_eq!((two.data.as_slice(), two.anchor.cell), (&b"first"[..], CellRef::new(5, 1)));
+        assert_eq!((two.anchor.width, two.anchor.height), (64.0, 100.0));
+        let frame = crate::picture_frame(two).unwrap();
+        assert_eq!((frame.shown, frame.rotation), ([0.0, 0.25, 1.0, 1.0], 90.0));
+        assert!(one.id < two.id);
     }
 }
