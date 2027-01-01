@@ -196,7 +196,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     part.columns = build_craft_cols(sheet, digit, &sid);
     part.merges = sheet.merges.iter().filter(|m| !m.is_single()).copied().map(to_craft_range).collect();
 
-    let rows = build_craft_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
+    let rows = write_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
 
     let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
     push_fragment_kids(&mut part.root, &rules_frag);
@@ -233,7 +233,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     write_sheet_extensions(&mut ext_xml, sheet, &x14_cf, &slicers);
     push_fragment_kids(&mut part.root, &ext_xml);
 
-    let mut xml = spell_out_ranges(String::from_utf8(part.to_xml(&rows)).unwrap_or_default());
+    let mut xml = spell_out_ranges(String::from_utf8(part.to_xml(rows.outline().as_slice())).unwrap_or_default());
     if !notes_frag.is_empty() {
         let after_data = xml
             .find("</sheetData>")
@@ -247,7 +247,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             .unwrap_or(xml.len());
         xml.insert_str(pos, &notes_frag);
     }
-    (xml, rels)
+    (rows.placed_in(xml), rels)
 }
 
 /// `xml` with the ranges after its cells that name only rows or columns (`ref="1:5"`,
@@ -891,7 +891,63 @@ struct SheetCellData<'a> {
     dynamic: &'a BTreeMap<CellRef, RangeRef>,
 }
 
-fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> Vec<CraftRow> {
+/// How many cells are turned into XML at a time.
+const CELLS_AT_ONCE: usize = 8192;
+
+/// The rows of a sheet, already as XML. They are written a few at a time: the cells of a long sheet
+/// take many times more memory as [`CraftRow`]s than as text.
+#[derive(Default)]
+struct RowsXml {
+    xml: String,
+    any: bool,
+    /// The first row and column, and the last ones, that have a cell.
+    used: Option<(CraftCellRef, CraftCellRef)>,
+}
+
+impl RowsXml {
+    fn push(&mut self, rows: &[CraftRow]) {
+        if rows.is_empty() {
+            return;
+        }
+        self.any = true;
+        for at in rows.iter().flat_map(|r| &r.cells).map(|c| c.at) {
+            let (lo, hi) = self.used.unwrap_or((at, at));
+            self.used = Some((CraftCellRef::new(lo.row.min(at.row), lo.col.min(at.col)), CraftCellRef::new(hi.row.max(at.row), hi.col.max(at.col))));
+        }
+        let sheet = CraftSheetPart { root: craft_xml::El::new("worksheet"), ..Default::default() };
+        let xml = String::from_utf8(sheet.to_xml(rows)).unwrap_or_default();
+        self.xml.push_str(rows_within(&xml).and_then(|r| xml.get(r)).unwrap_or_default());
+    }
+
+    /// A row that reaches as far as these do, for a sheet to be written around them.
+    fn outline(&self) -> Vec<CraftRow> {
+        let corners = self.used.iter().flat_map(|(lo, hi)| [*lo, *hi]);
+        let cells = corners.map(|at| CraftCell { at, ..Default::default() }).collect();
+        self.any.then(|| CraftRow { cells, ..Default::default() }).into_iter().collect()
+    }
+
+    /// `sheet`, written around [`RowsXml::outline`], with the rows in its place.
+    fn placed_in(self, sheet: String) -> String {
+        let Some(place) = rows_within(&sheet).filter(|_| self.any) else { return sheet };
+        let (head, tail) = (sheet.get(..place.start).unwrap_or_default(), sheet.get(place.end..).unwrap_or_default());
+        // In the text there is: a long sheet is not held twice.
+        let mut xml = self.xml;
+        xml.reserve_exact(head.len() + tail.len());
+        xml.insert_str(0, head);
+        xml.push_str(tail);
+        xml
+    }
+}
+
+/// Where the rows of a sheet's XML are.
+fn rows_within(xml: &str) -> Option<std::ops::Range<usize>> {
+    const OPEN: &str = "<sheetData>";
+    let start = xml.find(OPEN)? + OPEN.len();
+    let end = start + xml.get(start..)?.find("</sheetData>")?;
+    Some(start..end)
+}
+
+fn write_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> RowsXml {
     let SheetCellData { workbook, index, sheet, overrides, extra, dynamic } = data;
     let mut keys: Vec<(CellRef, Option<&Cell>)> = Vec::with_capacity(sheet.cells.len());
     keys.extend(sheet.cells.iter().map(|(c, cell)| (c, Some(cell))));
@@ -902,7 +958,8 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
         all.extend(overrides.keys().copied());
         keys = all.into_iter().map(|c| (c, sheet.cells.get(c))).collect();
     }
-    let mut rows = Vec::new();
+    let mut written = RowsXml::default();
+    let (mut rows, mut waiting) = (Vec::new(), 0);
     let to_fit: Option<BTreeSet<u32>> = sheet.rows_to_fit.as_ref().map(|rows| rows.iter().copied().collect());
     let mut row_infos = sheet.rows.iter().peekable();
     let mut next = 0;
@@ -978,8 +1035,16 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
             cells: craft_cells,
             attrs: Vec::new(),
         });
+        // A row with nothing in it also takes its place.
+        waiting += cells.len() + 1;
+        if waiting >= CELLS_AT_ONCE {
+            written.push(&rows);
+            rows.clear();
+            waiting = 0;
+        }
     }
-    rows
+    written.push(&rows);
+    written
 }
 
 fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> CraftCell {
