@@ -174,6 +174,12 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             };
             sh.charts.iter_mut().for_each(fix_chart);
+            // The copy has no slicers of the file (`for_copy`), so it doesn't show them either.
+            if let Some(d) = sh.preserved.as_deref().and_then(|p| p.drawing.as_deref()) {
+                let slicer =
+                    |o: &gridcraft_model::KeptObject| !o.over && d.elements.get(o.element).is_some_and(|e| gridcraft_xlsx::shows_slicer(&e.xml));
+                sh.kept_objects.retain(|o| !slicer(o));
+            }
             sh.preserved = sh.preserved.and_then(|p| p.for_copy(&fix_chart, &fix)).map(Arc::new);
             for part in sh.kept_objects.iter_mut().flat_map(|o| &mut o.parts) {
                 if let gridcraft_model::GroupPart::Chart(ch) = part {

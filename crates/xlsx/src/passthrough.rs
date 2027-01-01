@@ -78,7 +78,7 @@ pub(crate) use edit::{edit, set};
 pub use read::{DrawingGroups, KeptKind, KeptReader, link_rels};
 pub use rebase::{SheetKept, rebase_links};
 pub(crate) use slicers::is_slicer_extension;
-pub use slicers::{TableIds, finish_slicers, slicers_left_out, write_slicers};
+pub use slicers::{TableIds, finish_slicers, shows_slicer, slicers_left_out, write_slicers};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
