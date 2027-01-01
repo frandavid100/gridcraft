@@ -1026,7 +1026,8 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
 /// Shifts what Insert/Delete Cells moves along with the cells: merged areas, conditional
 /// format, validation, table, filter and print-area ranges, notes, links and sparklines.
 pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
-    let map_cell = |c: CellRef| map_range(RangeRef::cell(c), e).map(|r| r.start);
+    // (A link over a whole row is one in each cell, and the last ones can go off the sheet.)
+    let map_cell = |c: CellRef| map_range(RangeRef::cell(c), e).map(|r| r.start).filter(CellRef::is_valid);
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m, e)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
         let before = std::mem::take(&mut cf.ranges);
@@ -1063,8 +1064,7 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
             None => sh.autofilter = None,
         }
     }
-    sh.cell_pictures =
-        std::mem::take(&mut sh.cell_pictures).into_iter().filter_map(|(c, v)| map_cell(c).filter(CellRef::is_valid).map(|c| (c, v))).collect();
+    sh.cell_pictures = std::mem::take(&mut sh.cell_pictures).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
     sh.comments = std::mem::take(&mut sh.comments).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
     sh.hyperlinks = std::mem::take(&mut sh.hyperlinks).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
     for sp in sh.sparklines.iter_mut() {

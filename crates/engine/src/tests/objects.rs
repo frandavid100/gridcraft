@@ -634,4 +634,8 @@ fn lines_inserted_before_links_and_plain_cells() {
     assert_eq!((style(&s, 4), style(&s, 5)), (Default::default(), bold));
     s.execute("home.insertColumns", json!({"cols": "A:A"})).unwrap();
     assert_eq!(s.doc().unwrap().wb.sheets[0].hyperlinks.keys().copied().collect::<Vec<_>>(), [CellRef::new(3, 2)]);
+    let end = CellRef::new(3, last);
+    std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb).sheet_mut(0).unwrap().hyperlinks.insert(end, link);
+    s.execute("home.insertCells", json!({"range": "B4", "shift": "right"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheets[0].hyperlinks.keys().copied().collect::<Vec<_>>(), [CellRef::new(3, 3)]);
 }
