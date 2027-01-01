@@ -140,11 +140,8 @@ fn from_book(at: Vec<(&'static str, String)>, book: Option<String>) -> Source {
     }
 }
 
-/// The sheet and the workbook that a VirtualPath says; no workbook when it is this one.
-fn place(text: &str) -> Option<(Option<String>, Option<String>)> {
-    if let Some(sheet) = text.strip_prefix('\u{2}') {
-        return Some(((!sheet.is_empty()).then(|| sheet.to_string()), None));
-    }
+/// The path that a VirtualPath says.
+pub(crate) fn path(text: &str) -> Option<String> {
     let mut path = String::new();
     let mut chars = text.strip_prefix('\u{1}').unwrap_or(text).chars();
     while let Some(c) = chars.next() {
@@ -159,10 +156,24 @@ fn place(text: &str) -> Option<(Option<String>, Option<String>)> {
             },
             '\u{2}' | '\u{3}' => path.push('\\'),
             '\u{4}' => path.push_str("..\\"),
+            // An address of the Web, after its length.
+            '\u{5}' => return chars.next().map(|_| chars.collect()),
+            // The folders Excel opens by itself and that of its add-ins, which only it knows.
+            '\u{6}'..='\u{8}' => {}
             c if c < ' ' => return None,
             c => path.push(c),
         }
     }
+    Some(path)
+}
+
+/// The sheet and the workbook that a VirtualPath says; no workbook when it is this one.
+fn place(text: &str) -> Option<(Option<String>, Option<String>)> {
+    if let Some(sheet) = text.strip_prefix('\u{2}') {
+        return Some(((!sheet.is_empty()).then(|| sheet.to_string()), None));
+    }
+    // The sheet and the workbook of an address of the Web are not told apart.
+    let path = path(text).filter(|_| !text.contains('\u{5}'))?;
     let file = path.rfind('\\').map_or(0, |i| i + 1);
     let (folder, rest) = path.split_at_checked(file)?;
     let (book, sheet) = match rest.strip_prefix('[').and_then(|r| r.rsplit_once(']')) {
@@ -173,8 +184,11 @@ fn place(text: &str) -> Option<(Option<String>, Option<String>)> {
 }
 
 /// A path as the target of a relationship.
-fn address(path: &str) -> String {
+pub(crate) fn address(path: &str) -> String {
     let mut out = String::new();
+    if path.contains("://") {
+        return path.replace(' ', "%20").replace('\\', "/");
+    }
     let absolute = path.starts_with("\\\\") || path.as_bytes().get(1) == Some(&b':');
     if absolute {
         out.push_str("file:///");

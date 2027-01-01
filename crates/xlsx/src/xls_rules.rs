@@ -380,9 +380,6 @@ fn donor(stream: &[u8], rules: &[(String, Vec<Rule12>)]) -> Option<Vec<u8>> {
 
 /// Adds the rules of each sheet, by its name, to `wb`, and counts those that can't be read.
 pub(crate) fn add(rules: Vec<(String, Vec<Rule12>)>, stream: &[u8], palette: &[u32], theme: &Theme, wb: &mut Workbook, report: &mut ReadReport) {
-    if rules.iter().all(|(_, r)| r.is_empty()) {
-        return;
-    }
     let read = donor(stream, &rules).and_then(|b| craft_xls::read(&b).ok()).map(|r| r.workbook.sheets).unwrap_or_default();
     let color = |p: Paint| match p {
         Paint::Auto => Color::Auto,

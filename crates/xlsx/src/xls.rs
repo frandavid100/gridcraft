@@ -82,7 +82,8 @@ fn warning(w: &x::Warning) -> String {
 
 /// [`read_xls_with`] with explicit limits.
 pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: FunctionInfo) -> Result<(Workbook, ReadReport), IoError> {
-    let read = x::read_with(bytes, limits).map_err(error)?;
+    let linked = crate::xls_links::read(bytes);
+    let read = x::read_with(linked.as_ref().map_or(bytes, |l| &l.bytes), limits).map_err(error)?;
     let mut book = read.workbook;
     let mut report = ReadReport::default();
     // What the second pass reads or counts (see `xls_more`) is not worth a warning here.
@@ -97,7 +98,9 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
                 | x::Warning::ConditionalFormatting12
         )
     };
-    for w in read.warnings.iter().filter(|w| !counted(w)) {
+    // The sheets of other workbooks, which are there only for their names.
+    let others = linked.as_ref().is_some_and(|l| !l.others);
+    for w in read.warnings.iter().filter(|w| !counted(w) && !(others && matches!(w, x::Warning::OtherSheet))) {
         report.warn(warning(w));
     }
 
@@ -132,7 +135,11 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
         wb.sheets.push(Arc::new(sheet));
     }
     report.leave(crate::LeftOut::Formulas, unparsed);
-    crate::xls_more::complete(bytes, &mut wb, &mut report);
+    let linked = linked.map(|l| {
+        crate::ods::links::store(&mut wb, l.books);
+        l.bytes
+    });
+    crate::xls_more::complete(bytes, linked.as_deref(), &mut wb, &mut report);
     wb.calc = calc_of(&book.calc, &mut report);
     wb.calc.precision_as_displayed = book.precision_as_displayed;
     // Some converters put control characters before a name, which no other format takes.

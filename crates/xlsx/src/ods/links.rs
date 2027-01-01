@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use gridcraft_core::Value;
-use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Workbook};
+use gridcraft_core::{CellRef, Value};
+use gridcraft_model::{PreservedPart, PreservedRel, PreservedXml, Workbook};
 
 use super::content::Table;
 use crate::xml::{esc, esc_attr};
@@ -29,35 +29,59 @@ pub(super) fn source_of(table: &Table) -> Option<(&str, &str)> {
 /// Adds the links to `documents`, numbered from 1 as the formulas refer to them. `sheets` are the
 /// sheets referred to, by document number, and `copies` the hidden tables.
 pub(super) fn add(wb: &mut Workbook, documents: &[String], sheets: &[(usize, String)], copies: &[Table]) {
-    if documents.is_empty() {
-        return;
-    }
     let saved: HashMap<(&str, &str), &Table> = copies.iter().filter_map(|t| source_of(t).map(|s| (s, t))).collect();
-    let mut p = Preserved::default();
-    let mut list = format!("<externalReferences xmlns:r=\"{NS_REL}\">");
-    for (i, document) in documents.iter().enumerate() {
-        let n = i + 1;
-        let used: Vec<&str> = sheets.iter().filter(|(d, _)| *d == n).map(|(_, s)| s.as_str()).collect();
-        let mut xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<externalLink xmlns=\"{NS_MAIN}\"><externalBook xmlns:r=\"{NS_REL}\" r:id=\"rId1\"><sheetNames>"
-        );
-        for s in &used {
-            let _ = write!(xml, "<sheetName val=\"{}\"/>", esc_attr(s));
-        }
-        xml.push_str("</sheetNames><sheetDataSet>");
+    let books = documents.iter().enumerate().map(|(i, document)| {
+        let used: Vec<&str> = sheets.iter().filter(|(d, _)| *d == i + 1).map(|(_, s)| s.as_str()).collect();
+        let mut data = String::new();
         for (i, s) in used.iter().enumerate() {
             match saved.get(&(document.as_str(), *s)) {
                 Some(t) => {
-                    let _ = write!(xml, "<sheetData sheetId=\"{i}\">");
-                    saved_cells(&mut xml, t);
-                    xml.push_str("</sheetData>");
+                    let _ = write!(data, "<sheetData sheetId=\"{i}\">");
+                    saved_cells(&mut data, t.sheet.cells.iter().map(|(at, c)| (at, &c.value)));
+                    data.push_str("</sheetData>");
                 }
                 None => {
-                    let _ = write!(xml, "<sheetData sheetId=\"{i}\" refreshError=\"1\"/>");
+                    let _ = write!(data, "<sheetData sheetId=\"{i}\" refreshError=\"1\"/>");
                 }
             }
         }
-        xml.push_str("</sheetDataSet></externalBook></externalLink>");
+        Book { target: document.clone(), sheets: used.into_iter().map(str::to_string).collect(), names: String::new(), data }
+    });
+    store(wb, books.collect());
+}
+
+/// Another workbook that formulas refer to.
+pub(crate) struct Book {
+    pub target: String,
+    pub sheets: Vec<String>,
+    /// Its names, as `definedName` elements, and its `sheetData` ones.
+    pub names: String,
+    pub data: String,
+}
+
+/// Gives the workbook the links formulas name by number, in order.
+pub(crate) fn store(wb: &mut Workbook, books: Vec<Book>) {
+    if books.is_empty() {
+        return;
+    }
+    let mut p = wb.preserved.take().map(Arc::unwrap_or_clone).unwrap_or_default();
+    let mut list = format!("<externalReferences xmlns:r=\"{NS_REL}\">");
+    for (i, book) in books.into_iter().enumerate() {
+        let n = i + 1;
+        let mut xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<externalLink xmlns=\"{NS_MAIN}\"><externalBook xmlns:r=\"{NS_REL}\" r:id=\"rId1\"><sheetNames>"
+        );
+        for s in &book.sheets {
+            let _ = write!(xml, "<sheetName val=\"{}\"/>", esc_attr(s));
+        }
+        xml.push_str("</sheetNames>");
+        if !book.names.is_empty() {
+            let _ = write!(xml, "<definedNames>{}</definedNames>", book.names);
+        }
+        if !book.data.is_empty() {
+            let _ = write!(xml, "<sheetDataSet>{}</sheetDataSet>", book.data);
+        }
+        xml.push_str("</externalBook></externalLink>");
         let name = format!("xl/externalLinks/externalLink{n}.xml");
         let id = format!("rIdLink{n}");
         let _ = write!(list, "<externalReference r:id=\"{id}\"/>");
@@ -66,7 +90,7 @@ pub(super) fn add(wb: &mut Workbook, documents: &[String], sheets: &[(usize, Str
             name,
             content_type: CONTENT_TYPE.into(),
             data: xml.into_bytes().into(),
-            rels: vec![PreservedRel { id: "rId1".into(), rel_type: format!("{NS_REL}/externalLinkPath"), target: document.clone(), external: true }],
+            rels: vec![PreservedRel { id: "rId1".into(), rel_type: format!("{NS_REL}/externalLinkPath"), target: book.target, external: true }],
             ..PreservedPart::default()
         });
     }
@@ -76,11 +100,11 @@ pub(super) fn add(wb: &mut Workbook, documents: &[String], sheets: &[(usize, Str
     wb.preserved = Some(Arc::new(p));
 }
 
-/// The rows of a hidden table, as an external link holds them.
-fn saved_cells(xml: &mut String, t: &Table) {
+/// The rows of a sheet of another document, as an external link holds them.
+pub(crate) fn saved_cells<'a>(xml: &mut String, cells: impl Iterator<Item = (CellRef, &'a Value)>) {
     let mut open = None;
-    for (at, c) in t.sheet.cells.iter().take(MAX_CELLS) {
-        let (kind, text) = match &c.value {
+    for (at, value) in cells.take(MAX_CELLS) {
+        let (kind, text) = match value {
             Value::Number(n) => ("", n.to_string()),
             Value::Text(s) => (" t=\"str\"", esc(s).to_string()),
             Value::Bool(b) => (" t=\"b\"", u8::from(*b).to_string()),
