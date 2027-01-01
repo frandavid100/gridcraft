@@ -1679,6 +1679,20 @@ fn numeric_empty_cell_caption_is_a_number() {
     assert_eq!(val(&s, &apples.a1()), Value::Number(0.0));
     edit_pt(&mut s, |p| p.empty_caption = Some("n/a".into()));
     assert_eq!(val(&s, &apples.a1()), Value::text("n/a"));
+    // Records whose values are all blank have nothing to show either.
+    s.execute("range.setValues", json!({"range": "Sheet1!A15", "values": [["South", "Apples", "1/1/2026", 1, ""]]})).unwrap();
+    s.execute("pivot.changeSource", json!({"source": "Sheet1!A1:E15"})).unwrap();
+    assert_eq!(val(&s, &apples.a1()), Value::text("n/a"));
+    // As a percentage it is 0%, as in Excel, and not the caption.
+    edit_pt(&mut s, |p| p.values[0].show_as = gridcraft_model::PivotShowAs::PercentOfRowTotal);
+    assert_eq!(val(&s, &apples.a1()), Value::Number(0.0));
+    // An error shows its own caption, when there is one ("For error values show").
+    s.execute("range.setValues", json!({"range": "Sheet1!E15", "values": [["=1/0"]]})).unwrap();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    edit_pt(&mut s, |p| p.values[0].show_as = gridcraft_model::PivotShowAs::Normal);
+    assert_eq!(val(&s, &apples.a1()), Value::Error(CellError::Div0));
+    edit_pt(&mut s, |p| p.error_caption = Some("-".into()));
+    assert_eq!(val(&s, &apples.a1()), Value::text("-"));
 }
 
 /// Saves the active workbook, applies `patch` to the first PivotTable part and reopens it.

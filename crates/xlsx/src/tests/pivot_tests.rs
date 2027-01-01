@@ -148,6 +148,7 @@ fn workbook() -> Workbook {
         data_caption: Some("Data".into()),
         grand_total_caption: Some("Days".into()),
         empty_caption: Some("0".into()),
+        error_caption: Some("n/a".into()),
         show_values_row: false,
         classic_layout: true,
         calculated_fields: vec![],

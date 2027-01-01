@@ -423,6 +423,18 @@ fn ratio(a: Value, b: Option<Value>) -> Value {
     }
 }
 
+/// Nothing, shown as a percentage of a total that has a value: 0%, as Excel shows it, and not the
+/// caption for empty cells.
+fn share_of_nothing(definition: &PivotValue, lookup: &ValueLookup<'_>, context: &ShowContext<'_>) -> Option<Value> {
+    let total = match definition.show_as {
+        PivotShowAs::PercentOfGrandTotal => lookup.get(&[], &[], context.value_index),
+        PivotShowAs::PercentOfColumnTotal => lookup.get(&[], context.col_path, context.value_index),
+        PivotShowAs::PercentOfRowTotal => lookup.get(context.row_path, &[], context.value_index),
+        PivotShowAs::Normal | PivotShowAs::RunningTotal | PivotShowAs::Rank => None,
+    };
+    total.filter(|total| matches!(total, Value::Number(n) if *n != 0.0)).map(|_| Value::Number(0.0))
+}
+
 /// What Running Total and Rank need from other cells, computed once per sibling set instead of
 /// once per displayed value (which rescanned the whole set every time).
 type ShowKey = (Vec<u32>, Vec<u32>, usize);
@@ -1015,17 +1027,13 @@ fn fill_line_values(
         let (Some(spec), Some(vi)) = (specs.get(*si), &line_vi) else { continue };
         let Some((_, vdef)) = vals.get(*vi) else { continue };
         let cp = spec.path.as_slice();
-        let Some(raw) = lookup.get(rp, cp, *vi) else {
-            // No records: blank, or the "For empty cells show" caption (a number when it
-            // reads as one, as Excel stores `missingCaption="0"`).
-            if let Some(c) = &pt.empty_caption {
-                let v = c.trim().parse::<f64>().ok().filter(|x| x.is_finite()).map(Value::number).unwrap_or_else(|| Value::text(c.as_str()));
-                let fmt = if matches!(v, Value::Number(_)) { data_fmt.get(*vi).cloned().flatten() } else { None };
-                g.set(r, l + j, v, ck, 0, fmt);
-            }
+        let context = ShowContext { row_path: rp, col_path: cp, value_index: *vi, level0, siblings, cache: show_cache };
+        let raw = lookup.get(rp, cp, *vi);
+        let nothing = raw.as_ref().is_none_or(Value::is_empty);
+        let Some(raw) = (if nothing { share_of_nothing(vdef, lookup, &context).or(raw) } else { raw }) else {
+            set_empty_caption(g, (r, l + j), ck, pt, data_fmt.get(*vi));
             continue;
         };
-        let context = ShowContext { row_path: rp, col_path: cp, value_index: *vi, level0, siblings, cache: show_cache };
         let shown = show_value(vdef, raw, lookup, &context);
         if data.len() >= MAX_INDEXED_CELLS {
             return Err(format!("A PivotTable report can have at most {MAX_INDEXED_CELLS} value cells."));
@@ -1047,9 +1055,30 @@ fn fill_line_values(
                 cells.insert((r, l + j));
             }
         }
-        g.set(r, l + j, shown, ck, 0, data_fmt.get(*vi).cloned().flatten());
+        if shown.is_empty() && pt.empty_caption.is_some() {
+            set_empty_caption(g, (r, l + j), ck, pt, data_fmt.get(*vi));
+        } else if let (Value::Error(_), Some(caption)) = (&shown, &pt.error_caption) {
+            set_caption(g, (r, l + j), ck, caption, data_fmt.get(*vi));
+        } else {
+            g.set(r, l + j, shown, ck, 0, data_fmt.get(*vi).cloned().flatten());
+        }
     }
     Ok(())
+}
+
+/// A value cell with nothing to show (no records, or only blank ones): blank, or the "For empty
+/// cells show" caption.
+fn set_empty_caption(g: &mut Grid, (r, c): (usize, usize), ck: CellKind, pt: &PivotTable, fmt: Option<&Option<String>>) {
+    if let Some(caption) = &pt.empty_caption {
+        set_caption(g, (r, c), ck, caption, fmt);
+    }
+}
+
+/// A caption in a value cell: a number when it reads as one, as Excel stores `missingCaption="0"`.
+fn set_caption(g: &mut Grid, (r, c): (usize, usize), ck: CellKind, caption: &str, fmt: Option<&Option<String>>) {
+    let number = caption.trim().parse::<f64>().ok().filter(|x| x.is_finite());
+    let fmt = number.and_then(|_| fmt.cloned().flatten());
+    g.set(r, c, number.map_or_else(|| Value::text(caption), Value::number), ck, 0, fmt);
 }
 
 fn item_refs(fields: &[&PivotField], items: &[FieldItems], path: &[u32]) -> Vec<PivotItemRef> {

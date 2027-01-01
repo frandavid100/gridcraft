@@ -815,6 +815,12 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     if let Some(c) = &pt.empty_caption {
         let _ = write!(s, " missingCaption=\"{}\"", esc_attr(c));
     }
+    if let Some(c) = &pt.error_caption {
+        s.push_str(" showError=\"1\"");
+        if !c.is_empty() {
+            let _ = write!(s, " errorCaption=\"{}\"", esc_attr(c));
+        }
+    }
     s.push_str(" updatedVersion=\"6\" minRefreshableVersion=\"3\" useAutoFormatting=\"1\" itemPrintTitles=\"1\" createdVersion=\"6\" indent=\"0\"");
     match pt.layout {
         PivotLayout::Compact => s.push_str(" outline=\"1\" outlineData=\"1\""),

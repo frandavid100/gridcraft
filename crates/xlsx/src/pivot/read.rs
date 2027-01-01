@@ -509,6 +509,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     pt.data_caption = caption("dataCaption").filter(|c| c != "Values");
     pt.grand_total_caption = caption("grandTotalCaption");
     pt.empty_caption = caption("missingCaption").filter(|_| x.flag("showMissing", true));
+    pt.error_caption = x.flag("showError", false).then(|| x.attr("errorCaption").unwrap_or_default().to_string());
     pt.show_values_row = !x14_ext(x, EXT_X14_TABLE).is_some_and(|e| e.flag("hideValuesRow", false));
     pt.classic_layout = x.flag("gridDropZones", false);
     if x.child("calculatedItems").is_some() || x.path(&["filters", "filter"]).is_some() {

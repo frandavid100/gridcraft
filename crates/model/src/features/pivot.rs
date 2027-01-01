@@ -224,6 +224,8 @@ pub struct PivotTable {
     pub grand_total_caption: Option<String>,
     /// Shown in value cells that summarize no records (For empty cells show); `None` = blank.
     pub empty_caption: Option<String>,
+    /// Shown in value cells that give an error (For error values show); `None` = the error itself.
+    pub error_caption: Option<String>,
     /// Show the Values row: a header row with `data_caption` above the value captions
     /// (Outline/Tabular, several values and no column field). Excel's default is on.
     pub show_values_row: bool,
@@ -284,6 +286,7 @@ impl PartialEq for PivotTable {
             data_caption,
             grand_total_caption,
             empty_caption,
+            error_caption,
             show_values_row,
             values_row,
             not_modelled,
@@ -317,6 +320,7 @@ impl PartialEq for PivotTable {
             && *data_caption == other.data_caption
             && *grand_total_caption == other.grand_total_caption
             && *empty_caption == other.empty_caption
+            && *error_caption == other.error_caption
             && *show_values_row == other.show_values_row
             && *values_row == other.values_row
             && *not_modelled == other.not_modelled
@@ -581,6 +585,7 @@ impl Default for PivotTable {
             data_caption: None,
             grand_total_caption: None,
             empty_caption: None,
+            error_caption: None,
             show_values_row: true,
             values_row: None,
             not_modelled: None,
@@ -660,6 +665,7 @@ mod pivot_lookup_tests {
             PivotTable { data_caption: caption(), ..base.clone() },
             PivotTable { grand_total_caption: caption(), ..base.clone() },
             PivotTable { empty_caption: caption(), ..base.clone() },
+            PivotTable { error_caption: caption(), ..base.clone() },
             PivotTable { show_values_row: false, ..base.clone() },
             PivotTable { classic_layout: true, ..base.clone() },
         ];
