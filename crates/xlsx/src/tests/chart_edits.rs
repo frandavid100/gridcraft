@@ -178,3 +178,48 @@ fn a_chart_with_other_prefixes_is_edited_too() {
     assert!(e.find(Local("barChart")).is_some_and(|b| b.name == "barChart"));
     assert!(e.find(Local("solidFill")).is_some_and(|b| b.name == "d:solidFill"));
 }
+
+/// Lines and the scatter series Excel combines with them, on the same axes.
+fn lines_and_scatter() -> String {
+    let data = |name: &str, row: usize| {
+        format!(
+            r#"<c:{name}><c:numRef><c:f>S!$B${row}:$F${row}</c:f><c:numCache><c:formatCode>0.0</c:formatCode></c:numCache></c:numRef></c:{name}>"#
+        )
+    };
+    chart()
+        .replace(r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>"#, r#"<c:lineChart><c:grouping val="standard"/>"#)
+        .replace(r#"<c:gapWidth val="42"/><c:overlap val="7"/>"#, r#"<c:marker val="1"/>"#)
+        .replace(r#"<c:invertIfNegative val="0"/>"#, "")
+        .replace(r#"<c:dLblPos val="inEnd"/>"#, "")
+        .replace("</c:barChart>", &format!(r#"</c:lineChart><c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/><c:ser><c:idx val="3"/><c:order val="3"/><c:tx><c:v>D</c:v></c:tx><c:spPr><a:ln w="25400"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="13"/></c:marker>{}</c:ser><c:axId val="11"/><c:axId val="22"/></c:scatterChart>"#, data("yVal", 9)))
+}
+
+#[test]
+fn a_scatter_series_among_lines_becomes_one_of_them() {
+    let (ch, e) = edited(&lines_and_scatter(), |c| {
+        assert_eq!(c.kind, ChartKind::Combo);
+        c.kind = ChartKind::Line;
+        c.series.iter_mut().for_each(|s| s.kind = None);
+    });
+    assert_eq!((ch.kind, ch.series_kinds()), (ChartKind::Line, vec![ChartKind::Line; 4]));
+    assert_eq!((count(&e, "lineChart"), count(&e, "scatterChart"), count(&e, "yVal"), count(&e, "val")), (1, 0, 0, 4));
+    assert_eq!(ch.series[3].values, "S!$B$9:$F$9");
+    assert_eq!(count(&e, "noFill"), 0, "the line can be seen without its markers");
+    for (name, was) in [("max", "500"), ("min", "5"), ("majorUnit", "25"), ("dispBlanksAs", "span")] {
+        assert_eq!(all(&e, name), [was], "{name}");
+    }
+}
+
+#[test]
+fn scatter_series_stay_in_a_combination_chart() {
+    let (ch, e) = edited(&lines_and_scatter(), |c| {
+        c.series[0].color = Some(Color::rgb(1, 2, 3));
+        let mut new = c.series[3].clone();
+        new.values = "S!$B$12:$F$12".into();
+        c.series.push(new);
+    });
+    assert_eq!(ch.series.len(), 5);
+    assert_eq!((count(&e, "scatterChart"), count(&e, "lineChart")), (1, 1));
+    let scatter = e.find(Local("scatterChart")).unwrap();
+    assert_eq!((count(scatter, "val"), count(scatter, "ser"), count(scatter, "yVal")), (0, 2, 2));
+}

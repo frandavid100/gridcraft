@@ -645,16 +645,46 @@ impl Edit<'_> {
                 self.forget_entries(&was);
             }
         }
+        // The scatter groups of a combination chart, whose series the model has as lines: they stay
+        // while it is one. Lines on their own are of another group.
+        let plot = self.root.child(Local("chart"))?.child(Local("plotArea"))?;
+        let scatter = |g: usize| matches!(plot.children.get(g), Some(Node::El(e)) if e.is(Local("scatterChart")));
+        let hidden: Vec<bool> = places.iter().zip(&self.from).map(|((g, _), from)| scatter(*g) && !is_xy(*from)).collect();
         // Whether every series stays in a group like the one it was in.
         let stays = |j: usize, i: usize| {
             let secondary = |c: &Chart, i: usize| c.series.get(i).is_some_and(|s| s.secondary);
-            same_group(self.from[i], self.to[j]) && secondary(old, i) == secondary(new, j)
+            let drawn = if hidden[i] { new.kind == ChartKind::Combo } else { true };
+            drawn && same_group(self.from[i], self.to[j]) && secondary(old, i) == secondary(new, j)
         };
         // The group of each one: a new one goes with the last one like it.
         let mut groups = vec![];
         for (j, i) in was.iter().enumerate() {
             let like = i.filter(|i| stays(j, *i)).or_else(|| if i.is_some() { None } else { (0..old.series.len()).rev().find(|i| stays(j, *i)) });
             groups.push(like.and_then(|i| places.get(i)).map(|(g, _)| *g));
+        }
+        // A new line that goes with the scatter series is written as they are.
+        for (((e, was), _), kind) in done.iter_mut().zip(&groups).zip(&self.to).filter(|((_, g), _)| g.is_some_and(scatter)) {
+            if was.is_none() && !is_xy(*kind) {
+                if *kind == ChartKind::LineMarkers {
+                    // The ones with only markers are the ones without a line.
+                    let Names { chart, drawing } = &self.names;
+                    if e.child(Local("spPr")).is_none() {
+                        put(e, El::new(format!("{chart}spPr")), SERIES);
+                    }
+                    let sp = e.child_mut(Local("spPr"))?;
+                    if sp.child(Local("ln")).is_none() {
+                        put(sp, El::new(format!("{drawing}ln")), SHAPE);
+                    }
+                    let ln = sp.child_mut(Local("ln"))?;
+                    remove(ln, &FILLS);
+                    add(ln, El::new(format!("{drawing}noFill")), LINE);
+                }
+                for (from, to) in [("cat", "xVal"), ("val", "yVal")] {
+                    if let Some(data) = e.child_mut(Local(from)) {
+                        data.name = format!("{}{to}", self.names.chart);
+                    }
+                }
+            }
         }
         // A stock group holds 3 or 4 series.
         let stock = self.to.contains(&ChartKind::Stock) && !(3..=4).contains(&new.series.len());
@@ -876,6 +906,10 @@ impl Edit<'_> {
                 let line = e.child(Local("spPr")).and_then(|s| s.child(Local("ln")));
                 if color.is_some() && line.is_none_or(|l| !["solidFill", "gradFill", "pattFill"].iter().any(|f| l.child(Local(f)).is_some())) {
                     self.paint(e, color, kind);
+                }
+                // Without markers nor line there would be nothing to see.
+                if let Some(ln) = e.child_mut(Local("spPr")).and_then(|sp| sp.child_mut(Local("ln"))) {
+                    remove(ln, &["noFill"]);
                 }
             }
             ScatterLines => {
