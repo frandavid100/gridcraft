@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, Color, Font, Shape, Sheet, Stacked, Underline};
+use gridcraft_model::{
+    Anchor, AnchorMode, CONTROL_MAX, Color, ControlKind, Font, FormControl, KeptControl, KeptControlKind, KeptObject, Shape, ShapeTextAlign, Sheet,
+    Stacked, Underline,
+};
 
 use crate::drawing::{Keeper, shape_of};
 use crate::tables::EMU_PER_PX;
@@ -32,13 +35,39 @@ pub(crate) struct Text {
     pub flags: u16,
 }
 
+/// What an object says of a form control.
+#[derive(Debug, Default)]
+pub(crate) struct Control {
+    pub locked: bool,
+    pub print: bool,
+    /// The cell with its value and the cells with its entries, as reference text.
+    pub link: Option<String>,
+    pub items: Option<String>,
+    /// Checked or not, or the number of the entry chosen.
+    pub state: u16,
+    /// The first option button of its group.
+    pub first: bool,
+    /// Its value, the least and the most, and how much an arrow and the track change it.
+    pub numbers: [u32; 5],
+    pub horizontal: bool,
+}
+
+/// How much of a drawing could not be read.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Lost {
+    pub shapes: u32,
+    pub controls: u32,
+}
+
 /// The drawing of a sheet, with the records that complete its shapes by where they stand in it.
 #[derive(Debug, Default)]
 pub(crate) struct Drawing {
     pub records: Vec<u8>,
-    /// Each object's kind, and how many are shapes.
+    /// Each object's kind, and how many are shapes and form controls.
     pub objects: HashMap<usize, u16>,
-    pub shapes: u32,
+    pub holds: Lost,
+    /// The controls that can be read.
+    pub controls: HashMap<usize, Control>,
     pub texts: HashMap<usize, Text>,
 }
 
@@ -46,7 +75,8 @@ impl Drawing {
     /// An object of this kind comes after what there is of the drawing.
     pub fn object(&mut self, kind: u16) {
         self.objects.insert(self.records.len(), kind);
-        self.shapes += u32::from(is_shape(kind));
+        self.holds.shapes += u32::from(is_shape(kind));
+        self.holds.controls += u32::from(matches!(kind, 0x07 | 0x0B..=0x14));
     }
 
     pub fn add(&mut self, parts: &[&[u8]]) {
@@ -70,6 +100,13 @@ impl Drawing {
 pub(crate) struct Look<'a> {
     pub fonts: &'a [Font],
     pub palette: &'a [u32],
+}
+
+impl Look<'_> {
+    /// The font 4 is never written, so those after it are one before.
+    fn font(&self, number: u16) -> Option<&Font> {
+        self.fonts.get(usize::from(if number > 4 { number - 1 } else { number }))
+    }
 }
 
 /// A box, in pixels of the sheet or in the units of a group.
@@ -104,6 +141,8 @@ struct Found<'a> {
     /// The properties: a value, or the bytes some have after the list.
     values: HashMap<u16, u32>,
     bytes: HashMap<u16, &'a [u8]>,
+    /// Whether it stays where it is when its cells move, and as it is when they change size.
+    fixed: u16,
     /// The cells it is on, or its box in its group.
     cells: Option<[u16; 8]>,
     /// Its corners over a chart, in four thousandths of it.
@@ -161,6 +200,7 @@ fn found<'a>(body: &'a [u8], at: usize, d: &'a Drawing) -> Found<'a> {
                 let mut v = [0u16; 8];
                 let all = v.iter_mut().enumerate().all(|(i, slot)| u16_at(body, 2 + i * 2).map(|n| *slot = n).is_some());
                 f.cells = all.then_some(v);
+                f.fixed = u16_at(body, 0).unwrap_or(0);
                 f.over = (body.len() == 18).then(|| [2, 6, 10, 14].map(|at| u32_at(body, at).map_or(0, |v| v as i32)));
             }
             0xF011 => {
@@ -227,13 +267,16 @@ fn clean(text: &str) -> String {
 }
 
 /// Puts the shapes of `d` in the sheet, and its objects in their order. Gives how many shapes
-/// could not be read, and its charts: the place of their object in the drawing, the id each has got
+/// and controls could not be read, and its charts: the place of their object in the drawing, the id each has got
 /// and where it goes. `next` is the last object id taken.
-pub(crate) fn read(d: &Drawing, look: &Look<'_>, sheet: &mut Sheet, next: &mut u32) -> (u32, Vec<(usize, u32, Anchor)>) {
+pub(crate) fn read(d: &Drawing, look: &Look<'_>, sheet: &mut Sheet, next: &mut u32) -> (Lost, Vec<(usize, u32, Anchor)>) {
     let mut reader = Reader { d, look, sheet, next, left: MAX_SHAPES, order: vec![], charts: vec![], chart: None, drawn: vec![] };
     reader.level(&d.records, 0, None, 0);
     let Reader { order, charts, .. } = reader;
-    let lost = d.shapes.saturating_sub(sheet.shapes.len() as u32);
+    let lost = Lost {
+        shapes: d.holds.shapes.saturating_sub(sheet.shapes.len() as u32),
+        controls: d.holds.controls.saturating_sub((sheet.controls.len() + sheet.kept_objects.len()) as u32),
+    };
     // An image that isn't in the list goes above, so with one the list says nothing sure.
     if sheet.images.iter().all(|i| order.contains(&i.id)) && !order.is_sorted() {
         sheet.stacking = order.into_iter().map(Stacked::Object).collect();
@@ -342,7 +385,15 @@ impl Reader<'_> {
         {
             *self.next += 1;
             self.order.push(*self.next);
-            self.charts.push((at, *self.next, self.anchor(area)));
+            self.charts.push((at, *self.next, self.anchor(&f, area)));
+        }
+        if self.chart.is_none()
+            && self.left > 0
+            && let Some(c) = f.object_at.and_then(|at| self.d.controls.get(&at))
+            && !f.flag(0x03BF, 0x02, false)
+            && let Some(area) = self.place(&f, group)
+        {
+            self.control(&f, c, self.anchor(&f, area));
         }
         if !f.object.is_some_and(is_shape) {
             return;
@@ -365,7 +416,85 @@ impl Reader<'_> {
         self.sheet.shapes.push(Shape { id: *self.next, ..shape });
     }
 
-    fn anchor(&self, area: Area) -> Anchor {
+    /// Puts a form control in the sheet, if it is one that can be shown.
+    fn control(&mut self, f: &Found<'_>, c: &Control, anchor: Anchor) {
+        let text = f.text.map(|t| clean(&t.text).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let text: String = text.chars().take(1_024).collect();
+        let whole = |kind| FormControl {
+            kind,
+            anchor,
+            name: f.string(0x0380).unwrap_or_default().chars().take(255).collect(),
+            link: c.link.clone(),
+            print: c.print,
+            locked: c.locked,
+            ..FormControl::default()
+        };
+        let control = match f.object {
+            Some(0x07) => FormControl { text, ..whole(ControlKind::Button) },
+            Some(kind @ (0x10 | 0x11)) => {
+                let [value, min, max, step, page] = c.numbers;
+                if min >= max || max > CONTROL_MAX {
+                    return;
+                }
+                let step = step.clamp(1, max - min);
+                let slider = FormControl {
+                    min,
+                    max,
+                    step,
+                    page: page.max(step),
+                    horizontal: kind == 0x10 || c.horizontal,
+                    ..whole(if kind == 0x10 { ControlKind::Spin } else { ControlKind::Slider })
+                };
+                FormControl { value: slider.snap(f64::from(value)), ..slider }
+            }
+            Some(kind) => {
+                let kind = match kind {
+                    0x0B => KeptControlKind::CheckBox,
+                    0x0C => KeptControlKind::Radio,
+                    0x0E => KeptControlKind::Label,
+                    0x12 => KeptControlKind::List,
+                    0x13 => KeptControlKind::GroupBox,
+                    0x14 => KeptControlKind::DropDown,
+                    _ => return,
+                };
+                let font = f.text.and_then(|t| self.look.font(t.runs.first()?.1));
+                let control = KeptControl {
+                    kind,
+                    text,
+                    font: font.map(|f| f.name.to_string()).filter(|n| !n.is_empty()),
+                    size: font.map_or(8.0, |f| f.size as f32),
+                    color: font.map(|f| f.color).filter(|c| matches!(c, Color::Rgb(_))),
+                    align: match f.text.map(|t| t.flags >> 1 & 7) {
+                        Some(2) => ShapeTextAlign::Center,
+                        Some(3) => ShapeTextAlign::Right,
+                        _ => ShapeTextAlign::Left,
+                    },
+                    link: c.link.clone(),
+                    items: c.items.clone(),
+                    state: c.state.into(),
+                    top: if matches!(kind, KeptControlKind::List | KeptControlKind::DropDown) { c.numbers[0] } else { 0 },
+                    first: c.first,
+                };
+                self.left -= 1;
+                self.sheet.kept_objects.push(KeptObject {
+                    element: KeptObject::NEW,
+                    anchor,
+                    read: anchor,
+                    parts: vec![],
+                    over: true,
+                    print: c.print,
+                    control: Some(Box::new(control)),
+                });
+                return;
+            }
+            None => return,
+        };
+        self.left -= 1;
+        *self.next += 1;
+        self.sheet.controls.push(FormControl { id: *self.next, ..control });
+    }
+
+    fn anchor(&self, f: &Found<'_>, area: Area) -> Anchor {
         // Where it starts, for one that a flip of its group turned inside out.
         let (x, y) = (area.x.min(area.x + area.w).max(0.0), area.y.min(area.y + area.h).max(0.0));
         let (col, row) = (self.sheet.col_at(x), self.sheet.row_at(y));
@@ -375,7 +504,11 @@ impl Reader<'_> {
             dy: (y - self.sheet.row_top(row)) as f32,
             width: area.w.abs().min(1e7) as f32,
             height: area.h.abs().min(1e7) as f32,
-            mode: AnchorMode::MoveAndSize,
+            mode: match f.fixed & 3 {
+                0 => AnchorMode::MoveAndSize,
+                2 => AnchorMode::MoveOnly,
+                _ => AnchorMode::Absolute,
+            },
         }
     }
 
@@ -388,7 +521,7 @@ impl Reader<'_> {
     }
 
     fn made(&self, f: &Found<'_>, area: Area) -> Option<Shape> {
-        let (xml, anchor) = (self.xml(f, area)?, self.anchor(area));
+        let (xml, anchor) = (self.xml(f, area)?, self.anchor(f, area));
         let object = shape_of(&xml, anchor)?;
         Some(Shape { source: Keeper::made(&xml, &object), ..object })
     }
@@ -662,9 +795,7 @@ fn written(s: &mut String, t: &Text, f: &Found<'_>, look: &Look<'_>) {
     for (i, (at, font)) in starts.iter().enumerate() {
         let to = starts.get(i + 1).map_or(units.len(), |(next, _)| *next);
         let part = String::from_utf16_lossy(units.get(*at..to).unwrap_or_default()).replace("\r\n", "\n").replace('\r', "\n");
-        // The font 4 is never written, so those after it are one before.
-        let font = look.fonts.get(usize::from(if *font > 4 { *font - 1 } else { *font }));
-        let look = font.map(run).unwrap_or_else(|| "<a:rPr lang=\"en-US\"/>".into());
+        let look = look.font(*font).map(run).unwrap_or_else(|| "<a:rPr lang=\"en-US\"/>".into());
         for (n, line) in clean(&part).split('\n').enumerate() {
             if n > 0 {
                 s.push_str(&format!("</a:p><a:p><a:pPr algn=\"{align}\"/>"));
@@ -1026,7 +1157,7 @@ mod tests {
             let mut sheet = Sheet::new("Sheet1");
             let fonts = [Font { bold: true, ..Font::default() }, Font { name: "Arial".into(), color: Color::Rgb(0xFF), ..Font::default() }];
             let (lost, _) = read(&self.0, &Look { fonts: &fonts, palette: &[0, 0, 0xFF_0000] }, &mut sheet, &mut 7);
-            (sheet, lost)
+            (sheet, lost.shapes)
         }
     }
 

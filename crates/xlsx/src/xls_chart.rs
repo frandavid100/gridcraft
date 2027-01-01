@@ -170,6 +170,19 @@ impl Refs {
         (first == last && *self.own.get(usize::from(book))?).then(|| self.sheets.get(usize::from(first)).map(String::as_str)).flatten()
     }
 
+    /// The cells, or the name, that the tokens of an object of `sheet` refer to, which may be cells
+    /// of its own sheet.
+    pub fn of_object(&self, tokens: &[u8], sheet: &str) -> Option<String> {
+        let word = |at: usize| Some(u16::from_le_bytes([*tokens.get(at)?, *tokens.get(at + 1)?]));
+        let (first, last) = match (tokens.first()? & 0x1F | 0x20, tokens.len()) {
+            (0x24, 5) => (cell(word(1)?, word(3)?), None),
+            (0x25, 9) => (cell(word(1)?, word(5)?), Some(cell(word(3)?, word(7)?))),
+            _ => return self.formula(tokens),
+        };
+        let end = last.filter(|last| *last != first).map(|last| format!(":{last}")).unwrap_or_default();
+        Some(format!("{}!{first}{end}", gridcraft_formula::quote_sheet(sheet)))
+    }
+
     /// The cells, or the name, that the tokens of a formula refer to. `None` for anything else, as
     /// the cells of another workbook.
     fn formula(&self, tokens: &[u8]) -> Option<String> {

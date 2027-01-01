@@ -14,7 +14,7 @@ use gridcraft_model::{
 };
 
 use crate::xls_chart::{At, Book, Refs, Tree};
-use crate::xls_shapes::{Drawing, Look, Text};
+use crate::xls_shapes::{Control, Drawing, Look, Text};
 use crate::{LeftOut, ReadReport};
 
 /// The stream `craft-xls` accepts at most.
@@ -658,7 +658,7 @@ fn record(id: u16, d: &mut Data<'_>, g: &Globals, sheet: &mut Sheet, f: &mut Fou
         0x087A => report.leave(LeftOut::ConditionalFormats, 1),
         0x00B0 => report.leave(LeftOut::PivotTables, 1),
         0x005D => {
-            let _ = object(d, f, report);
+            let _ = object(d, f, &g.refs, &sheet.name);
             f.drawing.go_on(d.parts.get(1..)?);
         }
         _ => {}
@@ -905,27 +905,79 @@ fn moniker(d: &mut Data<'_>) -> Option<String> {
 }
 
 /// An Obj record: what kind of object the last shape of the drawing is.
-fn object(d: &mut Data<'_>, f: &mut Found, report: &mut ReadReport) -> Option<()> {
+fn object(d: &mut Data<'_>, f: &mut Found, refs: &Refs, sheet: &str) -> Option<()> {
     if (d.u16()?, d.u16()?) != (0x15, 0x12) {
         return None;
     }
     let kind = d.u16()?;
     d.u16()?;
+    let flags = d.u16()?;
     // The button of a filter or of a list of allowed values.
-    if d.u16()? & 0x0100 != 0 {
+    if flags & 0x0100 != 0 {
         return None;
     }
+    f.pictures += u32::from(kind == 0x08);
+    if let Some(control) = d.parts.first().and_then(|all| control(kind, flags, all.get(22..)?, refs, sheet)) {
+        f.drawing.controls.insert(f.drawing.records.len(), control);
+    }
     f.drawing.object(kind);
-    let what = match kind {
-        0x08 => {
-            f.pictures += 1;
-            return None;
-        }
-        0x07 | 0x0B..=0x14 => LeftOut::Controls,
-        _ => return None,
-    };
-    report.leave(what, 1);
     Some(())
+}
+
+/// What the parts of an Obj record after its first say of a form control ([MS-XLS] 2.4.181).
+/// `None` for another object, and for a control with something that would be lost.
+fn control(kind: u16, flags: u16, parts: &[u8], refs: &Refs, sheet: &str) -> Option<Control> {
+    if !matches!(kind, 0x07 | 0x0B | 0x0C | 0x0E | 0x10..=0x14) {
+        return None;
+    }
+    // A formula: its length, four unused bytes and the tokens. Cells that are gone are no cells.
+    let cells = |formula: &[u8]| {
+        let mut d = Data::new(vec![formula]);
+        let n = usize::from(d.u16()? & 0x7FFF);
+        let tokens = formula.get(6..6 + n)?;
+        match tokens.first()? & 0x1F | 0x20 {
+            0x2A | 0x2B | 0x3C | 0x3D => Some(None),
+            _ => refs.of_object(tokens, sheet).map(Some),
+        }
+    };
+    let mut c = Control { locked: flags & 0x01 != 0, print: flags & 0x10 != 0, ..Control::default() };
+    let mut d = Data::new(vec![parts]);
+    while let (Some(id), Some(size)) = (d.u16(), d.u16()) {
+        let body = parts.get(d.at..)?;
+        let mut part = Data::new(vec![body]);
+        match id {
+            0x00 => break,
+            // The numbers of a slider, a spin button or a list.
+            0x0C => {
+                part.skip(4)?;
+                for n in &mut c.numbers {
+                    *n = u32::try_from(part.u16()? as i16).unwrap_or(0);
+                }
+                c.horizontal = part.u16()? != 0;
+            }
+            0x0E | 0x14 if size > 0 => c.link = cells(body)?,
+            0x11 => {
+                part.skip(2)?;
+                c.first = part.u16()? != 0;
+            }
+            0x12 => c.state = part.u16()?,
+            // A list, the last part, whose size says something else.
+            0x13 => {
+                let n = usize::from(part.u16()?);
+                if n > 0 {
+                    c.items = cells(body.get(2..)?)?;
+                    part.skip(n)?;
+                }
+                part.skip(2)?;
+                c.state = part.u16()?;
+                // With entries of its own, or several chosen.
+                return (part.u16()? & 0x32 == 0).then_some(c);
+            }
+            _ => {}
+        }
+        d.skip(size.into())?;
+    }
+    Some(c)
 }
 
 /// A TxO record: the text of a shape. Its first part says how long it is, the next one is the text
@@ -1062,7 +1114,8 @@ fn finish(mut f: Found, g: &Globals, next: &mut u32, sheet: &mut Sheet, report: 
     }
     let look = Look { fonts: &g.fonts, palette: &g.palette };
     let (lost, charts) = crate::xls_shapes::read(&f.drawing, &look, sheet, next);
-    report.leave(LeftOut::Shapes, lost);
+    report.leave(LeftOut::Shapes, lost.shapes);
+    report.leave(LeftOut::Controls, lost.controls);
     charts
 }
 
