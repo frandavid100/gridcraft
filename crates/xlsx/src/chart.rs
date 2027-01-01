@@ -480,6 +480,15 @@ fn parse_chart_style(val: &str) -> Option<u32> {
     val.trim().parse::<u32>().ok().filter(|s| (1..=48).contains(s))
 }
 
+/// The style of a chart's root. Excel can wrap it in `mc:AlternateContent`, whose `c14` choice
+/// has other numbers.
+pub(crate) fn style_of(root: &El) -> Option<u32> {
+    root.child_val("style").and_then(parse_chart_style).or_else(|| {
+        let mut others = root.kids("AlternateContent").filter_map(|wrapper| wrapper.child("Fallback"));
+        others.find_map(|fallback| fallback.child_val("style").and_then(parse_chart_style))
+    })
+}
+
 fn group_kind(g: &El) -> Option<ChartKind> {
     let grouping = g.child_val("grouping").unwrap_or("standard");
     let stacked = grouping == "stacked";
@@ -815,18 +824,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             outline: t.outline,
         }),
         gridlines: dc.gridlines,
-        // Excel can wrap the legacy chart style in mc:AlternateContent.
-        // The c14 Choice uses different IDs, so read the c:style Fallback.
-        style: root
-            .and_then(|r| {
-                r.child_val("style").and_then(parse_chart_style).or_else(|| {
-                    r.kids("AlternateContent")
-                        .filter_map(|wrapper| wrapper.child("Fallback"))
-                        .find_map(|fallback| fallback.child_val("style").and_then(parse_chart_style))
-                })
-            })
-            .or_else(|| (1..=48).contains(&dc.style).then_some(dc.style))
-            .unwrap_or(Chart::DEFAULT_STYLE),
+        style: root.and_then(style_of).or_else(|| (1..=48).contains(&dc.style).then_some(dc.style)).unwrap_or(Chart::DEFAULT_STYLE),
         hole_size,
         first_slice_angle: dc.first_slice_angle,
         pie_labels: root.map(read_pie_labels).unwrap_or_default(),

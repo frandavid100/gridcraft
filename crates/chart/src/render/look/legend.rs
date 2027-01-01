@@ -56,7 +56,7 @@ pub(super) fn key(data: &ChartData, look: &ChartLook, i: usize, point: Option<us
     let (s, own) = (data.series.get(i)?, look.series.get(i)?);
     let group = look.groups.iter().find(|g| g.series.contains(&i))?;
     Some(match group.kind {
-        GroupKind::Line | GroupKind::Scatter => {
+        GroupKind::Line | GroupKind::Scatter | GroupKind::Radar => {
             let bare = group.kind == GroupKind::Scatter && s.kind == crate::ChartKind::Scatter && !matches!(own.area.line.paint, Paint::Color(_));
             let line = stroke(&own.area.line, Some(s.color), 3.0).filter(|_| !bare);
             Key::Line { line, dash: own.area.line.dash, marker: own.marker, color: s.color }

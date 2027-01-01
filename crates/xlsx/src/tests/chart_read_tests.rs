@@ -452,3 +452,20 @@ fn a_deleted_automatic_title_stays_deleted() {
     let auto = read(&chart_xml(false, &pie, ""));
     assert_eq!(read(&crate::chart::write_chart(&wb, 0, &auto, "")).title, None);
 }
+
+#[test]
+fn the_last_styles_are_dark() {
+    use gridcraft_model::chart_look::Paint;
+    let look = |style: &str, own: &str| {
+        let plot = format!("<c:barChart>{}</c:barChart>", ser("", "", &num_cache("A!$B$1:$B$2", 2, &[(0, "1"), (1, "2")])));
+        let xml = chart_xml(false, &plot, "")
+            .replacen("<c:chart>", &format!("{style}<c:chart>"), 1)
+            .replace("</c:chartSpace>", &format!("{own}</c:chartSpace>"));
+        let look = crate::chart_look::read(&crate::xml::parse(xml.as_bytes()).unwrap(), 1, &Workbook::new().theme).unwrap();
+        (look.area.fill, look.title.text.color)
+    };
+    assert_eq!(look("<c:style val=\"42\"/>", ""), (Paint::Color([0, 0, 0, 255]), [255; 4]));
+    assert_eq!(look("<c:style val=\"2\"/>", ""), (Paint::Auto, [0, 0, 0, 255]));
+    let white = r#"<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></c:spPr>"#;
+    assert_eq!(look("<c:style val=\"42\"/>", white).0, Paint::Color([255; 4]));
+}

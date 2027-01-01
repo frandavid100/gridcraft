@@ -14,6 +14,7 @@ mod legend;
 mod pie;
 mod plot;
 mod points;
+mod radar;
 mod scale;
 
 /// The grey Excel gives to lines without a color of their own.
@@ -59,6 +60,8 @@ pub fn render_look(chart: &Chart, data: &ChartData, look: &ChartLook, more: &Loo
         let round = |k: GroupKind| matches!(k, GroupKind::Pie | GroupKind::Doughnut);
         if look.groups.iter().any(|g| round(g.kind)) {
             pie::draw(&mut ctx, chart, data, look, whole, area);
+        } else if look.groups.iter().any(|g| matches!(g.kind, GroupKind::Radar | GroupKind::RadarFilled)) {
+            radar::draw(&mut ctx, data, look, whole, area);
         } else {
             plot::draw(&mut ctx, chart, data, (look, more), whole, area);
         }

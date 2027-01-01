@@ -129,3 +129,26 @@ fn dashes_follow_the_line_round_its_corners() {
     segment(&mut ctx, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], (RED, 1.0), &[4.0, 3.0]);
     assert_eq!(lines(&ctx.out), [vec![[0.0, 0.0], [4.0, 0.0]], vec![[7.0, 0.0], [10.0, 0.0], [10.0, 1.0]], vec![[10.0, 4.0], [10.0, 8.0]]]);
 }
+
+#[test]
+fn radars_go_around_as_their_file_says() {
+    let own = |kind| {
+        let mut l = look(group(kind, 1));
+        l.axes[0].val.grid = Some(LineLook { paint: Paint::Color(BLUE), ..Default::default() });
+        l
+    };
+    let data = || vec![series(&[Some(10.0), Some(5.0), None, Some(5.0)], RED)];
+    let red = |prims: &[Prim]| -> Vec<Vec<[f32; 2]>> {
+        let of = |p: &Prim| if let Prim::Line { pts, color: RED, .. } = p { Some(pts.iter().map(|p| p.map(f32::round)).collect()) } else { None };
+        prims.iter().filter_map(of).collect()
+    };
+    // Up, right, a missing value below, and left: the line is broken there and goes back to the top.
+    let drawn = draw(&own(GroupKind::Radar), data());
+    assert_eq!(red(&drawn), [vec![[100.0, 10.0], [120.0, 50.0]], vec![[80.0, 50.0], [100.0, 10.0]]]);
+    assert_eq!(drawn.iter().filter(|p| matches!(p, Prim::Line { color: BLUE, .. })).count(), 2, "a ring for 5 and another for 10");
+    let joined = ChartLook { blanks: Blanks::Span, ..own(GroupKind::Radar) };
+    assert_eq!(red(&draw(&joined, data())), [vec![[100.0, 10.0], [120.0, 50.0], [80.0, 50.0], [100.0, 10.0]]]);
+    let filled = draw(&own(GroupKind::RadarFilled), data());
+    let area = filled.iter().find_map(|p| if let Prim::Polygon { pts, fill: RED, .. } = p { Some(pts.len()) } else { None });
+    assert_eq!(area, Some(4), "a missing value is at the centre");
+}

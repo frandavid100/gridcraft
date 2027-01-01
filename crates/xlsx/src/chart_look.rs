@@ -90,7 +90,11 @@ pub(crate) fn read(root: &El, count: usize, theme: &Theme) -> Option<ChartLook> 
     let chart = root.child("chart")?;
     let plot = chart.child("plotArea")?;
     // Charts of the first version with styles have bold titles.
-    let base = root.child("txPr").map_or(TextLook::default(), |t| r.properties(t, TextLook::default()));
+    // The last eight styles of Excel 2007 are dark, where the file doesn't say another color.
+    let dark = crate::chart::style_of(root).is_some_and(|s| s > 40);
+    let shade = |index: u8, tint: i16| gridcraft_model::Color::Theme(index, tint).resolve(theme).map(|[r, g, b]| [r, g, b, 255]);
+    let plain = TextLook { color: shade(0, 0).filter(|_| dark).unwrap_or([0, 0, 0, 255]), ..TextLook::default() };
+    let base = root.child("txPr").map_or(plain, |t| r.properties(t, plain));
     let own_size = root.child("txPr").is_some_and(|t| first(t, "defRPr", 0).is_some_and(|p| p.attr("sz").is_some()));
     let title_size = if own_size { base.size * 1.2 } else { 18.0 * PX_PER_PT };
     let mut look = ChartLook {
@@ -114,6 +118,11 @@ pub(crate) fn read(root: &El, count: usize, theme: &Theme) -> Option<ChartLook> 
             .map(str::to_string),
         ..ChartLook::default()
     };
+    for (area, tint) in [(&mut look.area, 0), (&mut look.plot, 50)] {
+        if dark && area.fill == Paint::Auto {
+            area.fill = shade(1, tint).map_or(Paint::Auto, Paint::Color);
+        }
+    }
     if let Some(l) = chart.child("legend") {
         look.legend = LegendLook {
             text: l.child("txPr").map_or(base, |t| r.properties(t, base)),
@@ -139,6 +148,8 @@ pub(crate) fn read(root: &El, count: usize, theme: &Theme) -> Option<ChartLook> 
             ("bubbleChart", _) => GroupKind::Bubble,
             ("pieChart" | "pie3DChart", _) => GroupKind::Pie,
             ("doughnutChart", _) => GroupKind::Doughnut,
+            ("radarChart", _) if g.child_val("radarStyle") == Some("filled") => GroupKind::RadarFilled,
+            ("radarChart", _) => GroupKind::Radar,
             _ => return None,
         };
         let ids: Vec<&str> = g.kids("axId").filter_map(|a| a.attr("val")).collect();
@@ -375,6 +386,7 @@ impl Reader<'_> {
         let marked = match kind {
             GroupKind::Line => group.child("marker").is_some_and(|m| m.flag("val", true)) || s.child("marker").is_some(),
             GroupKind::Scatter => true,
+            GroupKind::Radar => group.child_val("radarStyle") == Some("marker") || s.child("marker").is_some(),
             _ => false,
         };
         let labels = s.child("dLbls").or_else(|| group.child("dLbls"));

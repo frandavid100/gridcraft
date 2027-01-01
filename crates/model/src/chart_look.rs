@@ -162,6 +162,8 @@ pub enum GroupKind {
     Bubble,
     Pie,
     Doughnut,
+    Radar,
+    RadarFilled,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
