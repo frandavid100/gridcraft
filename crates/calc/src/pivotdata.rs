@@ -113,7 +113,8 @@ impl Evaluator<'_> {
         }
         let wb = self.host.workbook();
         let sheet = wb.sheet(area.sheet).ok_or(CellError::Ref)?;
-        let pt = sheet.pivots.iter().find(|p| p.last_range.is_some_and(|r| r.intersects(&area.range))).ok_or(CellError::Ref)?;
+        let place = sheet.pivots.iter().position(|p| p.last_range.is_some_and(|r| r.intersects(&area.range))).ok_or(CellError::Ref)?;
+        let pt = sheet.pivots.get(place).ok_or(CellError::Ref)?;
         // A report filter field may be named when the report shows exactly that one item.
         let mut axis_pairs = Vec::with_capacity(pairs.len());
         for (field, item) in pairs {
@@ -133,11 +134,21 @@ impl Evaluator<'_> {
         // The report's value cells. A pivot loaded without them builds them once; a stored report
         // that no longer matches its source gets no index at all, so the lookup is #REF! until a
         // refresh — never an index cached from a failed build, because the shared lookup keeps
-        // the first one set and undo or reopen could then never rebuild it.
+        // the first one set and undo or reopen could then never rebuild it. Only the host remembers the
+        // failure, for as long as the workbook stays as it is.
         if pt.data_index.cells().is_none() {
             let build = PIVOT_INDEXER.get().ok_or(CellError::Ref)?;
-            if let Ok(cells) = build(wb, area.sheet, pt) {
-                pt.data_index.set_cells(cells);
+            if self.host.unindexed_pivot(area.sheet, place) {
+                return Err(CellError::Ref);
+            }
+            match build(wb, area.sheet, pt) {
+                Ok(cells) => {
+                    pt.data_index.set_cells(cells);
+                }
+                Err(_) => {
+                    self.host.note_unindexed_pivot(area.sheet, place);
+                    return Err(CellError::Ref);
+                }
             }
         }
         let cell = find(&pt.data_index, &data_field, &axis_pairs).ok_or(CellError::Ref)?;
@@ -148,5 +159,40 @@ impl Evaluator<'_> {
             return Err(CellError::Ref);
         }
         Ok(sheet.value(at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::{Cell, Formula, Workbook};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+    fn stale(_: &Workbook, _: usize, _: &PivotTable) -> Result<Vec<PivotDataCell>, String> {
+        BUILDS.fetch_add(1, Ordering::Relaxed);
+        Err("stale".into())
+    }
+
+    /// A report that no longer matches its source is worked out once per calculation, not once per
+    /// GETPIVOTDATA, and again in the next one.
+    #[test]
+    fn a_report_that_cant_be_indexed_is_tried_once_per_calculation() {
+        let at = |s: &str| CellRef::parse(s).unwrap();
+        PIVOT_INDEXER.set(stale).unwrap();
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.pivots.push(PivotTable { last_range: RangeRef::parse("A1:B3"), ..PivotTable::default() });
+        for row in 0..50 {
+            sh.set_cell(CellRef::new(row, 5), Cell::formula(Formula::new("GETPIVOTDATA(\"Sales\",$A$1)+GETPIVOTDATA(\"Cost\",$A$1)")));
+        }
+        let mut calc = crate::Calc::new();
+        calc.recalc_all(&mut wb);
+        assert_eq!(wb.sheet(0).unwrap().value(at("F50")), Value::Error(CellError::Ref));
+        assert_eq!(BUILDS.load(Ordering::Relaxed), 1);
+        calc.recalc_all(&mut wb);
+        assert_eq!(BUILDS.load(Ordering::Relaxed), 2);
     }
 }

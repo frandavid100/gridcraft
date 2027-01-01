@@ -111,6 +111,9 @@ pub(super) struct PassHost<'a> {
     /// has a formula, a Python cell, an error value or a spilled value, so every longer one has too).
     sums: HashMap<(usize, CellRef, u32), BlockSums>,
     blocks: Blocks,
+    /// PivotTables (sheet, place in its list) whose values couldn't be indexed: the workbook
+    /// doesn't change during a pass, so trying again for the next GETPIVOTDATA gives the same.
+    unindexed: HashSet<(usize, usize)>,
     /// Moves when a value is read that isn't settled (the evaluation is being abandoned, or the
     /// reference is circular) and when a spill comes or goes.
     unsettled: u64,
@@ -172,6 +175,7 @@ impl<'a> PassHost<'a> {
             stack_top: 0,
             out_of_stack: false,
             sums: HashMap::default(),
+            unindexed: HashSet::default(),
             blocks: Blocks::default(),
             unsettled: 0,
             python: HashMap::default(),
@@ -691,6 +695,14 @@ impl Host for PassHost<'_> {
     }
     fn stack_exhausted(&mut self) {
         self.out_of_stack = true;
+    }
+
+    fn unindexed_pivot(&self, sheet: usize, pivot: usize) -> bool {
+        self.unindexed.contains(&(sheet, pivot))
+    }
+
+    fn note_unindexed_pivot(&mut self, sheet: usize, pivot: usize) {
+        self.unindexed.insert((sheet, pivot));
     }
     /// Found through `name_lookup`, which scans the workbook's names for the round's first lookups
     /// and then indexes them once, as they don't change while it runs (the index is built again in

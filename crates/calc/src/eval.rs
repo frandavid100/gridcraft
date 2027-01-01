@@ -305,6 +305,15 @@ pub trait Host {
     }
     /// Called when a formula's evaluation runs past the stack budget.
     fn stack_exhausted(&mut self) {}
+    /// Whether [`Host::note_unindexed_pivot`] was called for this PivotTable (by its place in the
+    /// sheet's list).
+    fn unindexed_pivot(&self, _sheet: usize, _pivot: usize) -> bool {
+        false
+    }
+    /// The index of a PivotTable's values couldn't be built from the workbook as it is. Hosts that
+    /// keep the workbook unchanged while evaluating can remember it: each try aggregates the whole
+    /// source again.
+    fn note_unindexed_pivot(&mut self, _sheet: usize, _pivot: usize) {}
 }
 
 pub struct Evaluator<'h> {
