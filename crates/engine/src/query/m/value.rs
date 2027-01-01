@@ -417,7 +417,11 @@ pub fn equal(a: &MValue, b: &MValue) -> bool {
                 && x.rows.len() == y.rows.len()
                 && x.rows.iter().zip(y.rows.iter()).all(|(r, s)| r.iter().zip(s.iter()).all(|(a, b)| equal(a, b)))
         }
-        (MValue::Type(x), MValue::Type(y)) => x == y,
+        // `Value.Type(t) = type table`: a table or record type without fields stands for any of them.
+        (MValue::Type(x), MValue::Type(y)) => {
+            let any = x.fields.is_empty() || y.fields.is_empty();
+            (x.kind, x.nullable, x.facet) == (y.kind, y.nullable, y.facet) && (any || x.fields == y.fields)
+        }
         (MValue::Function(x), MValue::Function(y)) => Rc::ptr_eq(x, y),
         _ => false,
     }

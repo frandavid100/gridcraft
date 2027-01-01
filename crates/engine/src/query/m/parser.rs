@@ -570,6 +570,13 @@ impl Parser<'_> {
                 self.bump();
                 Ok(TypeExpr::Table(self.field_types()?))
             }
+            Tok::Ident(s) if s == "table" && matches!(self.peek_at(1), Tok::P("(")) => {
+                self.bump();
+                self.bump();
+                let row = self.expr()?;
+                self.expect_p(")")?;
+                Ok(TypeExpr::TableOf(Box::new(row)))
+            }
             Tok::Ident(s) if s == "function" && matches!(self.peek_at(1), Tok::P("(")) => {
                 self.bump();
                 let mut level = 0usize;

@@ -79,10 +79,6 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, a: &Args<'_>) -> MResult<Option<MVa
             MValue::Type(t) => MValue::Logical(super::super::eval::conforms(a.at(0), t)),
             other => return Err(cant(other, "Type")),
         },
-        "Value.Type" => MValue::Type(std::rc::Rc::new(MType::prim(match a.at(0) {
-            MValue::Error(_) | MValue::Lazy(_) => "any",
-            v => v.kind(),
-        }))),
         "Value.Equals" => MValue::Logical(super::super::value::equal(a.at(0), a.at(1))),
         _ => return Ok(None),
     };
@@ -105,6 +101,33 @@ pub fn number_text(n: f64) -> String {
     } else {
         gridcraft_core::number_to_text(n)
     }
+}
+
+/// A date, time or duration as ISO 8601 writes it.
+pub fn iso_text(v: &MValue) -> Option<String> {
+    let date = |d: i64| {
+        let (y, m, dd) = super::super::value::ymd(d);
+        format!("{y:04}-{m:02}-{dd:02}")
+    };
+    let time = |f: f64| {
+        let secs = (f.rem_euclid(1.0) * 86_400.0 + 1.0e-6).floor() as i64;
+        format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
+    };
+    Some(match v {
+        MValue::Date(d) => date(*d),
+        MValue::DateTime(d) => format!("{}T{}", date(d.floor() as i64), time(*d)),
+        MValue::DateTimeZone(d, o) => {
+            let (sign, o) = (if *o < 0 { '-' } else { '+' }, o.abs());
+            format!("{}T{}{sign}{:02}:{:02}", date(d.floor() as i64), time(*d), o / 60, o % 60)
+        }
+        MValue::Time(t) => time(*t),
+        MValue::Duration(d) => {
+            let secs = (d.abs() * 86_400.0).round() as i64;
+            let sign = if *d < 0.0 { "-" } else { "" };
+            format!("{sign}P{}DT{}H{}M{}S", secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60)
+        }
+        _ => return None,
+    })
 }
 
 /// Text for a value as `Text.From` gives it (`None` for values that have no text form).

@@ -299,7 +299,7 @@ fn the_language() {
 #[test]
 fn the_language_with_library_values() {
     assert_eq!(show("#date(2026, 1, 31) + #duration(1, 0, 0, 0)"), "#date(2026, 2, 1)");
-    assert_eq!(show("Table.Schema"), "ERROR Expression.Error: The M function 'Table.Schema' isn't supported yet.");
+    assert_eq!(show("Xml.Tables"), "ERROR Expression.Error: The M function 'Xml.Tables' isn't supported yet.");
     assert_eq!(show("#date(2026, 3, 1) - #date(2026, 2, 1)"), "28.00:00:00");
     assert_eq!(show("Date.Year(#datetime(2026, 5, 6, 7, 8, 9))"), "2026");
     assert_eq!(show("Text.From(#date(2026, 1, 31))"), "\"1/31/2026\"");
@@ -554,13 +554,13 @@ fn queries_refer_to_each_other() {
 fn free_names_are_the_ones_from_outside() {
     let f = r#"let
     Source = Excel.CurrentWorkbook(){[Name="Sales"]}[Content],
-    a = Table.AddColumn(Source, "P", each Table.Schema([Region]) & Text.Upper([Region])),
+    a = Table.AddColumn(Source, "P", each Xml.Tables([Region]) & Text.Upper([Region])),
     b = Table.Buffer(Other),
     c = (x) => x + y,
     d = Sql.Database("srv", "db")
 in
     d"#;
-    assert_eq!(free_names(f), ["Other", "Sql.Database", "Table.Schema", "y"]);
+    assert_eq!(free_names(f), ["Other", "Sql.Database", "Xml.Tables", "y"]);
 }
 
 #[test]
@@ -913,4 +913,26 @@ fn the_functions_written_in_m_use_names_there_are() {
     for (name, source) in super::library::prelude::PRELUDE {
         assert_eq!(free_names(source), Vec::<String>::new(), "{name}");
     }
+}
+
+#[test]
+fn types_that_describe_and_values_written_as_json() {
+    same(&[
+        ("Type.Is(Int64.Type, type number) and Type.Is(type text, type nullable text) and not Type.Is(type nullable text, type text)", "true"),
+        ("Value.Type(#table({\"a\"}, {})) = type table", "true"),
+        ("Record.FieldNames(Type.RecordFields(Type.TableRow(type table [a = text, b = number])))", "{\"a\", \"b\"}"),
+        ("Type.TableColumn(type table (type [a = text, b = number]), \"b\") = type number", "true"),
+        ("Record.FieldNames(Type.RecordFields(Type.ForRecord([x = [Type = type text, Optional = false]], false)))", "{\"x\"}"),
+        (
+            "Table.ToRows(Table.SelectColumns(Table.Schema(#table(type table [a = Int64.Type, b = datetime], {})), {\"Name\", \"Position\", \"TypeName\"}))",
+            "{{\"a\", 0, \"Int64.Type\"}, {\"b\", 1, \"DateTime.Type\"}}",
+        ),
+        ("Value.ReplaceMetadata(5, [Documentation.Name = \"five\"])", "5"),
+        (
+            "Text.FromBinary(Json.FromValue([a = {1, null, \"x\"\"y\"}, b = #date(2026, 1, 2), c = #table({\"t\"}, {{true}}), d = [], e = #duration(1, 2, 3, 4)]))",
+            "\"{\"\"a\"\":[1,null,\"\"x\\\"\"y\"\"],\"\"b\"\":\"\"2026-01-02\"\",\"\"c\"\":[{\"\"t\"\":true}],\"\"d\"\":{},\"\"e\"\":\"\"P1DT2H3M4S\"\"}\"",
+        ),
+        ("Binary.ToList(Binary.FromList({1, 255}))", "{1, 255}"),
+    ]);
+    assert!(show("Json.FromValue(Text.Upper)").starts_with("ERROR"));
 }

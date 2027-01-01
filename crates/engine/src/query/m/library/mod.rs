@@ -11,6 +11,7 @@ pub mod source;
 pub mod splitter;
 pub mod table;
 pub mod text;
+pub mod types;
 
 use std::rc::Rc;
 
@@ -469,6 +470,20 @@ pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("Table.AddRankColumn", 3, 4),
     ("Table.ColumnsOfType", 2, 2),
     ("Value.Compare", 2, 2),
+    ("Value.Metadata", 1, 1),
+    ("Value.RemoveMetadata", 1, 2),
+    ("Value.ReplaceMetadata", 2, 2),
+    ("Table.Schema", 1, 1),
+    ("Type.ForRecord", 2, 2),
+    ("Type.Is", 2, 2),
+    ("Type.IsNullable", 1, 1),
+    ("Type.NonNullable", 1, 1),
+    ("Type.RecordFields", 1, 1),
+    ("Type.TableColumn", 2, 2),
+    ("Type.TableRow", 1, 1),
+    ("Json.FromValue", 1, 2),
+    ("Binary.FromList", 1, 1),
+    ("Binary.ToList", 1, 1),
     ("Value.ReplaceType", 2, 2),
 ];
 
@@ -595,7 +610,7 @@ pub fn call(ev: &mut Ev<'_, '_>, name: &str, bound: &[MValue], args: Vec<MValue>
     if let Some(r) = source::call(ev, name, &a)? {
         return Ok(r);
     }
-    for module in [convert::call, text::call, number::call, date::call, list::call, record::call, splitter::call] {
+    for module in [types::call, convert::call, text::call, number::call, date::call, list::call, record::call, splitter::call] {
         if let Some(r) = module(ev, name, &a)? {
             return Ok(r);
         }
