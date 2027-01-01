@@ -298,6 +298,9 @@ impl PivotWriter {
             };
             let original = read.and_then(|k| Original::new(wb, k, |style| crate::styles::dxf_id(&mut out.dxfs, style)));
             if let Some((cache_id, part)) = kept {
+                // Its definition is the one that `finish` writes, with its formats: those of the
+                // file must not be put in the part afterwards, which would bring the file's back.
+                let part = gridcraft_model::PreservedPart { dxfs: vec![], num_fmts: vec![], ..part };
                 let part = crate::passthrough::write_kept_pivot(part, rels, out);
                 self.pending.push(Pending { part, sheet: si, idx, cache_id, cache, original, on_kept_cache });
                 continue;

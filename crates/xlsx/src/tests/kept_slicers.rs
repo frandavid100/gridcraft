@@ -200,6 +200,10 @@ fn items<'a>(e: &'a xml::El, path: &[&str], item: &'a str) -> Vec<&'a xml::El> {
 fn an_edited_pivot_table_stays_with_its_slicer() {
     let mut wb = open();
     wb.sheet_mut(1).unwrap().pivots[0].grand_totals_rows = false;
+    // The formats of the file's definition don't bring it back.
+    for k in &mut std::sync::Arc::make_mut(wb.sheet_mut(1).unwrap().preserved.as_mut().unwrap()).pivots {
+        k.part.num_fmts = vec![(200, "0.0".into())];
+    }
     check(&wb, &[("Kind", "One Two"), ("Amount", "1.2")], &[]);
     let saved = write_xlsx(&wb).unwrap();
     let (table, slicer) = saved_table(&saved, "One");
@@ -207,7 +211,7 @@ fn an_edited_pivot_table_stays_with_its_slicer() {
     assert_eq!((table.attr("cacheId"), table.attr("colGrandTotals")), (Some("7"), Some("0")));
     let workbook = text(&saved, "xl/workbook.xml").unwrap();
     assert_eq!(workbook.matches("<pivotCache ").count(), 1, "{workbook}");
-    let mut pkg = Package::open(&saved).unwrap();
+    let pkg = Package::open(&saved).unwrap();
     let caches: Vec<String> = pkg.names().into_iter().filter(|n| n.contains("pivotcachedefinition") && !n.contains("_rels")).collect();
     assert_eq!(caches.len(), 1);
     assert!(text(&saved, &caches[0]).unwrap().contains(r#"refreshOnLoad="1""#));
