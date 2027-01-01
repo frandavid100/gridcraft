@@ -767,6 +767,7 @@ fn orientation(s: &mut Session, p: &Json) -> Result<Json> {
 fn merge(s: &mut Session, p: &Json, how: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
+    crate::cmd::refuse_unless_allowed(s, sheet, "Merging cells", |_| false)?;
     let how =
         if how == "center" && s.doc()?.wb.sheet(sheet).is_some_and(|sh| ranges.iter().all(|r| sh.merges.contains(r))) { "unmerge" } else { how };
     // Excel has no merged cells in a table (a file with one loses the table when Excel opens it):

@@ -13,6 +13,7 @@ pub(super) fn compiled() -> bool {
 pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
     let r = block(s, p)?;
     let sheet = target_sheet(s, p)?;
+    crate::cmd::refuse_unless_allowed(s, sheet, "Creating a table", |_| false)?;
     let d = s.doc()?;
     if d.wb.sheet(sheet).is_some_and(|sh| sh.tables.iter().any(|t| t.range.intersects(&r))) {
         return Err(EngineError::Other("A table can't overlap another table.".into()));

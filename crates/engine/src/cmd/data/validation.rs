@@ -155,6 +155,7 @@ pub(in super::super) fn moved_rule_parts<T: Rule>(rules: &[T], block: RangeRef, 
 pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
     let ranges = target_ranges(s, p)?;
     let sheet = target_sheet(s, p)?;
+    crate::cmd::refuse_unless_allowed(s, sheet, "Data validation", |_| false)?;
     if bool_param(p, "clear").unwrap_or(false) {
         return edit(s, |cx| {
             let sh = cx.sheet_mut(sheet)?;
