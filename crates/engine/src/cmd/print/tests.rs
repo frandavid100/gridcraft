@@ -18,6 +18,9 @@ fn pdf_of(s: &mut Session, p: Json) -> (Vec<u8>, u64) {
 fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
+fn count(hay: &[u8], needle: &str) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count()
+}
 fn three_print_sheets() -> Session {
     let mut s = s();
     s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
@@ -218,6 +221,32 @@ fn print_range_covers_text_overflowing_the_last_column() {
     s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B2"})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();
     assert_eq!(pv["pageList"][0]["range"], "A1:B2");
+}
+
+/// Text that runs over the edge of a page goes on in the next one, as in Excel.
+#[test]
+fn overflowing_text_goes_on_in_the_next_page() {
+    let mut s = s();
+    let long = "A long piece of text that goes on";
+    s.execute("cell.set", json!({"cell": "A1", "input": long})).unwrap();
+    s.execute("cell.set", json!({"cell": "H1", "input": "x"})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 560})).unwrap();
+    s.execute("home.fontSize", json!({"range": "A1", "size": 36})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"paper": "Letter", "left": 0.7, "right": 0.7})).unwrap();
+    let text = format!("({long}) Tj");
+    let (pdf, pages) = pdf_of(&mut s, json!({}));
+    assert!(pages >= 2);
+    assert_eq!(count(&pdf, &text), 2, "once in each page it is seen in");
+    // Something in the way: it stops there.
+    s.execute("cell.set", json!({"cell": "B1", "input": "y"})).unwrap();
+    assert_eq!(count(&pdf_of(&mut s, json!({})).0, &text), 1);
+    // To the left, when it is aligned to the right.
+    s.execute("cell.set", json!({"cell": "B1", "input": ""})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": ""})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": long})).unwrap();
+    s.execute("home.fontSize", json!({"range": "C1", "size": 36})).unwrap();
+    s.execute("home.alignRight", json!({"range": "C1"})).unwrap();
+    assert_eq!(count(&pdf_of(&mut s, json!({})).0, &text), 2);
 }
 
 #[test]

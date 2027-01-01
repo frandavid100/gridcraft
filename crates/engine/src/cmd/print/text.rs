@@ -617,6 +617,9 @@ fn draw_rich(
         (clip_l, clip_r) = extend_text_bounds(b.sh, placement.cell, placement.merges, b.kx, need, h_align, (clip_l, clip_r));
     }
     let (clip_l, clip_r) = (clip_l.max(placement.limits.0), clip_r.min(placement.limits.1));
+    if clip_r <= clip_l {
+        return;
+    }
     pg.save();
     pg.clip_rect(b.text_x(clip_l, clip_r - clip_l), y, (clip_r - clip_l).max(0.0), h);
     let count = lines.len();
@@ -815,6 +818,9 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let clip_l = clip_l.max(limits.0);
     let clip_r = clip_r.min(limits.1);
+    if clip_r <= clip_l {
+        return;
+    }
     pg.save();
     pg.clip_rect(b.text_x(clip_l, clip_r - clip_l), y, (clip_r - clip_l).max(0.0), h);
     if rotated {

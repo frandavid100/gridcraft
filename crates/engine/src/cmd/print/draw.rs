@@ -1,9 +1,9 @@
 use super::layout::{DENSE_BLOCK, SheetLayout};
 use super::objects::{PicCache, draw_cell_picture};
-use super::text::{TextPlacement, draw_text};
+use super::text::{TextPlacement, draw_text, empty_for_overflow};
 use super::{
-    BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, Value,
-    Workbook, split_sheet,
+    BorderLine, BorderStyle, Borders, CellRef, Color, Font, MAX_COLS, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline,
+    Value, Workbook, split_sheet,
 };
 
 // ---------------------------------------------------------------- drawing
@@ -549,7 +549,43 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             draw_text(pg, b, TextPlacement { cell: *c, look: l, rect: (x, y, w, h), merged, merges: &merges, limits: (bx, bx + bw) });
         }
     }
+    // Text of cells beside the block, on another page, that runs over into it.
+    for c in spilling_cells(sh, block) {
+        let (x, y, w, h) = b.rect(RangeRef::cell(c));
+        if w <= 0.0 || h <= 0.0 || sh.cell_pictures.contains_key(&c) {
+            continue;
+        }
+        let look = cell_look(b.wb, b.si, sh, c, cf);
+        draw_text(pg, b, TextPlacement { cell: c, look: &look, rect: (x, y, w, h), merged: false, merges: &sh.merges, limits: (bx, bx + bw) });
+    }
     pg.restore();
+}
+
+/// The cells left and right of `block` whose text may run over into it: in each row whose first or
+/// last cell is free, the nearest one with something in it. Numbers never run over.
+fn spilling_cells(sh: &Sheet, block: RangeRef) -> Vec<CellRef> {
+    let mut found = Vec::new();
+    let mut nearest = |area: RangeRef, edge: u32, last: bool| {
+        let mut rows: std::collections::BTreeMap<u32, CellRef> = std::collections::BTreeMap::new();
+        for (c, _) in sh.cells.iter_range(area).filter(|(c, _)| sh.value_ref(*c).is_some_and(|v| !v.is_empty())) {
+            if last || !rows.contains_key(&c.row) {
+                rows.insert(c.row, c);
+            }
+        }
+        found.extend(rows.into_values().filter(|c| {
+            !matches!(sh.value_ref(*c), Some(Value::Number(_)))
+                && empty_for_overflow(sh, CellRef::new(c.row, edge), &sh.merges)
+                && !sh.merges.iter().any(|m| m.contains(*c))
+        }));
+    };
+    let (from, to) = (block.start, block.end);
+    if from.col > 0 {
+        nearest(RangeRef::new(CellRef::new(from.row, 0), CellRef::new(to.row, from.col - 1)), from.col, true);
+    }
+    if to.col + 1 < MAX_COLS {
+        nearest(RangeRef::new(CellRef::new(from.row, to.col + 1), CellRef::new(to.row, MAX_COLS - 1)), to.col, false);
+    }
+    found
 }
 
 /// A checkbox cell prints TRUE/FALSE (and empty) as a box, as on screen (#2972); other values
