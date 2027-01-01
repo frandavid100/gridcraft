@@ -737,4 +737,18 @@ fn a_query_excel_keeps_is_edited_but_not_removed_or_renamed() {
     run(&mut s, "query.edit", json!({"name": "Sales", "steps": [{"op": "keepTopRows", "count": 1}]}));
     assert_eq!((cell(&s, "Data", "A2"), cell(&s, "Data", "A3")), (Value::text("South"), Value::Empty));
     assert_eq!(run(&mut s, "query.list", json!({}))[0]["excel"], false);
+
+#[test]
+fn a_query_over_part_of_a_filtered_list_turns_its_filter_off() {
+    let mut s = session();
+    for (a1, v) in [("A1", "Name"), ("A2", "x"), ("A3", "y"), ("A4", "x"), ("C1", "More")] {
+        set(&mut s, a1, v);
+    }
+    run(&mut s, "data.filter", json!({"range": "A1:D4"}));
+    run(&mut s, "data.filterBy", json!({"column": "A", "values": ["x"]}));
+    run(&mut s, "query.create", json!({"source": text("a,b\n1,2\n"), "sheet": "Sheet1", "cell": "C3"}));
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap().clone();
+    assert_eq!(sh.tables.len(), 1);
+    assert!(sh.autofilter.is_none(), "a file can't hold it over part of a table");
+    assert!((0..5).all(|r| !sh.is_row_hidden(r)), "no row stays hidden without its filter");
 }

@@ -779,6 +779,22 @@ impl Sheet {
     pub fn is_row_filtered(&self, row: u32) -> bool {
         self.is_row_hidden(row) && self.filter_row_spans().iter().any(|&(first, last)| row >= first && row <= last)
     }
+    /// Makes room for a table over `range`. A file can't hold a sheet AutoFilter over part of a
+    /// table. One that filters the table from its header row is saved as the table's own; any
+    /// other is turned off, with the rows it hides shown, rather than lost on saving with them
+    /// hidden.
+    pub fn turn_off_filter_over(&mut self, range: RangeRef) {
+        let hosted = |f: RangeRef| f.start.row == range.start.row && range.contains(f.start) && range.contains(f.end) && f.end.row == range.end.row;
+        if self.autofilter.as_ref().is_some_and(|af| af.range.intersects(&range) && !hosted(af.range)) {
+            let filtered: Vec<u32> = self.rows.keys().copied().filter(|row| self.is_row_filtered(*row)).collect();
+            self.autofilter = None;
+            for row in filtered {
+                if let Some(info) = self.rows.get_mut(&row) {
+                    info.hidden = false;
+                }
+            }
+        }
+    }
     /// The row spans (first, last) an applied filter can hide: the data rows of the sheet
     /// AutoFilter while it has criteria, and of each filtered table.
     pub fn filter_row_spans(&self) -> Vec<(u32, u32)> {

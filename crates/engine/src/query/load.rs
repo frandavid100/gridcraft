@@ -394,6 +394,7 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
             cx.filter_resorts.push((si, RangeRef::new(CellRef::new(first, anchor.col), CellRef::new(last, end.col)), filtered));
         }
         None => {
+            sh.turn_off_filter_over(range);
             sh.tables.push(Table {
                 id,
                 name: name.clone(),
