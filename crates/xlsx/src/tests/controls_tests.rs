@@ -16,7 +16,7 @@ fn anchor(cell: &str, width: f32, height: f32) -> Anchor {
     Anchor { cell: at(cell), dx: 4.0, dy: 3.0, width, height, mode: AnchorMode::MoveOnly }
 }
 
-fn note(author: &str, text: &str) -> Comment {
+pub(super) fn note(author: &str, text: &str) -> Comment {
     Comment {
         uid: Default::default(),
         author: author.into(),

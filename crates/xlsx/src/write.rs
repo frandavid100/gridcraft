@@ -506,8 +506,9 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     };
     let mut parts = std::mem::take(&mut out.parts);
     parts.sort_by_key(|(n, _)| rank(n));
-    for (name, data) in &parts {
-        zip.add(name, data)?;
+    // Each part is let go as soon as it is in the package.
+    for (name, data) in parts {
+        zip.add(&name, &data)?;
     }
     zip.finish()
 }
