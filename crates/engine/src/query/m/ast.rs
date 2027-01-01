@@ -106,6 +106,8 @@ pub enum TypeExpr {
     List(Box<TypeExpr>),
     Record(Vec<(Rc<str>, TypeExpr)>),
     Table(Vec<(Rc<str>, TypeExpr)>),
+    /// `table (rowType)`.
+    TableOf(Box<Expr>),
     Function,
     /// An expression giving a type value (`Int64.Type`, a variable holding a type).
     Expr(Box<Expr>),

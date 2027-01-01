@@ -706,6 +706,10 @@ impl<'e, 'a> Ev<'e, 'a> {
                 }
                 MType { kind: if matches!(t, TypeExpr::Table(_)) { "table" } else { "record" }, nullable: false, facet: None, fields: fs }
             }
+            TypeExpr::TableOf(row) => match self.eval(row, env)? {
+                MValue::Type(t) if t.kind == "record" => MType { kind: "table", ..(*t).clone() },
+                other => return Err(MError::expr(format!("We cannot convert a value of type {} to a record type.", other.kind()))),
+            },
             TypeExpr::Function => MType::prim("function"),
             TypeExpr::Expr(e) => match self.eval(e, env)? {
                 MValue::Type(t) => (*t).clone(),
