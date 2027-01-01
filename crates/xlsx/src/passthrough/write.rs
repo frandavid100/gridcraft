@@ -431,7 +431,8 @@ fn qualifiers_in(formula: &str) -> Vec<String> {
             // even when the sheet is gone too, so it says nothing about the sheets there are.
             if "#REF!".chars().zip(i..).all(|(c, k)| at(k) == Some(c)) {
                 i += "#REF!".len();
-            } else if !name.is_empty() {
+            } else if !name.is_empty() && (c == '\'' || name != "#REF") {
+                // (Of an area that is gone, `#REF!`, nothing is left to name: a sheet called so is quoted.)
                 names.push(name);
             }
         } else if i == start {
