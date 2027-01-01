@@ -49,12 +49,14 @@ use crate::{CellText, IoError};
 mod kept;
 mod names;
 mod read;
+mod report;
 mod write;
 
 pub use kept::{KeptPivots, note_sources};
 #[cfg(test)]
 pub(crate) use names::cached_names;
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
+pub use report::kept_report_cells;
 pub use write::{PivotWriter, recover_cache_texts};
 
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";

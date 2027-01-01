@@ -1157,6 +1157,18 @@ fn getpivotdata_retries_after_a_lazy_build_fails() {
 }
 
 #[test]
+fn getpivotdata_finds_nothing_in_an_unindexed_report_with_other_lines() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
+    reopen(&mut s);
+    let row = pt(&s).last_range.unwrap().start.row + 2;
+    // A line more and another less: the same size, but not the lines its file lists.
+    s.execute("home.insertRows", json!({"rows": format!("{row}:{row}")})).unwrap();
+    s.execute("home.deleteRows", json!({"rows": format!("{}:{}", row + 1, row + 1)})).unwrap();
+    assert_eq!(region_sales(&mut s, "West"), Value::Error(CellError::Ref));
+}
+
+#[test]
 fn getpivotdata_saves_no_index_when_the_lazy_build_fails() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
