@@ -5,7 +5,9 @@
 //! nothing. The queries of a workbook opened from a file read files only once the user allows it
 //! (`query.allow`): a file someone else made could otherwise pull in any file the user can open.
 
-use gridcraft_core::CellRef;
+use std::collections::HashSet;
+
+use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::query::{LoadTo, MAX_NAME, MAX_QUERIES, MAX_STEPS, Query, QuerySource, QueryStatus, QueryStep, StepOp};
 use serde_json::{Value as Json, json};
 
@@ -150,7 +152,7 @@ fn steps_param(p: &Json) -> Result<Option<Vec<QueryStep>>> {
     if steps.len() > MAX_STEPS {
         return Err(bad("steps", format!("a query can have at most {MAX_STEPS} steps")));
     }
-    let mut used: std::collections::HashSet<String> = std::iter::once("source".to_string()).collect();
+    let mut used: HashSet<String> = std::iter::once("source".to_string()).collect();
     for given in [true, false] {
         for st in &mut steps {
             if st.name.trim().is_empty() == given {
@@ -160,7 +162,8 @@ fn steps_param(p: &Json) -> Result<Option<Vec<QueryStep>>> {
             let mut name = base.clone();
             let mut k = 1;
             while !used.insert(name.to_lowercase()) {
-                name = format!("{base}{k}");
+                let number = k.to_string();
+                name = base.chars().take(MAX_NAME.saturating_sub(number.len())).chain(number.chars()).collect();
                 k += 1;
             }
             st.name = name;
@@ -260,18 +263,85 @@ fn reads_files(wb: &Workbook, q: &Query) -> bool {
     yes
 }
 
-/// Whether evaluating `q` reads the table that `other` loads.
-fn reads_table_of(wb: &Workbook, q: &Query, other: &Query) -> bool {
+/// Whether evaluating `q` reads this workbook.
+fn reads_workbook(wb: &Workbook, q: &Query) -> bool {
     let mut yes = false;
     with_references(wb, q, &mut |q| {
         yes |= match &q.source {
-            QuerySource::CurrentWorkbook { name } => loads_into(other, name),
-            // By its text, which is where the table's name is.
-            QuerySource::M { formula } => other.load.table.as_ref().is_some_and(|t| loads_into(other, t) && m::reads_table(formula, t)),
+            QuerySource::CurrentWorkbook { .. } => true,
+            QuerySource::M { formula } => formula.contains("CurrentWorkbook"),
             _ => false,
         }
     });
     yes
+}
+
+/// Most cells looked at to find what a query's formulas read.
+const MAX_TRACED: usize = 1_000_000;
+
+/// The cells of this workbook that evaluating `q` reads: its tables and names, and what the
+/// formulas in them read. `None` when that can't be told.
+fn cells_read(wb: &Workbook, q: &Query) -> Option<Vec<(usize, RangeRef)>> {
+    let mut next: Vec<(usize, RangeRef)> = Vec::new();
+    with_references(wb, q, &mut |q| match &q.source {
+        QuerySource::CurrentWorkbook { name } => next.extend(sources::workbook_range(wb, name)),
+        // By its text, which is where the names are.
+        QuerySource::M { formula } => {
+            let tables = wb.sheets.iter().flat_map(|s| &s.tables).map(|t| &t.name);
+            let names = tables.chain(wb.names.iter().filter(|n| n.scope.is_none()).map(|n| &n.name));
+            next.extend(names.filter(|n| m::reads_table(formula, n)).filter_map(|n| sources::workbook_range(wb, n)));
+        }
+        _ => {}
+    });
+    let mut seen: HashSet<(usize, RangeRef)> = HashSet::new();
+    let mut read = Vec::new();
+    let mut traced = 0usize;
+    while let Some((si, r)) = next.pop() {
+        if !seen.insert((si, r)) {
+            continue;
+        }
+        read.push((si, r));
+        let Some(sh) = wb.sheet(si) else { continue };
+        // A spilled value is its formula's, which may stand outside.
+        next.extend(sh.spill_ranges.iter().filter(|(_, s)| s.intersects(&r)).map(|(c, _)| (si, RangeRef::cell(*c))));
+        for (_, cell) in sh.cells.iter_range(r) {
+            traced += 1;
+            if traced > MAX_TRACED {
+                return None;
+            }
+            let Some(f) = &cell.formula else { continue };
+            let (areas, dynamic) = gridcraft_calc::eval::precedents(wb, si, &f.expr()?);
+            if dynamic {
+                return None;
+            }
+            next.extend(areas.into_iter().map(|a| (a.sheet, a.range)));
+        }
+    }
+    Some(read)
+}
+
+/// For each query of `idx`, the others of `idx` whose table it reads, as it is or through
+/// formulas: they are refreshed before it.
+fn waits_for(wb: &Workbook, idx: &[usize]) -> Vec<(usize, Vec<usize>)> {
+    let get = |i: usize| wb.queries.get(i);
+    let tables: Vec<(usize, Option<(usize, RangeRef)>)> = idx
+        .iter()
+        .filter_map(|&i| {
+            let q = get(i).filter(|q| q.load.to == LoadTo::Table)?;
+            Some((i, sources::workbook_range(wb, q.load.table.as_deref()?)))
+        })
+        .collect();
+    let waits = |i: usize| -> Vec<usize> {
+        let Some(q) = get(i).filter(|q| reads_workbook(wb, q)) else { return vec![] };
+        let read = cells_read(wb, q);
+        let reads = |t: &Option<(usize, RangeRef)>| match (&read, t) {
+            (None, _) => true,
+            (Some(read), Some((si, t))) => read.iter().any(|(s, r)| s == si && r.intersects(t)),
+            (Some(_), None) => false,
+        };
+        tables.iter().filter(|(o, t)| *o != i && reads(t)).map(|(o, _)| *o).collect()
+    };
+    idx.iter().map(|&i| (i, waits(i))).collect()
 }
 
 /// Whether a workbook's queries read files, for the consent a workbook opened from a file needs.
@@ -285,9 +355,11 @@ fn files_allowed(d: &crate::DocState) -> std::result::Result<(), String> {
 
 // ---------------------------------------------------------------- evaluating and storing
 
-fn evaluate(d: &crate::DocState, draft: Option<&Query>, q: &Query) -> QResult<std::sync::Arc<QTable>> {
+/// Evaluates `q`; `draft` is the definition about to be saved, with the name it had before.
+fn evaluate(d: &crate::DocState, draft: Option<(&Query, &str)>, q: &Query) -> QResult<std::sync::Arc<QTable>> {
     let mut cx = EvalCx::new(&d.wb, files_allowed(d));
-    cx.draft = draft;
+    cx.draft = draft.map(|(q, _)| q);
+    cx.draft_was = draft.map(|(_, was)| was);
     cx.evaluate(q, None)
 }
 
@@ -315,9 +387,19 @@ fn store(cx: &mut Ctx<'_>, qi: usize, t: &QTable, new_sheet: &mut Option<usize>)
 /// Commits an edit that may add a sheet, keeping the per-sheet selections in step.
 fn edit_and_load<R>(s: &mut Session, f: impl FnOnce(&mut Ctx<'_>, &mut Option<usize>) -> Result<R>) -> Result<R> {
     let mut new_sheet = None;
+    let d = s.doc()?;
+    let (left, selection) = (d.wb.active_sheet(), d.selection.clone());
     let r = edit(s, |cx| f(cx, &mut new_sheet))?;
     if let Some(at) = new_sheet {
         let d = s.doc_mut()?;
+        // The sheet it leaves keeps its selection, as when another is chosen.
+        let sheets = d.wb.sheets.len().saturating_sub(1);
+        if d.sheet_selections.len() < sheets {
+            d.sheet_selections.resize(sheets, crate::Selection::default());
+        }
+        if let Some(slot) = d.sheet_selections.get_mut(left) {
+            *slot = selection;
+        }
         d.sheet_selections.insert(at.min(d.sheet_selections.len()), crate::Selection::default());
     }
     Ok(r)
@@ -346,18 +428,22 @@ fn rename_references(queries: &mut [Query], old: &str, new: &str) {
 
 /// Stores `q` as query `at` (a new one without it) and, with `run`, evaluates and loads it, all in
 /// one step: when the query can't be read or loaded, nothing changes.
-fn save(s: &mut Session, at: Option<usize>, q: Query, run: bool) -> Result<Json> {
-    let result = run.then(|| evaluate(s.doc()?, Some(&q), &q).map_err(EngineError::Other)).transpose()?;
+fn save(s: &mut Session, at: Option<usize>, mut q: Query, run: bool) -> Result<Json> {
+    let d = s.doc()?;
+    let was = at.and_then(|i| d.wb.queries.get(i)).map_or_else(|| q.name.clone(), |old| old.name.clone());
+    let name = q.name.clone();
+    rename_references(std::slice::from_mut(&mut q), &was, &name);
+    let result = run.then(|| evaluate(d, Some((&q, &was)), &q).map_err(EngineError::Other)).transpose()?;
     edit_and_load(s, |cx, new_sheet| {
         let name = q.name.clone();
         let qi = at.unwrap_or(cx.wb.queries.len());
         // Loading somewhere else leaves the table it had behind.
         let left = match cx.wb.queries.get(qi) {
-            Some(old) if old.load.table != q.load.table => old.load.table.clone(),
+            Some(old) if old.load.table != q.load.table => Some(old.load.clone()),
             _ => None,
         };
-        if let Some(t) = left {
-            load::remove_table(cx, &t).map_err(EngineError::Other)?;
+        if let Some(l) = left {
+            load::remove_table(cx, &l).map_err(EngineError::Other)?;
         }
         match cx.wb.queries.get_mut(qi) {
             Some(slot) => {
@@ -378,12 +464,15 @@ fn save(s: &mut Session, at: Option<usize>, q: Query, run: bool) -> Result<Json>
 /// in that table to calculate.
 fn refresh_queries(s: &mut Session, idx: Vec<usize>) -> Result<Vec<Json>> {
     let mut out = Vec::with_capacity(idx.len());
+    let waits = waits_for(&s.doc()?.wb, &idx);
     let mut pending = idx;
+    // What doesn't read the workbook gives the same again: a file is read once.
+    let mut done = Default::default();
     while !pending.is_empty() {
         let d = s.doc()?;
         let get = |i: usize| d.wb.queries.get(i);
-        let waits = |i: usize| get(i).is_some_and(|q| pending.iter().any(|&o| o != i && get(o).is_some_and(|other| reads_table_of(&d.wb, q, other))));
-        let (later, mut now): (Vec<usize>, Vec<usize>) = pending.iter().copied().partition(|&i| waits(i));
+        let waiting = |i: usize| waits.iter().any(|(q, on)| *q == i && on.iter().any(|o| pending.contains(o)));
+        let (later, mut now): (Vec<usize>, Vec<usize>) = pending.iter().copied().partition(|&i| waiting(i));
         // Queries that feed each other in a circle can't all go last.
         pending = if now.is_empty() {
             now = later;
@@ -392,8 +481,11 @@ fn refresh_queries(s: &mut Session, idx: Vec<usize>) -> Result<Vec<Json>> {
             later
         };
         let mut cx = EvalCx::new(&d.wb, files_allowed(d));
+        cx.done = done;
         let results: Vec<(usize, String, QResult<std::sync::Arc<QTable>>)> =
             now.into_iter().filter_map(|i| get(i).map(|q| (i, q.name.clone(), cx.evaluate(q, None)))).collect();
+        done = cx.done;
+        done.retain(|name, _| d.wb.queries.iter().any(|q| q.name.eq_ignore_ascii_case(name) && !reads_workbook(&d.wb, q)));
         for (qi, name, r) in results {
             // One edit each, so a load that fails takes back only its own changes.
             let done = r.map_err(EngineError::Other).and_then(|t| edit_and_load(s, |cx, new| store(cx, qi, &t, new).map_err(EngineError::Other)));
@@ -565,13 +657,13 @@ fn delete(s: &mut Session, p: &Json) -> Result<Json> {
             "This query is in the part of the workbook Excel keeps its queries in, which is saved as it was: delete it in Excel.".into(),
         ));
     }
-    let table = q.load.table.filter(|_| bool_param(p, "deleteTable").unwrap_or(false));
+    let delete_table = bool_param(p, "deleteTable").unwrap_or(false);
     edit(s, |cx| {
         if qi < cx.wb.queries.len() {
             cx.wb.queries.remove(qi);
         }
-        if let Some(t) = table {
-            load::remove_table(cx, &t).map_err(EngineError::Other)?;
+        if delete_table {
+            load::remove_table(cx, &q.load).map_err(EngineError::Other)?;
         }
         Ok(json!({"deleted": q.name}))
     })

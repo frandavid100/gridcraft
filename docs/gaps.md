@@ -156,7 +156,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - Queries (`query.*`, [cli.md](cli.md#queries)) read delimited text, a folder of text files or
   workbooks, one workbook, or a table of this one; apply typed steps; load a table; and refresh with
   Refresh All. They are kept in GridCraft's own part of the `.xlsx`. Excel's own queries are read and
-  refreshed through an M interpreter (`crates/engine/src/query/m`).
+  refreshed through an M interpreter (`crates/engine/src/query/m`), except those of a Strict Open XML
+  file, which opens with a warning that they will be lost.
 - Missing: the query editor and every other window, XML, web and database sources (JSON through M only), refresh
   on a schedule, writing an edited query back to Excel's own definitions, the rest of the M library,
   relationships and the data model (`data.fromWeb`, `data.relationships`). **Estimate:** 60–100 h
