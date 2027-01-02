@@ -124,9 +124,12 @@ impl KeptPivots {
     pub fn cache(&self, part: &PreservedPart) -> PreservedPart {
         let mut out = part.clone();
         let Some(change) = self.caches.get(&normalize(&part.name)).filter(|c| **c != CacheChange::default()) else { return out };
+        // The root only: its extensions have an element of the same name.
+        let mut root = true;
         let data = edit(&part.data, &mut |name, attrs| {
+            let root = std::mem::take(&mut root);
             match (name, &change.source) {
-                ("pivotCacheDefinition", _) if change.refresh => set(attrs, "refreshOnLoad", "1"),
+                (_, _) if root && change.refresh => set(attrs, "refreshOnLoad", "1"),
                 ("worksheetSource", Some(source)) => {
                     attrs.retain(|(k, _)| !matches!(k.as_str(), "ref" | "sheet" | "name"));
                     source.iter().for_each(|(k, v)| set(attrs, k, v));

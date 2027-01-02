@@ -148,7 +148,11 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     wb.calc.precision_as_displayed = book.precision_as_displayed;
     // Some converters put control characters before a name, which no other format takes.
     let mut taken = std::collections::HashSet::new();
-    let names = book.names.iter().map(|n| (n, n.name.chars().filter(|c| !c.is_control()).collect::<String>()));
+    let names = book.names.iter().map(|n| {
+        let name: String = n.name.chars().filter(|c| !c.is_control()).collect();
+        // Those of Lotus 1-2-3 graphs can start with a digit: an .xlsx with one is damaged for Excel.
+        (n, if name.starts_with(|c: char| c.is_ascii_digit()) { format!("_{name}") } else { name })
+    });
     let names: Vec<_> = names
         .filter(|(n, name)| !name.is_empty() && (*name == n.name || !book.names.iter().any(|o| o.name == *name && o.scope == n.scope)))
         .collect();

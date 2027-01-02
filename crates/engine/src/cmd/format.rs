@@ -879,6 +879,9 @@ fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
 const MAX_WIDEN_CELLS: usize = 1_000_000;
 
 fn set_fmt(s: &mut Session, p: &Json, code: &str) -> Result<Json> {
+    if code.encode_utf16().count() > 255 {
+        return Err(EngineError::Other("A number format can't be longer than 255 characters.".into()));
+    }
     let nf = NumFmt::new(code);
     apply_style(s, p, |st| st.num_fmt = nf.clone())?;
     widen_for_numbers(s, p)

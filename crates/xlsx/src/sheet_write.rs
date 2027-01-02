@@ -39,7 +39,7 @@ use parts::{
     autofilter_xml, comments_xml, protected_ranges_xml, remap_query_fields, table_columns, table_filter, table_name, table_xml, thread_ids,
     threaded_xml, vml_xml,
 };
-use rules::{cf_rule_xml, solid_bar_x14, validation_xml, x14_cf_rule_xml};
+use rules::{cf_rule_xml, list_too_long, solid_bar_x14, validation_xml, x14_cf_rule_xml};
 
 fn sqref(ranges: &[RangeRef]) -> String {
     ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" ")
@@ -194,7 +194,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     part.features.views = vec![build_craft_view(sheet, selected)];
     part.columns = build_craft_cols(sheet, digit, &sid);
-    part.merges = sheet.merges.iter().filter(|m| !m.is_single()).copied().map(to_craft_range).collect();
+    part.merges = written_merges(&sheet.merges).into_iter().map(to_craft_range).collect();
 
     let rows = write_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
 
@@ -235,19 +235,73 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let mut xml = spell_out_ranges(String::from_utf8(part.to_xml(rows.outline().as_slice())).unwrap_or_default());
     if !notes_frag.is_empty() {
-        let after_data = xml
-            .find("</sheetData>")
-            .map(|p| p + "</sheetData>".len())
-            .or_else(|| xml.find("<sheetData/>").map(|p| p + "<sheetData/>".len()))
-            .unwrap_or(0);
-        let pos = ["<webPublishItems", "<tableParts", "<extLst", "</worksheet>"]
-            .iter()
-            .filter_map(|tag| xml[after_data..].find(tag).map(|p| after_data + p))
-            .min()
-            .unwrap_or(xml.len());
+        let pos = child_after_data(&xml, &["webPublishItems", "tableParts", "extLst"]);
         xml.insert_str(pos, &notes_frag);
     }
     (rows.placed_in(xml), rels)
+}
+
+/// Where the first of these children of the sheet starts in `xml`, looking after its cells, or
+/// where the sheet ends. One inside another child isn't it: a data bar's rule has its own `extLst`.
+fn child_after_data(xml: &str, names: &[&str]) -> usize {
+    let end = xml.rfind("</worksheet>").unwrap_or(xml.len());
+    let start = ["</sheetData>", "<sheetData/>"].iter().find_map(|t| xml.find(t).map(|p| p + t.len())).unwrap_or(0);
+    let (mut at, mut depth) = (start, 0usize);
+    while let Some(open) = xml.get(at..end).and_then(|r| r.find('<')).map(|p| at + p) {
+        let Some(tag) = xml.get(open + 1..end) else { break };
+        // A `>` can stand inside an attribute's value.
+        let mut quote = None;
+        let close = tag.bytes().position(|b| match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+                false
+            }
+            None => {
+                if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                }
+                b == b'>'
+            }
+        });
+        let Some(tag) = close.and_then(|c| tag.get(..c)) else { break };
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+        } else {
+            let name = tag.split([' ', '/', '\n', '\t', '\r']).next().unwrap_or_default();
+            if depth == 0 && names.contains(&name) {
+                return open;
+            }
+            if !tag.ends_with('/') && !tag.starts_with(['!', '?']) {
+                depth += 1;
+            }
+        }
+        at = open + 1 + tag.len() + 1;
+    }
+    end
+}
+
+/// The merged areas to write: those of one cell aren't, nor one over another, which Excel takes
+/// for damage.
+fn written_merges(merges: &[RangeRef]) -> Vec<RangeRef> {
+    let all: Vec<(usize, RangeRef)> = merges.iter().copied().filter(|m| !m.is_single()).enumerate().collect();
+    let mut order = all.clone();
+    order.sort_by_key(|(_, m)| (m.start.row, m.start.col));
+    let mut left_out = HashSet::new();
+    let (mut open, mut row): (Vec<RangeRef>, u32) = (vec![], 0);
+    for (i, m) in order {
+        if m.start.row > row {
+            row = m.start.row;
+            open.retain(|o| o.end.row >= row);
+        }
+        if open.iter().any(|o| o.intersects(&m)) {
+            left_out.insert(i);
+        } else {
+            open.push(m);
+        }
+    }
+    all.into_iter().filter(|(i, _)| !left_out.contains(i)).map(|(_, m)| m).collect()
 }
 
 /// `xml` with the ranges after its cells that name only rows or columns (`ref="1:5"`,
@@ -808,7 +862,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             );
         }
     }
-    let vals: Vec<&Validation> = sheet.validations.iter().filter(|v| !v.ranges.is_empty()).collect();
+    let vals: Vec<&Validation> = sheet.validations.iter().filter(|v| !v.ranges.is_empty() && !list_too_long(v)).collect();
     if !vals.is_empty() {
         let items = vals.iter().filter_map(|v| parse_craft_fragment(&validation_xml(v)).map(|el| craft_xlsx::DataValidation::read(&el))).collect();
         features.validations = Some(CraftDvs { items, ..Default::default() });

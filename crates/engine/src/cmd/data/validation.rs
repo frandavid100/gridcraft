@@ -213,6 +213,9 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let f1 = str_param(p, "formula1").unwrap_or("");
     let f1 = if kind == ValidationKind::List { list_source(f1) } else { f1.trim_start_matches('=').to_string() };
+    if kind == ValidationKind::List && f1.starts_with('"') && f1.encode_utf16().count() > 257 {
+        return Err(EngineError::Other("A list typed in the rule can't be longer than 255 characters. Put its values in cells.".into()));
+    }
     let dv = Validation {
         ranges: ranges.clone(),
         kind,

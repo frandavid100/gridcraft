@@ -748,6 +748,16 @@ pub fn phonetic_xml(text: &str, phonetic: Option<&PhoneticString>) -> String {
     s
 }
 
+/// The start of `text` that fits in `most` UTF-16 units, which is what Excel counts.
+pub fn cut_units(text: &str, most: usize) -> &str {
+    let mut units = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > most
+    });
+    end.and_then(|(i, _)| text.get(..i)).unwrap_or(text)
+}
+
 /// Formats a number for an XML attribute/value (shortest round-trip form).
 pub fn num(n: f64) -> String {
     let mut s = String::new();

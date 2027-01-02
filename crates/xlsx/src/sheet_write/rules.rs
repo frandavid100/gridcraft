@@ -1,4 +1,5 @@
 use super::*;
+use crate::xml::cut_units;
 
 fn cf_op_name(op: CfOperator) -> &'static str {
     match op {
@@ -314,6 +315,13 @@ fn validation_formula(f: &str) -> String {
     esc(&text_to_file(f.strip_prefix('=').unwrap_or(f)))
 }
 
+/// A list written in the rule itself can have 255 characters at most; with more, Excel takes the
+/// file for damaged.
+pub(super) fn list_too_long(v: &Validation) -> bool {
+    let list = v.f1.trim().strip_prefix('"').and_then(|l| l.strip_suffix('"')).filter(|_| v.kind == ValidationKind::List);
+    list.is_some_and(|l| l.replace("\"\"", "\"").encode_utf16().count() > 255)
+}
+
 pub(super) fn validation_xml(v: &Validation) -> String {
     let ty = match v.kind {
         ValidationKind::Any => "none",
@@ -346,9 +354,12 @@ pub(super) fn validation_xml(v: &Validation) -> String {
     if v.show_error {
         s.push_str(" showErrorMessage=\"1\"");
     }
-    for (a, t) in [("errorTitle", &v.error_title), ("error", &v.error_message), ("promptTitle", &v.input_title), ("prompt", &v.input_message)] {
+    // With a longer text, Excel takes the file for damaged.
+    for (a, t, most) in
+        [("errorTitle", &v.error_title, 32), ("error", &v.error_message, 255), ("promptTitle", &v.input_title, 32), ("prompt", &v.input_message, 255)]
+    {
         if !t.is_empty() {
-            let _ = write!(s, " {a}=\"{}\"", esc_attr(t));
+            let _ = write!(s, " {a}=\"{}\"", esc_attr(&encode_xstring(cut_units(t, most)).replace('\n', "_x000a_")));
         }
     }
     let _ = write!(s, " sqref=\"{}\">", sqref(&v.ranges));

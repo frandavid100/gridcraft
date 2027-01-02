@@ -1277,6 +1277,31 @@ fn vml_blocks(vml: &str) -> (Vec<u64>, Vec<u64>) {
     (idmap, spids)
 }
 
+/// A data bar's rule has an `extLst` of its own, before the place of the sheet's.
+#[test]
+fn what_follows_the_cells_stays_out_of_the_rules() {
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::{CfRule, CfValueKind, Color};
+    let (mut wb, _) = read_xlsx(&header_picture_package()).unwrap();
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.merges = ["A5:B6", "B6:C7", "D5:D6", "A7:A7"].into_iter().filter_map(RangeRef::parse).collect();
+    let (min, max) = (CfValueKind::Min, CfValueKind::Max);
+    let rule = CfRule::DataBar { min, max, color: Color::Rgb(0x638EC6), gradient: false, show_value: true, look: None };
+    sheet.cond_formats.push(gridcraft_model::CondFormat {
+        ranges: RangeRef::parse("A1:A4").into_iter().collect(),
+        rule,
+        priority: 1,
+        stop_if_true: false,
+    });
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let sx = u.text(&sheet_part(&u, "Invoice"));
+    assert!(sx.rfind("</conditionalFormatting>").unwrap() < sx.find("<legacyDrawing ").unwrap(), "{sx}");
+    assert!(sx.find("<legacyDrawingHF ").unwrap() < sx.rfind("<extLst>").unwrap(), "{sx}");
+    // Nor is a merged area written over another.
+    assert!(sx.contains("A5:B6") && sx.contains("D5:D6") && !sx.contains("B6:C7"), "{sx}");
+}
+
 #[test]
 fn notes_take_shape_blocks_the_header_pictures_dont_use() {
     let (wb, _) = read_xlsx(&header_picture_package()).unwrap();

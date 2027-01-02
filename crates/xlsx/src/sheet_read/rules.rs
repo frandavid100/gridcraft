@@ -294,6 +294,8 @@ pub(super) fn read_validation(v: &El) -> Option<Validation> {
     } else if !f1.starts_with('"') && !f1.is_empty() {
         f1 = from_file(&f1);
     }
+    // A line break is written `_x000a_`.
+    let text = |name: &str| v.attr(name).map(crate::xml::decode_xstring).unwrap_or_default();
     Some(Validation {
         ranges,
         kind,
@@ -303,11 +305,11 @@ pub(super) fn read_validation(v: &El) -> Option<Validation> {
         allow_blank: v.flag("allowBlank", false),
         // `showDropDown="1"` *hides* the in-cell list arrow.
         in_cell_dropdown: !v.flag("showDropDown", false),
-        input_title: v.attr("promptTitle").unwrap_or("").to_string(),
-        input_message: v.attr("prompt").unwrap_or("").to_string(),
+        input_title: text("promptTitle"),
+        input_message: text("prompt"),
         show_input: v.flag("showInputMessage", false),
-        error_title: v.attr("errorTitle").unwrap_or("").to_string(),
-        error_message: v.attr("error").unwrap_or("").to_string(),
+        error_title: text("errorTitle"),
+        error_message: text("error"),
         error_style: match v.attr("errorStyle") {
             Some("warning") => ErrorStyle::Warning,
             Some("information") => ErrorStyle::Information,

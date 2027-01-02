@@ -6568,6 +6568,56 @@ fn cell_picture_side_map_follows_fill_shift_merge_and_undo() {
     assert_eq!(cell_picture(&s, "XFD1048576").unwrap().alt, "grid edge");
 }
 
+/// What Excel can't read back is refused or cut, as it would be there.
+#[test]
+fn a_saved_file_has_nothing_too_long_for_excel() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "AÑO"})).unwrap();
+    assert!(s.execute("home.insertSheet", json!({"name": "año"})).is_err());
+    assert!(s.execute("sheet.rename", json!({"sheet": 0, "name": "😀".repeat(16)})).is_err());
+    s.execute("sheet.rename", json!({"sheet": 0, "name": "😀".repeat(15)})).unwrap();
+    assert!(s.execute("home.numberFormat", json!({"range": "A1", "code": "0".repeat(256)})).is_err());
+    assert!(s.execute("data.validation", json!({"range": "A1", "type": "list", "formula1": "opción,".repeat(40)})).is_err());
+    let long = "ñ😀\n".repeat(200);
+    let texts =
+        json!({"range": "A1", "type": "list", "formula1": "a,b", "inputTitle": long, "inputMessage": long, "errorTitle": long, "errorMessage": long});
+    s.execute("data.validation", texts).unwrap();
+    for (cell, text) in [("C1", long.as_str()), ("D1", long.as_str()), ("C2", "1")] {
+        s.execute("cell.set", json!({"cell": cell, "input": text})).unwrap();
+    }
+    s.execute("insert.table", json!({"range": "C1:D2", "headers": true})).unwrap();
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, report) = gridcraft_xlsx::read_xlsx(&saved).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let sheet = wb.active().unwrap();
+    let units = |t: &str| t.encode_utf16().count();
+    let v = &sheet.validations[0];
+    assert!(units(&v.input_title) <= 32 && units(&v.error_title) <= 32 && units(&v.input_message) <= 255 && units(&v.error_message) <= 255);
+    assert!(long.starts_with(&v.input_message) && units(&v.input_message) >= 254, "{}", v.input_message);
+    let names: Vec<&str> = sheet.tables[0].columns.iter().map(|c| c.name.as_str()).collect();
+    assert!(names[0] != names[1] && names.iter().all(|n| units(n) <= 255), "{names:?}");
+    assert_eq!(sheet.value(CellRef::new(0, 3)), Value::from(names[1]));
+}
+
+/// Moving a part of a merged area's cells unmerges it, as in Excel; one left where it was could end
+/// up over one that moved, which Excel takes for a damaged file.
+#[test]
+fn a_merged_area_moved_in_part_is_unmerged() {
+    let mut s = s();
+    for r in ["A4:B4", "B6:C6", "A9:A10"] {
+        s.execute("home.mergeCells", json!({"range": r})).unwrap();
+    }
+    let merges = |s: &Session| s.doc().unwrap().wb.active().unwrap().merges.iter().map(|m| m.a1()).collect::<Vec<_>>();
+    s.execute("home.deleteCells", json!({"range": "B1:C2", "shift": "up"})).unwrap();
+    assert_eq!(merges(&s), ["B4:C4", "A9:A10"]);
+    s.execute("home.insertCells", json!({"range": "B4", "shift": "right"})).unwrap();
+    assert_eq!(merges(&s), ["C4:D4", "A9:A10"]);
+    s.execute("home.insertCells", json!({"range": "A9", "shift": "right"})).unwrap();
+    assert_eq!(merges(&s), ["C4:D4"]);
+    s.execute("edit.undo", json!({"steps": 3})).unwrap();
+    assert_eq!(merges(&s), ["A4:B4", "B6:C6", "A9:A10"]);
+}
+
 #[test]
 fn cell_picture_cut_uses_live_source_after_edit() {
     for clear in [false, true] {

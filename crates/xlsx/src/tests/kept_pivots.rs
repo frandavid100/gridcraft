@@ -151,6 +151,17 @@ fn a_cache_whose_source_has_other_values_is_refreshed_on_open() {
 }
 
 #[test]
+fn only_the_root_of_a_refreshed_cache_says_so() {
+    let (_, mut parts) = open(RANGE);
+    let ext = r#"<extLst><ext uri="{725AE2AE-9491-48be-B2B4-4EB974FC3084}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:pivotCacheDefinition/></ext></extLst></pivotCacheDefinition>"#;
+    parts.insert(CACHE.to_string(), parts[CACHE].replace("</pivotCacheDefinition>", ext));
+    let (mut wb, _) = read_xlsx(&zipped(&parts)).unwrap();
+    wb.sheet_mut(0).unwrap().cells.set(CellRef::new(1, 1), Cell::value(Value::number(30.0)));
+    let cache = text(&write_xlsx(&wb).unwrap(), CACHE).unwrap();
+    assert!(cache.contains("<x14:pivotCacheDefinition/>") && cache.matches("refreshOnLoad").count() == 1, "{cache}");
+}
+
+#[test]
 fn an_edited_pivot_table_is_saved_from_the_model_and_the_other_as_it_was() {
     let (mut wb, parts) = open(RANGE);
     wb.sheet_mut(1).unwrap().pivots[0].grand_totals_rows = false;
