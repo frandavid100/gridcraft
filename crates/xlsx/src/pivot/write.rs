@@ -550,14 +550,17 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
     for (b, list) in groupings.iter_mut() {
         list.sort_by_key(|g| g.fineness());
         let (min, max) = fields.get(*b).map(|f| (f.stats.min, f.stats.max)).unwrap_or((0.0, 0.0));
+        let blanks = fields.get(*b).is_some_and(|f| f.stats.blank);
         let (start, end) = (min.floor(), max.floor() + 1.0);
         let of: Vec<&PivotField> = axis.iter().copied().filter(|f| find(fields, &f.source_col) == Some(*b)).collect();
         let make = |by: PivotDateGroup| {
             let mut items = group_items(date_system, by, start, end);
-            // The first has the blank cells, by the name that the field gives them.
-            let mut blank = of.iter().filter(|f| f.date_group == by).flat_map(|f| &f.item_captions);
-            if let (Some((_, own)), Some(first)) = (blank.find(|(l, n)| l == "(blank)" && n.starts_with('<')), items.first_mut()) {
-                first.clone_from(own);
+            // The first has the blank cells, by the name that the report shows: that of the field, or ours.
+            // With another, they would change it when the saved report is refreshed.
+            let mut names = of.iter().filter(|f| f.date_group == by).flat_map(|f| &f.item_captions);
+            let own = names.find(|(l, _)| l == "(blank)").map(|(_, n)| n.as_str()).filter(|n| n.starts_with('<'));
+            if let (Some(name), Some(first)) = (own.or(blanks.then_some("(blank)")), items.first_mut()) {
+                *first = name.to_string();
             }
             Group { by, base: *b, par: None, start, end, items }
         };

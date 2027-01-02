@@ -2758,3 +2758,24 @@ fn a_filter_of_a_number_with_spaces_and_the_name_of_the_blank_dates_are_saved() 
     assert_eq!(pt.filters[0].selected.as_deref(), Some(&["15".to_string()][..]));
     assert_eq!(pt.rows[0].item_captions, [("(blank)".to_string(), "<15/01/26".to_string())]);
 }
+
+/// They were called "<1/15/2026" after saving, opening and refreshing.
+#[test]
+fn the_blank_dates_keep_their_name_after_saving_and_refreshing() {
+    let mut s = sales();
+    s.execute("range.setValues", json!({"range": "A14", "values": [["West", "Plums", null, 1, 5]]})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E14", "rows": ["Date"], "values": ["Units"]})).unwrap();
+    s.execute("pivot.group", json!({"field": "Date", "by": "months"})).unwrap();
+    let wb = (*s.doc().unwrap().wb).clone();
+    let si = wb.sheets.iter().position(|s| !s.pivots.is_empty()).unwrap();
+    let names = |wb: &gridcraft_model::Workbook| {
+        let sh = &wb.sheets[si];
+        let r = sh.pivots[0].last_range.unwrap();
+        (r.start.row..=r.end.row).map(|row| format!("{:?}", sh.value(CellRef::new(row, r.start.col)))).collect::<Vec<_>>()
+    };
+    let shown = names(&wb);
+    assert!(shown.iter().any(|n| n.contains("(blank)")), "{shown:?}");
+    let mut back = crate::io::open_bytes("a.xlsx", &crate::io::save_bytes(&wb, "a.xlsx").unwrap()).unwrap().0;
+    crate::pivot::refresh(&mut back, si, 0, false).unwrap();
+    assert_eq!(names(&back), shown);
+}
