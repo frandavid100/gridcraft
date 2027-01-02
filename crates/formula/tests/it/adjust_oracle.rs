@@ -200,6 +200,8 @@ mod old {
                 let stays = moved.as_ref().is_some_and(|m| m.contains_range(&own));
                 if range.contains_range(&own) && !stays { None } else { Some(r.clone()) }
             }
+            // It had none, and the edits compared here have none either.
+            Edit::PushCells { .. } => Some(r.clone()),
         }
     }
 }
