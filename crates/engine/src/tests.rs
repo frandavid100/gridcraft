@@ -11777,3 +11777,36 @@ fn a_protected_sheet_keeps_its_merges_rules_and_locked_formats() {
     s.execute("review.unprotectSheet", json!({})).unwrap();
     s.execute("home.mergeCenter", json!({"range": "A5:B6"})).unwrap();
 }
+
+/// A sheet or a name is the same one whatever the case of its accented letters, for a formula that
+/// reads it, when its value changes and when rows are inserted.
+#[test]
+fn accented_names_are_the_same_in_any_case() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let run = |s: &mut Session, cmd: &str, p: serde_json::Value| s.execute(cmd, p).unwrap();
+    run(&mut s, "home.insertSheet", json!({"name": "AÑO"}));
+    run(&mut s, "cell.set", json!({"cell": "A3", "input": "5"}));
+    run(&mut s, "formulas.defineName", json!({"name": "ÍNDICE", "refersTo": "=7"}));
+    run(&mut s, "home.insertSheet", json!({"name": "Lee"}));
+    // More than the lookups that are answered without an index.
+    for row in 1..=40 {
+        run(&mut s, "cell.set", json!({"cell": format!("A{row}"), "input": "=índice*2"}));
+    }
+    run(&mut s, "cell.set", json!({"cell": "B1", "input": "=año!A3"}));
+    let shown = |s: &Session, cell: &str| {
+        let wb = &s.doc().unwrap().wb;
+        wb.sheets[wb.sheet_index("Lee").unwrap()].value(CellRef::parse(cell).unwrap()).clone()
+    };
+    run(&mut s, "formulas.calculateNow", json!({}));
+    for row in [1, 20, 40] {
+        assert_eq!(shown(&s, &format!("A{row}")), Value::Number(14.0), "A{row}");
+    }
+    run(&mut s, "formulas.defineName", json!({"name": "índice", "refersTo": "=8"}));
+    assert_eq!(s.doc().unwrap().wb.names.iter().filter(|n| n.name.to_lowercase() == "índice").count(), 1);
+    assert_eq!(shown(&s, "A40"), Value::Number(16.0));
+    run(&mut s, "sheet.activate", json!({"sheet": "AÑO"}));
+    run(&mut s, "home.insertRows", json!({"rows": "1:2"}));
+    run(&mut s, "cell.set", json!({"cell": "A5", "input": "6"}));
+    assert_eq!(shown(&s, "B1"), Value::Number(6.0));
+}

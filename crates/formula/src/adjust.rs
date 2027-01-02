@@ -1,7 +1,7 @@
 //! Reference adjustment: copying formulas, inserting/deleting rows and columns, moving cells,
 //! renaming and deleting sheets.
 
-use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef};
+use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, same_name};
 
 use crate::ast::{Anchor, Expr, RefKind, Reference, SheetSel, clamp_anchor};
 
@@ -163,8 +163,8 @@ pub enum Edit {
 /// Whether `r`, in a formula living on sheet `host`, points into sheet `target`.
 fn on_target(r: &Reference, host: &str, target: &str) -> bool {
     match &r.sheet {
-        SheetSel::Current => host.eq_ignore_ascii_case(target),
-        SheetSel::Named(n) => n.eq_ignore_ascii_case(target),
+        SheetSel::Current => same_name(host, target),
+        SheetSel::Named(n) => same_name(n, target),
         SheetSel::Span(..) => false,
     }
 }
@@ -490,12 +490,12 @@ pub fn rename_sheet(e: Expr, old: &str, new: &str) -> Expr {
     e.map(&mut |x| match x {
         Expr::Ref(mut r) => {
             match &mut r.sheet {
-                SheetSel::Named(n) if n.eq_ignore_ascii_case(old) => *n = new.to_string(),
+                SheetSel::Named(n) if same_name(n, old) => *n = new.to_string(),
                 SheetSel::Span(a, b) => {
-                    if a.eq_ignore_ascii_case(old) {
+                    if same_name(a, old) {
                         *a = new.to_string();
                     }
-                    if b.eq_ignore_ascii_case(old) {
+                    if same_name(b, old) {
                         *b = new.to_string();
                     }
                 }
@@ -507,7 +507,7 @@ pub fn rename_sheet(e: Expr, old: &str, new: &str) -> Expr {
         // stores it (the printer adds the quotes).
         // A sheet name may itself hold a '!', so the name splits at its last one.
         Expr::Name(n) => match n.rsplit_once('!') {
-            Some((sheet, rest)) if sheet.eq_ignore_ascii_case(old) => Expr::Name(format!("{new}!{rest}")),
+            Some((sheet, rest)) if same_name(sheet, old) => Expr::Name(format!("{new}!{rest}")),
             _ => Expr::Name(n),
         },
         other => other,
@@ -517,12 +517,12 @@ pub fn rename_sheet(e: Expr, old: &str, new: &str) -> Expr {
 /// References to a deleted sheet become `#REF!`. `order` lists the sheet names (before the deletion) in tab order:
 /// a 3-D span that loses an end sheet shrinks to the neighbouring surviving sheet, as in Excel.
 pub fn delete_sheet(e: Expr, name: &str, order: &[String]) -> Expr {
-    let pos = |n: &str| order.iter().position(|o| o.eq_ignore_ascii_case(n));
+    let pos = |n: &str| order.iter().position(|o| same_name(o, n));
     e.map(&mut |x| match x {
-        Expr::Ref(r) if r.sheet_name().is_some_and(|n| n.eq_ignore_ascii_case(name)) => Expr::Error(CellError::Ref),
+        Expr::Ref(r) if r.sheet_name().is_some_and(|n| same_name(n, name)) => Expr::Error(CellError::Ref),
         Expr::Ref(mut r) => {
             if let SheetSel::Span(a, b) = &r.sheet
-                && (a.eq_ignore_ascii_case(name) || b.eq_ignore_ascii_case(name))
+                && (same_name(a, name) || same_name(b, name))
             {
                 let (Some(ia), Some(ib)) = (pos(a), pos(b)) else { return Expr::Ref(r) };
                 if ia == ib {
@@ -530,9 +530,9 @@ pub fn delete_sheet(e: Expr, name: &str, order: &[String]) -> Expr {
                 }
                 // The deleted end moves one sheet towards the other end; the span keeps its direction.
                 let inward = |from: usize, to: usize| order.get(if from < to { from + 1 } else { from.saturating_sub(1) });
-                let (na, nb) = if a.eq_ignore_ascii_case(name) { (inward(ia, ib), order.get(ib)) } else { (order.get(ia), inward(ib, ia)) };
+                let (na, nb) = if same_name(a, name) { (inward(ia, ib), order.get(ib)) } else { (order.get(ia), inward(ib, ia)) };
                 let (Some(na), Some(nb)) = (na, nb) else { return Expr::Error(CellError::Ref) };
-                r.sheet = if na.eq_ignore_ascii_case(nb) { SheetSel::Named(na.clone()) } else { SheetSel::Span(na.clone(), nb.clone()) };
+                r.sheet = if same_name(na, nb) { SheetSel::Named(na.clone()) } else { SheetSel::Span(na.clone(), nb.clone()) };
             }
             Expr::Ref(r)
         }

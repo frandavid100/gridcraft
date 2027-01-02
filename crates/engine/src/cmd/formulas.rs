@@ -399,11 +399,11 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
                 None | Some("Workbook") => None,
                 Some(sh) => Some(d.wb.sheet_index(sh).ok_or_else(|| bad("formulas.defineName", "no such sheet"))?),
             };
-            if !d.wb.names.iter().any(|n| n.name.eq_ignore_ascii_case(old_name) && n.scope == old_scope) {
+            if !d.wb.names.iter().any(|n| gridcraft_core::same_name(&n.name, old_name) && n.scope == old_scope) {
                 return Err(bad("formulas.defineName", "no such name to edit"));
             }
-            let same = old_name.eq_ignore_ascii_case(&name) && old_scope == scope;
-            if !same && d.wb.names.iter().any(|n| n.name.eq_ignore_ascii_case(&name) && n.scope == scope) {
+            let same = gridcraft_core::same_name(old_name, &name) && old_scope == scope;
+            if !same && d.wb.names.iter().any(|n| gridcraft_core::same_name(&n.name, &name) && n.scope == scope) {
                 return Err(EngineError::Other("The name entered already exists. Enter a unique name.".into()));
             }
             Some((old_name.to_string(), old_scope))
@@ -414,16 +414,16 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some((old_name, old_scope)) = &old {
             // Formulas are renamed while the old name is still defined, so a chart series named
             // by it is still read as a reference.
-            if !old_name.eq_ignore_ascii_case(&name) || *old_scope != scope {
+            if !gridcraft_core::same_name(old_name, &name) || *old_scope != scope {
                 rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name, scope)?;
             }
         }
         // One guard for the batch: each guard's drop resyncs the parsed name trees.
         let mut names = cx.wb.names_mut();
         if let Some((old_name, old_scope)) = &old {
-            names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
+            names.retain(|n| !(gridcraft_core::same_name(&n.name, old_name) && n.scope == *old_scope));
         }
-        names.retain(|n| !(n.name.eq_ignore_ascii_case(&name) && n.scope == scope));
+        names.retain(|n| !(gridcraft_core::same_name(&n.name, &name) && n.scope == scope));
         names.push(DefinedName { name: name.clone(), scope, formula: refers.clone(), comment: comment.clone(), hidden: false });
         drop(names);
         cx.structural = true;
@@ -440,12 +440,12 @@ fn rename_name_in_formulas(
     new: &str,
     new_scope: Option<usize>,
 ) -> Result<()> {
-    let shadowed: HashSet<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
+    let shadowed: HashSet<usize> = wb.names.iter().filter(|n| gridcraft_core::same_name(&n.name, old)).filter_map(|n| n.scope).collect();
     // The edited definition itself goes away, so it hides nothing.
     let new_shadowed: HashSet<usize> = wb
         .names
         .iter()
-        .filter(|n| n.name.eq_ignore_ascii_case(new) && !(n.scope == old_scope && n.name.eq_ignore_ascii_case(old)))
+        .filter(|n| gridcraft_core::same_name(&n.name, new) && !(n.scope == old_scope && gridcraft_core::same_name(&n.name, old)))
         .filter_map(|n| n.scope)
         .collect();
     let applies = |sheet: usize| match old_scope {
@@ -454,7 +454,7 @@ fn rename_name_in_formulas(
     };
     let affected_callers = (0..wb.sheets.len()).filter(|&sheet| applies(sheet)).count();
     // Without another definition, no other sheet reads a bare `old` as something else.
-    let other_definition = wb.names.iter().any(|n| n.scope != old_scope && n.name.eq_ignore_ascii_case(old));
+    let other_definition = wb.names.iter().any(|n| n.scope != old_scope && gridcraft_core::same_name(&n.name, old));
     let rename_in_workbook_names = affected_callers > 0 && (affected_callers == wb.sheets.len() || !other_definition);
     let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
     let captured = std::cell::Cell::new(false);
@@ -462,7 +462,7 @@ fn rename_name_in_formulas(
         // A workbook name is evaluated on its calling sheet. Reject an edit if binding
         // its bare references to one definition would change what other callers see.
         let probe = NameRename { old, new, bare: true, old_qualifier: &|_| false, scope_qualifier: Some(workbook), qualify_workbook: &|_| true };
-        for name in wb.names.iter().filter(|n| n.scope.is_none() && !(old_scope.is_none() && n.name.eq_ignore_ascii_case(old))) {
+        for name in wb.names.iter().filter(|n| n.scope.is_none() && !(old_scope.is_none() && gridcraft_core::same_name(&n.name, old))) {
             if let Ok(expr) = gridcraft_formula::parse_name(&name.formula)
                 && rename_free_name(expr.clone(), &probe, &mut Vec::new(), &captured, 0) != expr
             {
@@ -475,8 +475,8 @@ fn rename_name_in_formulas(
         }
     }
 
-    let sheet_of: HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
-    let sheet_index = |name: &str| sheet_of.get(&name.to_ascii_lowercase()).copied();
+    let sheet_of: HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (gridcraft_core::name_key(&s.name), i)).collect();
+    let sheet_index = |name: &str| sheet_of.get(&gridcraft_core::name_key(name)).copied();
     let old_qualifier = |qualifier: &str| {
         if qualifier == workbook { old_scope.is_none() } else { sheet_index(qualifier).is_some_and(applies) }
     };
@@ -492,14 +492,14 @@ fn rename_name_in_formulas(
                 let mut host = Some(i);
                 let mut disconnects = false;
                 let resolution = crate::pivot::resolve_source_with_names(wb, &pivot.source, i, |definition| {
-                    if definition.scope == old_scope && definition.name.eq_ignore_ascii_case(old) {
+                    if definition.scope == old_scope && gridcraft_core::same_name(&definition.name, old) {
                         disconnects |= scope_qualifier.is_some() || workbook_destination_is_shadowed(host) || destination_is_table;
                     }
                     host = definition.scope;
                 });
                 // Keep the direct-source check, but don't reject an edit just because an
                 // already broken alias chain happened to visit this definition.
-                let direct = pivot.source.trim().trim_start_matches('=').trim().eq_ignore_ascii_case(old);
+                let direct = gridcraft_core::same_name(pivot.source.trim().trim_start_matches('=').trim(), old);
                 if disconnects && (direct || resolution.is_ok()) {
                     return Err(EngineError::Other(format!("The name {old} can't be changed without changing the source of {}.", pivot.name)));
                 }
@@ -572,11 +572,11 @@ fn rename_free_name(
     match e {
         Expr::Name(n) => {
             if let Some((qualifier, bare)) = n.rsplit_once('!') {
-                if bare.eq_ignore_ascii_case(names.old) && (names.old_qualifier)(qualifier) {
+                if gridcraft_core::same_name(bare, names.old) && (names.old_qualifier)(qualifier) {
                     let qualifier = names.replacement_qualifier(Some(qualifier)).unwrap_or(qualifier);
                     return Expr::Name(format!("{qualifier}!{}", names.new));
                 }
-            } else if names.bare && n.eq_ignore_ascii_case(names.old) && !is_bound(bound, &n) {
+            } else if names.bare && gridcraft_core::same_name(&n, names.old) && !is_bound(bound, &n) {
                 if let Some(qualifier) = names.replacement_qualifier(None) {
                     return Expr::Name(format!("{qualifier}!{}", names.new));
                 }
@@ -680,7 +680,7 @@ fn delete_name(s: &mut Session, p: &Json) -> Result<Json> {
     };
     edit(s, |cx| {
         let before = cx.wb.names.len();
-        cx.wb.names_mut().retain(|n| !(n.name.eq_ignore_ascii_case(&name) && scope.is_none_or(|sc| n.scope == sc)));
+        cx.wb.names_mut().retain(|n| !(gridcraft_core::same_name(&n.name, &name) && scope.is_none_or(|sc| n.scope == sc)));
         if cx.wb.names.len() == before {
             return Err(bad("formulas.deleteName", "no such name"));
         }
@@ -757,7 +757,7 @@ fn create_from_selection(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Excel asks before replacing an existing name; here it's kept unless `replace` is set, and
     // reported.
-    let exists = |n: &str| d.wb.names.iter().any(|x| x.name.eq_ignore_ascii_case(n) && x.scope.is_none());
+    let exists = |n: &str| d.wb.names.iter().any(|x| gridcraft_core::same_name(&x.name, n) && x.scope.is_none());
     // A label that names one of GridCraft's own hidden data names would replace part of an item
     // (see `refuse_stash_name`).
     let force = bool_param(p, "force").unwrap_or(false);
@@ -769,7 +769,7 @@ fn create_from_selection(s: &mut Session, p: &Json) -> Result<Json> {
         // One guard for the batch: each guard's drop resyncs the parsed name trees.
         let mut names = cx.wb.names_mut();
         for (name, f) in made {
-            names.retain(|x| !(x.name.eq_ignore_ascii_case(&name) && x.scope.is_none()));
+            names.retain(|x| !(gridcraft_core::same_name(&x.name, &name) && x.scope.is_none()));
             names.push(DefinedName { name, scope: None, formula: f, comment: String::new(), hidden: false });
         }
         drop(names);
