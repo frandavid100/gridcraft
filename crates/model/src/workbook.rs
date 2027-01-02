@@ -728,12 +728,6 @@ fn reference_name(formula: &str) -> Option<String> {
 /// The defined name of a sheet's print area in a file.
 pub const PRINT_AREA_NAME: &str = "_xlnm.Print_Area";
 
-/// Whether two sheet or defined names are the same one, as Excel compares them: `AÑO` is `año`, and
-/// a file with both is damaged for it.
-pub fn same_name(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && !b.is_ascii() && a.to_lowercase() == b.to_lowercase())
-}
-
 impl Workbook {
     /// Rewrites every reference the workbook holds with `f`, given where each is held, in one
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
@@ -998,7 +992,7 @@ impl Workbook {
         self.sheets.get_mut(i).map(Arc::make_mut)
     }
     pub fn sheet_index(&self, name: &str) -> Option<usize> {
-        self.sheets.iter().position(|s| same_name(&s.name, name))
+        self.sheets.iter().position(|s| gridcraft_core::same_name(&s.name, name))
     }
     /// The index of the worksheet shown by the workbook's window. XLSX can additionally
     /// remember an imported active chart sheet that the app cannot show.
@@ -1070,12 +1064,12 @@ impl Workbook {
     }
     /// Where in `names` [`Workbook::name`] finds `name` seen from `sheet`.
     pub fn name_position(&self, name: &str, sheet: usize) -> Option<usize> {
-        self.names.iter().position(|n| n.scope == Some(sheet) && same_name(&n.name, name)).or_else(|| self.workbook_name_position(name))
+        self.names.iter().position(|n| n.scope == Some(sheet) && gridcraft_core::same_name(&n.name, name)).or_else(|| self.workbook_name_position(name))
     }
     /// Where in `names` the workbook-wide name `name` is: the definition
     /// [`Workbook::parsed_name_reference`] finds for `[0]!name`, whatever the sheets define.
     pub fn workbook_name_position(&self, name: &str) -> Option<usize> {
-        self.names.iter().position(|n| n.scope.is_none() && same_name(&n.name, name))
+        self.names.iter().position(|n| n.scope.is_none() && gridcraft_core::same_name(&n.name, name))
     }
     /// A formula that is a defined-name reference, allowing enclosing parentheses: its
     /// explicitly qualified sheet (if any), bare name, and definition visible there. An

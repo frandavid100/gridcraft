@@ -367,7 +367,7 @@ fn take_cells(cx: &mut Ctx, c: &View, si: usize, cells: &[CellRef], styles: &mut
 
 /// A table of the file's sheet `name` whose name something in the open workbook has.
 fn table_conflict(wb: &Workbook, other: &Workbook, name: &str) -> Option<String> {
-    let taken = |t: &str| wb.table(t).is_some() || wb.names.iter().any(|n| n.name.eq_ignore_ascii_case(t));
+    let taken = |t: &str| wb.table(t).is_some() || wb.names.iter().any(|n| gridcraft_core::same_name(&n.name, t));
     sheet_named(other, name)?.tables.iter().map(|t| &t.name).find(|t| taken(t)).cloned()
 }
 
@@ -418,7 +418,7 @@ fn bring_sheet(cx: &mut Ctx, c: &View, name: &str, at: usize) -> Result<()> {
         t.id = table;
     }
     let from = c.other.sheets.iter().position(|s| Arc::ptr_eq(s, source));
-    let has = |n: &DefinedName| cx.wb.names.iter().any(|x| x.scope.is_none() && x.name.eq_ignore_ascii_case(&n.name));
+    let has = |n: &DefinedName| cx.wb.names.iter().any(|x| x.scope.is_none() && gridcraft_core::same_name(&x.name, &n.name));
     let names: Vec<DefinedName> = c
         .other
         .names

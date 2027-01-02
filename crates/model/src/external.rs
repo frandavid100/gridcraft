@@ -69,7 +69,7 @@ impl ExternalBooks {
             return None;
         }
         let (book, data, name) = self.book(qualifier)?;
-        let sheet = data.sheets.iter().position(|(n, cells)| cells.is_some() && n.eq_ignore_ascii_case(name))?;
+        let sheet = data.sheets.iter().position(|(n, cells)| cells.is_some() && gridcraft_core::same_name(n, name))?;
         Self::place(book, sheet)
     }
 
@@ -79,7 +79,7 @@ impl ExternalBooks {
             return None;
         }
         let (book, data, first) = self.book(first)?;
-        let find = |name: &str| data.sheets.iter().position(|(n, _)| n.eq_ignore_ascii_case(name));
+        let find = |name: &str| data.sheets.iter().position(|(n, _)| gridcraft_core::same_name(n, name));
         let (i, j) = (find(first)?, find(last)?);
         (i.min(j)..=i.max(j)).map(|s| data.sheets.get(s)?.1.as_ref().and_then(|_| Self::place(book, s))).collect()
     }
@@ -90,7 +90,7 @@ impl ExternalBooks {
             return None;
         }
         let (book, data, sheet) = self.book(qualifier)?;
-        let scope = if sheet.is_empty() { None } else { Some(data.sheets.iter().position(|(n, _)| n.eq_ignore_ascii_case(sheet))?) };
+        let scope = if sheet.is_empty() { None } else { Some(data.sheets.iter().position(|(n, _)| gridcraft_core::same_name(n, sheet))?) };
         let found = |scope: Option<usize>| data.names.iter().find(|(n, of, ..)| *of == scope && gridcraft_formula::same_name(n, name));
         let (.., on, range) = found(scope).or_else(|| found(None))?;
         data.sheets.get(*on)?.1.as_ref()?;

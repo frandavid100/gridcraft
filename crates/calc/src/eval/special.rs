@@ -343,7 +343,7 @@ impl NameIndex {
         NAME_INDEXES_BUILT.with(|n| n.set(n.get().saturating_add(1)));
         let mut by_name = HashMap::new();
         for (i, n) in wb.names.iter().enumerate() {
-            by_name.entry((n.name.to_ascii_lowercase(), n.scope)).or_insert(i);
+            by_name.entry((gridcraft_core::name_key(&n.name), n.scope)).or_insert(i);
         }
         NameIndex { by_name }
     }
@@ -352,14 +352,14 @@ impl NameIndex {
     /// scoped to that sheet first, then a workbook-wide one. Its unindexed twin is
     /// [`Workbook::name_position`], which must find the same name.
     pub fn find(&self, name: &str, sheet: usize) -> Option<usize> {
-        let lower = name.to_ascii_lowercase();
+        let lower = gridcraft_core::name_key(name);
         self.by_name.get(&(lower.clone(), Some(sheet))).or_else(|| self.by_name.get(&(lower, None))).copied()
     }
 
     /// Where in `wb.names` the workbook-wide name `name` is (for `[0]!name`), as
     /// [`Workbook::workbook_name_position`] finds it.
     pub fn find_workbook(&self, name: &str) -> Option<usize> {
-        self.by_name.get(&(name.to_ascii_lowercase(), None)).copied()
+        self.by_name.get(&(gridcraft_core::name_key(name), None)).copied()
     }
 }
 
@@ -966,7 +966,7 @@ impl Walk<'_, '_> {
             return;
         }
         let name_sheet = definition.scope.unwrap_or(sheet);
-        let key = (definition.name.to_ascii_lowercase(), definition.scope, name_sheet);
+        let key = (gridcraft_core::name_key(&definition.name), definition.scope, name_sheet);
         // Looked up before the depth bound: a hit doesn't recurse.
         match self.names.entries.get(&key) {
             // A direct self-call (a recursive LAMBDA): it reads what the body being collected reads,

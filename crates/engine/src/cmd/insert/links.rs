@@ -85,7 +85,7 @@ fn links_outside(wb: &Workbook, sheet: usize, target: &str) -> bool {
     // Sheet names can't hold `: \ / ? * [ ]`, so `https://…!A1` or `C:\…!A1` is no sheet reference,
     // and `Book.xlsx#Sheet1!A1` is a place in another file unless a sheet has that name.
     let on_sheet = on.is_none_or(|name| {
-        wb.sheets.iter().any(|s| s.name.eq_ignore_ascii_case(&name))
+        wb.sheets.iter().any(|s| gridcraft_core::same_name(&s.name, &name))
             || (!name.is_empty() && !name.contains([':', '\\', '/', '?', '*', '[', ']', '#']))
     });
     !(on_sheet && RangeRef::parse(body).is_some())

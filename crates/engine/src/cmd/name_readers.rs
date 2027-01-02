@@ -177,7 +177,7 @@ fn changed_names<'a>(old: impl IntoIterator<Item = &'a DefinedName>, new: impl I
         names
             .into_iter()
             .map(|n| {
-                let name = n.name.to_ascii_lowercase();
+                let name = gridcraft_core::name_key(&n.name);
                 let place = places.entry((name.clone(), n.scope)).or_insert(0);
                 let key = (name, n.scope, *place, n.formula.as_str());
                 *place = place.saturating_add(1);
@@ -194,7 +194,7 @@ fn changed_names<'a>(old: impl IntoIterator<Item = &'a DefinedName>, new: impl I
 /// the dynamic formulas the same `#REF!` before and after, and needs no pass over them. The
 /// judgement is made on each definition's tree ([`may_give_reference`]).
 fn may_be_references(names: &[&DefinedName], affected: &HashSet<String>) -> bool {
-    names.iter().filter(|n| affected.contains(&n.name.to_ascii_lowercase())).any(|n| may_give_reference(&n.formula))
+    names.iter().filter(|n| affected.contains(&gridcraft_core::name_key(&n.name))).any(|n| may_give_reference(&n.formula))
 }
 
 /// Whether the definition `formula` may evaluate to a reference, judged by its tree,
@@ -374,9 +374,9 @@ fn name_readers(wb: &Workbook, changed: &HashSet<String>) -> (Vec<Key>, HashSet<
             #[cfg(test)]
             DEFINITIONS_PARSED.with(|count| count.set(count.get().saturating_add(1)));
             let Ok(e) = gridcraft_formula::parse_name(&n.formula) else { continue };
-            let name = n.name.to_ascii_lowercase();
+            let name = gridcraft_core::name_key(&n.name);
             for_each_mention(&e, |m| {
-                mentioned.insert(m.to_ascii_lowercase());
+                mentioned.insert(gridcraft_core::name_key(m));
             });
             for m in mentioned.drain() {
                 // The owning name's copy, and the mentioned name's own copy the first time it is a key.
@@ -409,7 +409,7 @@ fn name_readers(wb: &Workbook, changed: &HashSet<String>) -> (Vec<Key>, HashSet<
     }
     // A formula's text is the source of its tree (printed from it, or the text it was parsed
     // from), and the parser keeps each name it reads as written there, so a formula whose text
-    // doesn't contain an affected name (ASCII case aside, as names resolve) can't mention one
+    // doesn't contain an affected name (case aside, as names resolve) can't mention one
     // and its tree isn't walked. With many affected names the text tests could cost more than
     // the walks, so every tree is walked then.
     let screen = affected.len() <= MAX_SCREENED_NAMES;
@@ -422,7 +422,7 @@ fn name_readers(wb: &Workbook, changed: &HashSet<String>) -> (Vec<Key>, HashSet<
             {
                 let mut found = false;
                 for_each_mention(&e, |m| {
-                    if !found && affected.contains(&m.to_ascii_lowercase()) {
+                    if !found && affected.contains(&gridcraft_core::name_key(m)) {
                         found = true;
                     }
                 });
@@ -492,7 +492,7 @@ fn index_budget() -> usize {
 /// walking its tree. A speed switch, not a limit: the result is the same either way.
 const MAX_SCREENED_NAMES: usize = 32;
 
-/// Whether `text` contains one of `names` (lower-cased), ASCII case aside: whether a formula with
+/// Whether `text` contains one of `names` (lower-cased), case aside: whether a formula with
 /// this text can mention one of them. An empty name can't be ruled out.
 fn text_may_mention(text: &str, names: &HashSet<String>) -> bool {
     mentions(text, names, true)
@@ -509,7 +509,7 @@ fn has_capital(text: &str) -> bool {
 /// own lower-cased copy and is searched as it is.
 fn mentions(text: &str, names: &HashSet<String>, capitals: bool) -> bool {
     // A name longer than the text can't be in it, and needs no copy of the text.
-    if names.iter().all(|n| n.len() > text.len()) {
+    if text.is_ascii() && names.iter().all(|n| n.len() > text.len()) {
         return false;
     }
     // The text is lower-cased once and each name found with `str::contains`, whose search takes
@@ -517,7 +517,7 @@ fn mentions(text: &str, names: &HashSet<String>, capitals: bool) -> bool {
     // cost the text's length times the name's on a text that nearly matches everywhere (a run of
     // one letter, names of that letter ending in another), minutes for one Watch Window change.
     // The copy is one formula's text, dropped before the next formula is screened.
-    let lower = if capitals { std::borrow::Cow::Owned(text.to_ascii_lowercase()) } else { std::borrow::Cow::Borrowed(text) };
+    let lower = if capitals || !text.is_ascii() { std::borrow::Cow::Owned(gridcraft_core::name_key(text)) } else { std::borrow::Cow::Borrowed(text) };
     names.iter().any(|n| n.len() <= lower.len() && lower.contains(n.as_str()))
 }
 
@@ -749,11 +749,11 @@ mod tests {
     }
 
     #[test]
-    fn the_text_screen_finds_a_name_anywhere_in_the_text_ascii_case_aside() {
+    fn the_text_screen_finds_a_name_anywhere_in_the_text_case_aside() {
         // Texts that nearly match everywhere: a run of `a` and names of `a` ending in another
         // letter. A name is found where it stands anywhere in the text, inside a longer word
-        // included, in either ASCII case; not where only its start matches, nor where it is
-        // longer than the text. Letters outside ASCII keep their case.
+        // included, in either case; not where only its start matches, nor where it is
+        // longer than the text.
         let run = "a".repeat(600);
         let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<HashSet<String>>();
         let cases: Vec<(String, HashSet<String>, bool)> = vec![
@@ -764,7 +764,7 @@ mod tests {
             (format!("=SUM({run}c)"), names(&["aaab", "aaad"]), false),
             (run.clone(), names(&[&"a".repeat(600)]), true),
             (run.clone(), names(&[&"a".repeat(601)]), false),
-            ("=Édge+1".to_string(), names(&["édge"]), false),
+            ("=Édge+1".to_string(), names(&["édge"]), true),
             ("=édge+1".to_string(), names(&["édge"]), true),
             (String::new(), names(&[""]), true),
             ("=1".to_string(), names(&[""]), true),

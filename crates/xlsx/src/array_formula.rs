@@ -346,8 +346,8 @@ impl NameIndex {
     fn build(wb: &Workbook) -> Self {
         let mut index = NameIndex::default();
         for (i, n) in wb.names.iter().enumerate() {
-            // `Workbook::name` compares with `eq_ignore_ascii_case`, which this folding matches.
-            let key = n.name.to_ascii_lowercase();
+            // `Workbook::name` compares with `same_name`, which this folding matches.
+            let key = gridcraft_core::name_key(&n.name);
             match n.scope {
                 Some(scope) => {
                     index.sheet.entry(key).or_default().entry(scope).or_insert(i);
@@ -361,14 +361,14 @@ impl NameIndex {
     }
 
     fn get<'w>(&self, wb: &'w Workbook, name: &str, sheet: usize) -> Option<&'w DefinedName> {
-        let key = name.to_ascii_lowercase();
+        let key = gridcraft_core::name_key(name);
         let i = self.sheet.get(&key).and_then(|scopes| scopes.get(&sheet)).or_else(|| self.book.get(&key))?;
         wb.names.get(*i)
     }
 
     /// The workbook-wide name `name`, whatever the sheets define.
     fn workbook<'w>(&self, wb: &'w Workbook, name: &str) -> Option<&'w DefinedName> {
-        wb.names.get(*self.book.get(&name.to_ascii_lowercase())?)
+        wb.names.get(*self.book.get(&gridcraft_core::name_key(name))?)
     }
 }
 

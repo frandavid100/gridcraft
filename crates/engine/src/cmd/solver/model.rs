@@ -469,7 +469,7 @@ pub(super) fn save_model(wb: &mut Workbook, m: &Model) {
 /// are read alone, so the two never mix. A sheet-level `solver_opt` of `""` (written by Reset
 /// All over a workbook-level model) means the sheet has no model.
 pub fn saved_model(wb: &Workbook, sheet: usize) -> Option<Json> {
-    let named = |n: &str, scope: Option<usize>| wb.names.iter().find(|d| d.name.eq_ignore_ascii_case(n) && d.scope == scope);
+    let named = |n: &str, scope: Option<usize>| wb.names.iter().find(|d| gridcraft_core::same_name(&d.name, n) && d.scope == scope);
     let scope = if named("solver_opt", Some(sheet)).is_some() { Some(sheet) } else { None };
     let get = |n: &str| named(n, scope).map(|d| d.formula.trim().trim_start_matches('=').to_string());
     let local = |t: String| local_refs(&t);

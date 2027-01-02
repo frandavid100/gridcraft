@@ -644,7 +644,7 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
     let mut names = String::new();
     let mut seen = std::collections::HashSet::new();
     for n in &wb.names {
-        if n.name.is_empty() || !seen.insert((n.name.to_lowercase(), n.scope)) {
+        if n.name.is_empty() || !seen.insert((gridcraft_core::name_key(&n.name), n.scope)) {
             continue;
         }
         if let Some(sc) = n.scope

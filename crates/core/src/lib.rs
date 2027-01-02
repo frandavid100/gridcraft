@@ -7,6 +7,7 @@ pub mod addr;
 pub mod arith;
 pub mod color;
 pub mod date;
+pub mod names;
 pub mod parse;
 pub mod region;
 pub mod value;
@@ -16,5 +17,6 @@ pub use addr::{
     sheet_needs_quotes, split_areas, split_sheet, unquote_sheet,
 };
 pub use date::DateSystem;
+pub use names::{name_key, same_name};
 pub use region::Region;
 pub use value::{Array, CellError, MAX_TEXT_CHARS, Value, cap_text, cap_value, compare, compare_numbers, compare_text, number_to_text, sort_compare};

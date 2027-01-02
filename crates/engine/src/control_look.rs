@@ -228,7 +228,7 @@ fn parts(wb: &Workbook, si: usize, c: &KeptControl, link: Option<&str>, at: Anch
 /// `count` entries of a list, without the first `skip`.
 fn entries(wb: &Workbook, si: usize, c: &KeptControl, skip: u32, count: usize) -> Vec<String> {
     let Some(text) = c.items.as_deref() else { return vec![] };
-    let named = wb.names.iter().find(|n| n.name.eq_ignore_ascii_case(text)).map(|n| n.formula.clone());
+    let named = wb.names.iter().find(|n| gridcraft_core::same_name(&n.name, text)).map(|n| n.formula.clone());
     let text = named.as_deref().unwrap_or(text).trim().trim_start_matches('=');
     let (sheet, body) = split_sheet(text);
     let at = sheet.map_or(Some(si), |name| wb.sheet_index(&name));
