@@ -19,7 +19,7 @@ mod go_to;
 mod paste_special;
 mod selection;
 
-use cell::{cell_set, range_fill, range_set_values};
+use cell::{cell_set, cells_set, range_fill, range_set_values};
 pub(crate) use cell::{check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula};
 #[cfg(test)]
 pub(crate) use clipboard::parse_tsv;
@@ -48,6 +48,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool, inPlace?: bool (the text was edited, not replaced: its parts keep their fonts)}",
             has_doc,
             cell_set
+        ),
+        cmd!(
+            "cells.set",
+            "Enter Cells",
+            [],
+            None,
+            "{cells: [[\"B2\", \"text, number or =formula\"], ...], sheet?, inPlace?: bool}: types into each cell, wherever they are, as one edit → {refused: [[cell, why]]} (the cells left as they were: locked, or a formula with an error)",
+            has_doc,
+            cells_set
         ),
         cmd!(
             "range.setValues",

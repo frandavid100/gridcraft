@@ -214,28 +214,74 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let mut cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
-        let sh = cx.sheet_mut(sheet)?;
-        // Text entered as it was, or edited in place, keeps the fonts of its parts.
-        if let Some(c) = &mut cell
-            && let Value::Text(text) = &c.value
-            && let Some(rich) = sh.cell(at).and_then(Cell::rich_text)
-            && (in_place || *text == rich.text)
-        {
-            c.rich = rich.edited(text).map(std::sync::Arc::new);
-        }
-        match cell {
-            Some(c) => sh.set_cell(at, c),
-            None => {
-                sh.remove_cell(at);
-            }
-        }
-        crate::cmd::data::grow_autofilter(sh, at);
-        cx.touch(sheet, at);
+        put_input(cx, sheet, at, &input, in_place)?;
         Ok(Json::Null)
     })?;
     let v = s.doc()?.wb.sheet(sheet).map(|sh| sh.value(at)).unwrap_or_default();
     Ok(json!({"cell": at.a1(), "value": v.display()}))
+}
+
+/// Types `input` into one cell.
+fn put_input(cx: &mut crate::cmd::Ctx, sheet: usize, at: CellRef, input: &str, in_place: bool) -> Result<()> {
+    let mut cell = input_to_cell(input, sheet, at, &mut cx.wb)?;
+    let sh = cx.sheet_mut(sheet)?;
+    // Text entered as it was, or edited in place, keeps the fonts of its parts.
+    if let Some(c) = &mut cell
+        && let Value::Text(text) = &c.value
+        && let Some(rich) = sh.cell(at).and_then(Cell::rich_text)
+        && (in_place || *text == rich.text)
+    {
+        c.rich = rich.edited(text).map(std::sync::Arc::new);
+    }
+    match cell {
+        Some(c) => sh.set_cell(at, c),
+        None => {
+            sh.remove_cell(at);
+        }
+    }
+    crate::cmd::data::grow_autofilter(sh, at);
+    cx.touch(sheet, at);
+    Ok(())
+}
+
+/// Types into many cells as one edit, calculated once: `cells` is a list of `[cell, input]`. A cell
+/// that refuses its input stays as it was and is reported; the others are written.
+pub(super) fn cells_set(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = target_sheet(s, p)?;
+    let in_place = bool_param(p, "inPlace").unwrap_or(false);
+    let list = p.get("cells").and_then(Json::as_array).ok_or_else(|| bad("cells.set", "missing `cells` (array of [cell, input])"))?;
+    let mut cells = Vec::with_capacity(list.len());
+    for one in list {
+        let at = one.get(0).and_then(Json::as_str).and_then(CellRef::parse).ok_or_else(|| bad("cells.set", format!("not a cell: {one}")))?;
+        let input = one.get(1).map(json_to_input).ok_or_else(|| bad("cells.set", format!("missing the input of {}", at.a1())))?;
+        cells.push((at, input));
+    }
+    let d = s.doc()?;
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let locked = |at: CellRef| {
+        let locked = sh.is_protected() && d.wb.styles.get(sh.style_id(at)).protection.locked;
+        if locked { locked_cell_error(sh, at, &d.unlocked_ranges) } else { None }
+    };
+    let mut refused: Vec<Json> = Vec::new();
+    let mut allowed = Vec::with_capacity(cells.len());
+    for (at, input) in cells {
+        match locked(at) {
+            Some(why) => refused.push(json!([at.a1(), why])),
+            None => allowed.push((at, input)),
+        }
+    }
+    if !allowed.is_empty() {
+        edit(s, |cx| {
+            cx.entry = true;
+            for (at, input) in &allowed {
+                if let Err(e) = put_input(cx, sheet, *at, input, in_place) {
+                    refused.push(json!([at.a1(), e.to_string()]));
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(json!({"refused": refused}))
 }
 
 pub(crate) fn json_to_input(v: &Json) -> String {
@@ -445,5 +491,77 @@ mod percent_tests {
             let at = gridcraft_core::CellRef::new(0, 0);
             assert_eq!(s.doc().unwrap().wb.sheets[0].value(at), gridcraft_core::Value::Number(value), "{format}");
         }
+    }
+}
+
+#[cfg(test)]
+mod many_cells_tests {
+    use crate::Session;
+    use serde_json::{Value as Json, json};
+
+    fn book() -> Session {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "Amount"], ["a", 1], ["b", 2], ["c", 3]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "D2", "format": "@"})).unwrap();
+        s
+    }
+
+    fn cells() -> Vec<(&'static str, Json)> {
+        vec![
+            ("B3", json!("20")),
+            ("C2", json!("=SUM(B2:B4)")),
+            ("C9", json!("=C2*2")),
+            ("D2", json!("007")),
+            ("D3", json!("1/2/2024")),
+            ("D4", json!("'007")),
+            ("A4", json!("")),
+            ("E1", json!(12.5)),
+            ("E2", json!(true)),
+            ("E3", json!("15%")),
+        ]
+    }
+
+    /// Together or one by one, the cells end the same, calculated, and one undo takes them back.
+    #[test]
+    fn many_cells_end_as_typed_one_by_one() {
+        let (mut one, mut all) = (book(), book());
+        let before = all.doc().unwrap().wb.clone();
+        for (cell, input) in cells() {
+            one.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        let out = all.execute("cells.set", json!({"cells": cells()})).unwrap();
+        assert_eq!(out, json!({"refused": []}));
+        let list = |s: &Session| {
+            let wb = &s.doc().unwrap().wb;
+            wb.sheets[0]
+                .cells
+                .iter()
+                .map(|(at, c)| (at, c.value.clone(), c.formula.as_ref().map(|f| f.text.clone()), wb.styles.get(c.style).clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(list(&all), list(&one));
+        assert_eq!(all.doc().unwrap().wb.sheets[0].value(gridcraft_core::CellRef::parse("C9").unwrap()), gridcraft_core::Value::Number(48.0));
+        all.execute("edit.undo", json!({})).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &all.doc().unwrap().wb) || before.sheets[0].cells.iter().eq(all.doc().unwrap().wb.sheets[0].cells.iter())
+        );
+    }
+
+    /// A cell that refuses its input is named and the rest are written.
+    #[test]
+    fn a_refused_cell_does_not_stop_the_others() {
+        let mut s = book();
+        s.execute("home.formatCells", json!({"range": "B2", "style": {"protection": {"locked": false}}})).unwrap();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        let out = s.execute("cells.set", json!({"cells": [["B3", "9"], ["B2", "7"]]})).unwrap();
+        assert_eq!(out["refused"][0][0], "B3");
+        assert_eq!(out["refused"].as_array().unwrap().len(), 1);
+        s.execute("review.unprotectSheet", json!({})).unwrap();
+        let out = s.execute("cells.set", json!({"cells": [["B3", "=SUM(("], ["B4", "8"]]})).unwrap();
+        assert_eq!(out["refused"][0][0], "B3");
+        let sh = &s.doc().unwrap().wb.sheets[0];
+        let value = |a: &str| sh.value(gridcraft_core::CellRef::parse(a).unwrap());
+        assert_eq!([value("B2"), value("B3"), value("B4")], [7.0, 2.0, 8.0].map(gridcraft_core::Value::Number));
     }
 }
