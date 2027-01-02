@@ -791,3 +791,18 @@ fn a_text_or_an_error_among_a_workbooks_numbers_does_not_make_texts_of_them() {
         .collect();
     assert_eq!(typed, [("Error".to_string(), ColType::Number), ("Written".to_string(), ColType::Number)]);
 }
+
+/// A sandbox gives the workbook and the folder it is in by different paths.
+#[test]
+fn a_workbook_is_the_same_file_by_another_path() {
+    let (one, two) = (Dir::new(), Dir::new());
+    let (a, other) = (one.write("own.xlsx", "data"), one.write("other.xlsx", "data"));
+    let b = two.path("own.xlsx");
+    std::fs::hard_link(&a, &b).unwrap();
+    let path = std::path::Path::new;
+    assert!(sources::same_file(path(&a), path(&b)) && sources::same_file(path(&a), path(&a)));
+    assert!(!sources::same_file(path(&a), path(&other)) && !sources::same_file(path(&a), path(&two.path("gone.xlsx"))));
+    std::fs::remove_file(&b).unwrap();
+    two.write("own.xlsx", "more data");
+    assert!(!sources::same_file(path(&a), path(&b)));
+}

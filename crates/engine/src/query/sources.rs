@@ -82,6 +82,13 @@ fn in_date_system(mut t: QTable, wb: &gridcraft_model::Workbook, to: &gridcraft_
     t
 }
 
+/// Whether two paths are of the same file. In a sandbox the workbook and the folder it is in can be
+/// reached by paths that have only the file's name in common.
+pub fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let seen = |p: &std::path::Path| std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    a == b || (a.file_name() == b.file_name() && seen(a).is_some_and(|x| Some(x) == seen(b)))
+}
+
 /// From Folder: the matching files one under the other. One that can't be read fails the query,
 /// naming it: a total without that file would look right and be wrong.
 fn folder(cx: &EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
@@ -100,7 +107,7 @@ fn folder(cx: &EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
         let file = file.path;
         let file_path = std::path::Path::new(&file);
         // The workbook the query is in may be saved in the same folder: it isn't its own data.
-        if cx.wb.source_path.as_deref() == Some(file_path) {
+        if cx.wb.source_path.as_deref().is_some_and(|own| same_file(own, file_path)) {
             continue;
         }
         any = true;
