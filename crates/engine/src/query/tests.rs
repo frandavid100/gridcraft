@@ -2,9 +2,10 @@
 //! step, loading, and what a refresh keeps.
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::query::{QuerySource, StepOp};
+use gridcraft_model::query::{ColType, QuerySource, StepOp};
 use serde_json::{Value as Json, json};
 
+use super::{QTable, sources};
 use crate::Session;
 
 /// A folder for one test, removed when it ends.
@@ -622,6 +623,7 @@ fn what_points_at_a_column_follows_it_when_a_refresh_moves_it() {
     // `new` comes in before the user's column.
     run(&mut s, "query.edit", with_data("a,b,new\n1,2,7\n3,4,8"));
     assert_eq!(headers(&s), ["a", "b", "new", "mine"]);
+    assert!(s.doc().unwrap().wb.sheets[0].cols.get(&2).is_some_and(|c| c.size.is_some()), "a column that comes later is fitted too");
     assert_eq!((cell(&s, "Sheet1", "D3"), cell(&s, "Sheet1", "H1")), (Value::number(40.0), Value::number(60.0)));
     let covered = |s: &Session, a1: &str| {
         let sh = &s.doc().unwrap().wb.sheets[0];
@@ -633,6 +635,56 @@ fn what_points_at_a_column_follows_it_when_a_refresh_moves_it() {
     assert_eq!(headers(&s), ["b", "new", "mine"]);
     assert_eq!((cell(&s, "Sheet1", "C3"), cell(&s, "Sheet1", "H1")), (Value::number(40.0), Value::number(60.0)));
     assert_eq!(cell(&s, "Sheet1", "H2"), Value::Error(gridcraft_core::CellError::Ref));
+}
+
+#[test]
+fn ranges_over_a_tables_columns_follow_them() {
+    let formula = |s: &Session, a1: &str| {
+        let sh = &s.doc().unwrap().wb.sheets[0];
+        sh.cell(CellRef::parse(a1).unwrap()).unwrap().formula.as_ref().unwrap().text.to_string()
+    };
+    let was = ["SUM(B2:C3)", "SUM(C2:C50)", "SUM(C:C)", "SUM(A:C)", "SUM(D2:D3)", "SUM(K2:K3)", "SUM(A2:K3)", "SUM(A2:A3)", "XFD2"];
+    let begin = || {
+        let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
+        for (r, f) in was.iter().enumerate() {
+            set(&mut s, &format!("M{}", r + 1), &format!("={f}"));
+        }
+        s
+    };
+    let all = |s: &Session| (1..=was.len()).map(|r| formula(s, &format!("M{r}"))).collect::<Vec<_>>();
+    let mut s = begin();
+    run(&mut s, "query.edit", with_data("a,b,new,more\n1,2,7,9\n3,4,8,9"));
+    let wider = ["SUM(B2:E3)", "SUM(E2:E50)", "SUM(E:E)", "SUM(A:E)", "SUM(D2:D3)", "SUM(K2:K3)", "SUM(A2:K3)", "SUM(A2:A3)", "XFD2"];
+    assert_eq!(all(&s), wider);
+    // And back when the query loses them, but for what came to point at one of them.
+    run(&mut s, "query.edit", with_data("a,b\n1,2\n3,4"));
+    let back: Vec<&str> = was.iter().map(|f| if *f == "SUM(D2:D3)" { "SUM(#REF!)" } else { f }).collect();
+    assert_eq!(all(&s), back);
+    // One goes and two come.
+    run(&mut s, "query.edit", with_data("b,x,y\n2,7,9\n4,8,9"));
+    let moved = ["SUM(A2:D3)", "SUM(D2:D50)", "SUM(D:D)", "SUM(A:D)"];
+    assert_eq!(all(&s)[..4], moved);
+    assert_eq!(all(&s)[5..], ["SUM(K2:K3)", "SUM(A2:K3)", "SUM(#REF!)", "XFD2"]);
+    // With something else under the table, what goes past its rows stays, as in Excel.
+    let mut s = begin();
+    set(&mut s, "C9", "5");
+    run(&mut s, "query.edit", with_data("a,b,new,more\n1,2,7,9\n3,4,8,9"));
+    assert_eq!(all(&s)[..4], ["SUM(B2:E3)", "SUM(C2:C50)", "SUM(C:C)", "SUM(A:C)"]);
+}
+
+#[test]
+fn formulas_follow_a_header_that_a_refresh_gives_back() {
+    let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
+    set(&mut s, "C2", "=[@b]*10");
+    set(&mut s, "C3", "=[@b]*10");
+    set(&mut s, "H1", "=SUM(Q[b])");
+    // Each under the header the other had.
+    set(&mut s, "A1", "z");
+    set(&mut s, "B1", "a");
+    set(&mut s, "A1", "b");
+    run(&mut s, "query.edit", with_data("a,b\n1,2\n3,4\n5,6"));
+    assert_eq!(headers(&s), ["a", "b", "mine"]);
+    assert_eq!((cell(&s, "Sheet1", "H1"), cell(&s, "Sheet1", "C4")), (Value::number(12.0), Value::number(60.0)));
 }
 
 #[test]
@@ -701,6 +753,41 @@ fn refresh_all_follows_formulas_and_names() {
     dir.write("a.csv", "K\n5\n");
     run(&mut s, "data.refreshAll", json!({}));
     assert_eq!((cell(&s, "ByFormula", "A2"), cell(&s, "ByName", "A2")), (Value::number(10.0), Value::number(5.0)));
+    // A cell the table only comes to hold when it grows.
+    run(&mut s, "sheet.activate", json!({"sheet": 0}));
+    set(&mut s, "F2", "=A3");
+    dir.write("a.csv", "K\n5\n7\n");
+    run(&mut s, "data.refreshAll", json!({}));
+    assert_eq!(cell(&s, "ByFormula", "A2"), Value::number(14.0));
+}
+
+/// A total over a column with a value that couldn't be read says so, whichever the total.
+#[test]
+fn a_total_does_not_leave_an_error_out() {
+    let mut s = session();
+    for op in ["sum", "average", "median", "min", "max"] {
+        let steps = json!([
+            {"op": "promoteHeaders"},
+            {"op": "changeType", "columns": [{"column": "v", "type": "number"}]},
+            {"op": "groupBy", "keys": ["k"], "aggregations": [{"name": "t", "op": op, "column": "v"}]},
+        ]);
+        let p = json!({"source": text("k,v\na,10\na,oops\nb,3"), "steps": steps, "name": op});
+        let made = run(&mut s, "query.create", p);
+        assert_eq!(made["errors"], json!(1), "{op}: {made}");
+        assert_eq!((cell(&s, op, "B2"), cell(&s, op, "B3")), (Value::Empty, Value::number(3.0)), "{op}");
+    }
+}
+
+#[test]
+fn a_columns_id_is_never_anothers() {
+    let mut s = session();
+    run(&mut s, "insert.table", json!({"range": "H1:H2", "name": "Other"}));
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(0).unwrap().tables[0].columns[0].query_field_id = Some(u32::MAX);
+    run(&mut s, "query.create", json!({"source": text("a,b\n1,2"), "name": "Q", "sheet": "Sheet1", "cell": "A1"}));
+    run(&mut s, "query.edit", with_data("b,a\n4,3"));
+    assert_eq!(headers(&s), ["a", "b"]);
+    assert_eq!((cell(&s, "Sheet1", "A2"), cell(&s, "Sheet1", "B2")), (Value::number(3.0), Value::number(4.0)));
 }
 
 #[test]
@@ -890,4 +977,24 @@ fn a_value_that_cant_be_read_is_left_empty_and_a_deleted_column_stays_out() {
     run(&mut s, "home.deleteColumns", json!({"range": "B:B"}));
     let again = run(&mut s, "query.refresh", json!({"name": "q"}));
     assert_eq!((&again["range"], cell(&s, "Sheet1", "B1")), (&json!("A1:B3"), Value::text("C")));
+}
+
+/// What the texts among a workbook's numbers and dates, and its errors, do to the types of a query.
+#[test]
+fn a_text_or_an_error_among_a_workbooks_numbers_does_not_make_texts_of_them() {
+    let source = QuerySource::CurrentWorkbook { name: "T".into() };
+    let mut raw = QTable::with_columns(["Error", "Mixed", "Date", "Written"].map(String::from).to_vec());
+    raw.types[2] = ColType::Date;
+    let error = Value::Error(gridcraft_core::CellError::NA);
+    raw.push_row(vec![Value::number(1.5), Value::number(2.5), Value::number(46056.0), Value::number(1.0)]);
+    raw.push_row(vec![error, Value::text("pending"), Value::text("no date"), Value::text("2")]);
+    let steps = sources::auto_steps(&source, &raw, gridcraft_core::region::lookup("es-ES"), gridcraft_core::DateSystem::D1900);
+    let typed: Vec<(String, ColType)> = steps
+        .iter()
+        .flat_map(|s| match &s.op {
+            StepOp::ChangeType { columns, .. } => columns.iter().map(|c| (c.column.clone(), c.col_type)).collect(),
+            _ => vec![],
+        })
+        .collect();
+    assert_eq!(typed, [("Error".to_string(), ColType::Number), ("Written".to_string(), ColType::Number)]);
 }

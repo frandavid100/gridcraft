@@ -204,17 +204,9 @@ fn layout(old: &[TableColumn], load: &mut QueryLoad, new: &[String], alike: impl
 fn field_ids(wb: &gridcraft_model::Workbook, load: &QueryLoad, headers: &[String]) -> Vec<u32> {
     let in_tables = wb.sheets.iter().flat_map(|s| &s.tables).flat_map(|t| &t.columns).filter_map(|c| c.query_field_id);
     let in_queries = wb.queries.iter().flat_map(|q| q.load.fields.iter().copied());
-    let mut next = in_tables.chain(in_queries).max().unwrap_or(0);
+    let mut free = gridcraft_model::query::free_fields(in_tables.chain(in_queries).collect());
     let known: HashMap<String, u32> = load.columns.iter().map(|n| n.to_lowercase()).zip(load.fields.iter().copied()).collect();
-    headers
-        .iter()
-        .map(|h| {
-            known.get(&h.to_lowercase()).copied().unwrap_or_else(|| {
-                next = next.saturating_add(1);
-                next
-            })
-        })
-        .collect()
+    headers.iter().filter_map(|h| known.get(&h.to_lowercase()).copied().or_else(|| free.next())).collect()
 }
 
 /// Whether column `i` of the table `o` holds what column `j` of `t` does, give or take the rows
@@ -365,7 +357,10 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
         let to: HashMap<usize, u32> = slots.iter().enumerate().filter_map(|(k, (_, from))| Some(((*from)?, col(k)))).collect();
         let moves: Vec<(u32, Option<u32>)> =
             (0..o.columns.len()).map(|i| (col(i), to.get(&i).copied())).filter(|(from, to)| *to != Some(*from)).collect();
-        crate::cmd::sheet::rearrange_columns(cx, si, (o.range.start.row, o.range.end.row), &moves).map_err(|e| e.to_string())?;
+        let fresh = |(_, from): &(Slot, Option<usize>)| from.is_none();
+        let new = (col(slots.iter().position(fresh).unwrap_or(0)), slots.iter().filter(|s| fresh(s)).count() as u32);
+        let rows = (o.range.start.row, o.range.end.row);
+        crate::cmd::sheet::rearrange_columns(cx, si, rows, &moves, new, o.range.end.col).map_err(|e| e.to_string())?;
     }
     let sh = cx.wb.sheet(si).ok_or("The sheet is missing.")?;
     let mut olds: Vec<Option<OldColumn>> = slots.iter().map(|(_, from)| Some(OldColumn::read(sh, &old.as_ref()?.2, (*from)?))).collect();
@@ -417,6 +412,8 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
         .map(|c| c.name.to_lowercase())
         .collect();
     let given: HashSet<String> = headers.iter().map(|h| h.to_lowercase()).collect();
+    // The query's columns get their headers back; formulas that use the ones typed over them follow.
+    let mut renames = Vec::new();
     for (k, (slot, from)) in slots.iter().enumerate() {
         let col = anchor.col.saturating_add(k as u32);
         let was = olds.get_mut(k).and_then(Option::take);
@@ -431,6 +428,9 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
                     n += 1;
                 }
                 let query_field_id = fields.get(*j).copied();
+                if let Some((c, (.., o))) = kept.as_ref().zip(old.as_ref()).filter(|(c, _)| c.name != name) {
+                    renames.push((si, o.name.clone(), range, c.name.clone(), name.clone()));
+                }
                 match kept {
                     Some(c) => TableColumn { name, query_field_id, ..c },
                     None => {
@@ -509,9 +509,15 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
                 connection_id: None,
                 query_table: None,
             });
-            fit_columns(sh, anchor.col, &headers, t);
         }
     }
+    // A column that was in the table keeps the width it had.
+    let new = slots.iter().enumerate().filter_map(|(k, (slot, from))| match (slot, from) {
+        (Slot::Query(j), None) => Some((anchor.col.saturating_add(k as u32), *j)),
+        _ => None,
+    });
+    fit_columns(sh, new, &headers, t);
+    crate::tables::follow_renames(&mut cx.wb, &renames);
     cx.structural = true;
     if let Some(q) = cx.wb.queries.get_mut(qi) {
         q.load.table = Some(name.clone());
@@ -544,11 +550,12 @@ fn follow_rows(sh: &mut Sheet, old: RangeRef, last: u32) {
     }
 }
 
-/// Fits the columns of a table loaded for the first time to their content, except the ones whose
-/// width was set before; a refresh keeps the widths.
-fn fit_columns(sh: &mut Sheet, first: u32, headers: &[String], t: &QTable) {
+/// Fits the columns that come to a table, each with its place in the result, to their content,
+/// except the ones whose width was set before.
+fn fit_columns(sh: &mut Sheet, new: impl Iterator<Item = (u32, usize)>, headers: &[String], t: &QTable) {
     let width = |text: &str| crate::cmd::format::approx_text_width(text, gridcraft_model::DEFAULT_FONT_SIZE, false) + 6.0;
-    for (j, h) in headers.iter().enumerate() {
+    for (col, j) in new {
+        let Some(h) = headers.get(j) else { continue };
         // Room for the filter button.
         let mut w = width(h) + 17.0;
         for v in t.rows.iter().take(200).filter_map(|r| r.get(j)) {
@@ -559,7 +566,7 @@ fn fit_columns(sh: &mut Sheet, first: u32, headers: &[String], t: &QTable) {
             };
             w = w.max(width(&text));
         }
-        let e = sh.cols.entry(first.saturating_add(j as u32)).or_default();
+        let e = sh.cols.entry(col).or_default();
         if e.size.is_none() {
             e.set_size(Some(w.clamp(24.0, 400.0).ceil()));
         }
