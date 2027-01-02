@@ -1059,13 +1059,15 @@ fn several_areas_are_inserted_and_grouped_in_one_step() {
     assert!(s.execute("home.insertRows", json!({"rows": "1:1048570,2:9"})).is_err());
 }
 
-/// Several areas are inserted in one pass where they can be: the sheet is as if each had been
-/// inserted alone, from the last to the first.
+/// Several areas are inserted or deleted in one pass where they can be: the sheet is as if each had been
+/// inserted or deleted alone, from the last to the first.
 #[test]
-fn several_areas_are_inserted_as_one_by_one() {
+fn several_areas_are_inserted_or_deleted_as_one_by_one() {
     for (key, command, areas) in [
         ("rows", "home.insertRows", ["1:1", "3:4", "5:5", "9:9", "9:10", "14:14", "30:31"]),
         ("cols", "home.insertColumns", ["A:A", "C:D", "E:E", "I:I", "I:J", "N:N", "Z:AA"]),
+        ("rows", "home.deleteRows", ["1:1", "3:4", "6:6", "9:9", "11:12", "14:14", "30:31"]),
+        ("cols", "home.deleteColumns", ["A:A", "C:D", "F:F", "I:I", "K:L", "N:N", "Z:AA"]),
     ] {
         let sheet = |object: bool| {
             let mut s = Session::new();
@@ -1081,6 +1083,7 @@ fn several_areas_are_inserted_as_one_by_one() {
                     collapsed: at == 8,
                     ..Default::default()
                 };
+                sh.set_cell(CellRef::new(at, 20 + at), gridcraft_model::Cell::formula(gridcraft_model::Formula::new("SUM(A1:P16)+H$8")));
                 sh.rows.insert(at, info);
                 sh.cols.insert(at, info);
             }

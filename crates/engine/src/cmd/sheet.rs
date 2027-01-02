@@ -302,6 +302,25 @@ fn inserted_lines(sh: &mut Sheet, axis: Axis, areas: &[(u32, u32)]) -> Option<Li
     Some(new.into_iter().filter(|(i, _)| *i < limit).collect())
 }
 
+/// [`inserted_lines`] for deleting: the lines as they are once `areas`, ascending, are gone.
+fn kept_lines(sh: &mut Sheet, axis: Axis, areas: &[(u32, u32)]) -> Option<Lines> {
+    if areas.len() < 2 || sh.object_anchors().next().is_some() {
+        return None;
+    }
+    let old = std::mem::take(if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols });
+    let (mut ahead, mut gone) = (areas.iter().peekable(), 0);
+    let mut new = vec![];
+    for (&k, &info) in old.iter() {
+        while let Some((_, count)) = ahead.next_if(|(at, count)| at.saturating_add(*count) <= k) {
+            gone += count;
+        }
+        if ahead.peek().is_none_or(|(at, _)| k < *at) {
+            new.push((k - gone, info));
+        }
+    }
+    Some(new.into_iter().collect())
+}
+
 fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     if at == 0 {
         if axis == Axis::Rows && sh.hidden_row_height.is_some() {
@@ -533,9 +552,13 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
                     }
                 }
             }
+            let at_once = kept_lines(sh, axis, &ascending);
             // Last area first, so the earlier ones keep their positions.
             for &(at, count) in &areas {
                 shift_sheet_features(sh, axis, at, count, false, false);
+            }
+            if let Some(lines) = at_once {
+                *(if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols }) = lines;
             }
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Delete { axis, at, count }).collect();

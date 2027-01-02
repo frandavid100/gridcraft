@@ -208,6 +208,149 @@ pub fn adjust_if_changed(e: &Expr, host: &str, target: &str, edit: &Edit) -> Opt
     changes(e, host, target, edit).then(|| adjust(e.clone(), host, target, edit))
 }
 
+/// [`adjust`] for many edits applied in order. Rows (or columns) inserted or deleted at many places
+/// from the last to the first, as the commands that take a list do, cost each reference a handful
+/// of steps instead of one for each place.
+pub struct ManyEdits<'a> {
+    edits: &'a [Edit],
+    lines: Option<ManyLines>,
+}
+
+struct ManyLines {
+    axis: Axis,
+    insert: bool,
+    /// The places, ascending, and how many lines go in or out before each.
+    places: Vec<(u32, u32)>,
+    before: Vec<u32>,
+}
+
+impl ManyLines {
+    fn new(edits: &[Edit]) -> Option<ManyLines> {
+        let line = |e: &Edit| match *e {
+            Edit::Insert { axis, at, count } => Some((axis, true, at, count)),
+            Edit::Delete { axis, at, count } => Some((axis, false, at, count)),
+            _ => None,
+        };
+        let (axis, insert, ..) = line(edits.first()?)?;
+        let mut places = Vec::with_capacity(edits.len());
+        let mut before = Vec::with_capacity(edits.len() + 1);
+        let mut total = 0u32;
+        before.push(0);
+        for e in edits.iter().rev() {
+            let (a, i, at, count) = line(e)?;
+            let free = places.last().is_none_or(|&(last, n): &(u32, u32)| if insert { last <= at } else { last.saturating_add(n) <= at });
+            if (a, i) != (axis, insert) || !free {
+                return None;
+            }
+            places.push((at, count));
+            total = total.checked_add(count)?;
+            before.push(total);
+        }
+        Some(ManyLines { axis, insert, places, before })
+    }
+
+    /// The few edits that leave a reference from line `lo` to line `hi` as all of them would.
+    fn near(&self, lo: u32, hi: u32) -> impl Iterator<Item = Edit> + use<> {
+        let (axis, places) = (self.axis, &self.places);
+        // Places up to an index, whole ones for a delete.
+        let (up_to_lo, up_to_hi) = if self.insert {
+            (places.partition_point(|p| p.0 <= lo), places.partition_point(|p| p.0 <= hi))
+        } else {
+            (places.partition_point(|p| p.0.saturating_add(p.1) <= lo), places.partition_point(|p| p.0.saturating_add(p.1) <= hi))
+        };
+        let sum = |a: usize, b: usize| self.before.get(b).zip(self.before.get(a)).map_or(0, |(b, a)| b.saturating_sub(*a));
+        let steps = if self.insert {
+            [
+                None,
+                (up_to_hi > up_to_lo).then(|| Edit::Insert { axis, at: hi, count: sum(up_to_lo, up_to_hi) }),
+                None,
+                Some(Edit::Insert { axis, at: lo, count: sum(0, up_to_lo) }),
+            ]
+        } else {
+            let over = |i: usize, line: u32| places.get(i).filter(|p| p.0 <= line).map(|&(at, count)| Edit::Delete { axis, at, count });
+            let (at_lo, at_hi) = (over(up_to_lo, lo), over(up_to_hi, hi));
+            let first = up_to_lo + usize::from(at_lo.is_some());
+            let between = (up_to_hi > first).then(|| Edit::Delete { axis, at: lo + 1, count: sum(first, up_to_hi) });
+            // One over both ends is done once.
+            let at_hi = at_hi.filter(|_| at_lo.is_none() || up_to_hi != up_to_lo);
+            [at_hi, between, at_lo, Some(Edit::Delete { axis, at: 0, count: sum(0, up_to_lo) })]
+        };
+        // The last, even of no lines, is done always: it puts the ends of a reference in order.
+        steps.into_iter().flatten()
+    }
+}
+
+impl<'a> ManyEdits<'a> {
+    pub fn new(edits: &'a [Edit]) -> ManyEdits<'a> {
+        ManyEdits { edits, lines: if edits.len() > 4 { ManyLines::new(edits) } else { None } }
+    }
+
+    /// Adjusts a formula living on sheet `host` after the edits on sheet `target`.
+    pub fn adjust(&self, e: Expr, host: &str, target: &str) -> Expr {
+        let Some(lines) = &self.lines else { return self.edits.iter().fold(e, |e, edit| adjust(e, host, target, edit)) };
+        e.map(&mut |x| match x {
+            Expr::Ref(r) if on_target(&r, host, target) => {
+                let span = r.range();
+                let (lo, hi) = match lines.axis {
+                    Axis::Rows => (span.start.row, span.end.row),
+                    Axis::Cols => (span.start.col, span.end.col),
+                };
+                match lines.near(lo, hi).try_fold(r, |r, edit| adjust_ref(r, &edit)) {
+                    Some(r) => Expr::Ref(r),
+                    None => Expr::Error(CellError::Ref),
+                }
+            }
+            other => other,
+        })
+    }
+}
+
+#[cfg(test)]
+mod many_tests {
+    use super::*;
+
+    /// Many places at once leave every reference as one place after the other.
+    #[test]
+    fn many_places_adjust_as_one_by_one() {
+        let mut dice = 7u32;
+        let mut throw = |n: u32| {
+            dice = dice.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (dice >> 8) % n
+        };
+        let mut done = 0;
+        for round in 0..400 {
+            let (insert, axis) = (round % 2 == 0, if round % 4 < 2 { Axis::Rows } else { Axis::Cols });
+            let mut edits = Vec::new();
+            let mut at = throw(4);
+            for _ in 0..6 + throw(6) {
+                let count = 1 + throw(4);
+                edits.push(if insert { Edit::Insert { axis, at, count } } else { Edit::Delete { axis, at, count } });
+                at += if insert { throw(5) } else { count + throw(5) };
+            }
+            edits.reverse();
+            let many = ManyEdits::new(&edits);
+            assert!(many.lines.is_some());
+            for _ in 0..60 {
+                let mut cell = || format!("{}{}", gridcraft_core::col_to_letters(throw(45)), 1 + throw(45));
+                let (a, b, c) = (cell(), cell(), cell());
+                let text = match throw(7) {
+                    0 => format!("{a}+$D${}", 1 + throw(45)),
+                    1 => format!("SUM({}:{})", 1 + throw(20), 21 + throw(20)),
+                    2 => "SUM(A:C,XFA:XFD,1048570:1048576)".to_string(),
+                    3 => format!("SUM(Other!{a}:{b})"),
+                    4 => "A1048570+XFC3".to_string(),
+                    _ => format!("SUM({a}:{b})*{c}"),
+                };
+                let expr = crate::parse(&text).unwrap();
+                let each = edits.iter().fold(expr.clone(), |e, edit| adjust(e, "S", "S", edit));
+                assert_eq!(many.adjust(expr, "S", "S"), each, "{text} {edits:?}");
+                done += 1;
+            }
+        }
+        assert_eq!(done, 24_000);
+    }
+}
+
 /// New position of an index after an insert (`None` never) or delete (`None` = deleted).
 fn map_index(v: u32, at: u32, count: u32, insert: bool, max: u32) -> Option<u32> {
     if insert {
