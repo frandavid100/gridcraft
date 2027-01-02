@@ -1075,7 +1075,20 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
 pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
     // (A link over a whole row is one in each cell, and the last ones can go off the sheet.)
     let map_cell = |c: CellRef| map_range(RangeRef::cell(c), e).map(|r| r.start).filter(CellRef::is_valid);
-    sh.merges = sh.merges.iter().filter_map(|m| map_range(*m, e)).filter(|m| !m.is_single()).collect();
+    // A merged area of which only a part moves is no longer one, as in Excel: left where it was, it
+    // could end up over one that moved.
+    let splits = |m: &RangeRef| match *e {
+        Edit::InsertCells { axis: Axis::Rows, range } | Edit::DeleteCells { axis: Axis::Rows, range } => {
+            let moving = RangeRef::new(range.start, CellRef::new(MAX_ROWS - 1, range.end.col));
+            m.intersects(&moving) && (m.start.col < range.start.col || m.end.col > range.end.col)
+        }
+        Edit::InsertCells { axis: Axis::Cols, range } | Edit::DeleteCells { axis: Axis::Cols, range } => {
+            let moving = RangeRef::new(range.start, CellRef::new(range.end.row, MAX_COLS - 1));
+            m.intersects(&moving) && (m.start.row < range.start.row || m.end.row > range.end.row)
+        }
+        _ => false,
+    };
+    sh.merges = sh.merges.iter().filter(|m| !splits(m)).filter_map(|m| map_range(*m, e)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
         let before = std::mem::take(&mut cf.ranges);
         let moves: Vec<(RangeRef, RangeRef)> = before.iter().filter_map(|r| map_range(*r, e).map(|m| (*r, m))).collect();

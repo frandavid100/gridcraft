@@ -559,7 +559,7 @@ pub(crate) fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String
         },
         size: (dxf.is_none() || stated.size || f.size != def.size).then_some(f64::from(f.size)),
         color,
-        name: (dxf.is_none() || stated.name || f.name != def.name).then(|| f.name.clone()),
+        name: (dxf.is_none() || stated.name || f.name != def.name).then(|| crate::xml::cut_units(&f.name, 31).to_string()),
         family: dxf.is_none().then(|| u32::from(f.family.filter(|v| *v <= MAX_FONT_FAMILY).unwrap_or(DEFAULT_FONT_FAMILY))),
         charset: if dxf.is_none() { f.charset.map(u32::from) } else { None },
         scheme,

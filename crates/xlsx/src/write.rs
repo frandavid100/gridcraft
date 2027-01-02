@@ -242,7 +242,7 @@ fn check_sheet_names(wb: &Workbook) -> Result<(), IoError> {
         let name = &sheet.name;
         let bad = if name.is_empty() {
             Some("is blank")
-        } else if name.chars().count() > 31 {
+        } else if name.encode_utf16().count() > 31 {
             Some("is longer than 31 characters")
         } else if name.chars().any(|c| matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']')) {
             Some("contains one of : \\ / ? * [ ]")
@@ -645,7 +645,7 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
     let mut names = String::new();
     let mut seen = std::collections::HashSet::new();
     for n in &wb.names {
-        if n.name.is_empty() || !seen.insert((n.name.to_ascii_lowercase(), n.scope)) {
+        if n.name.is_empty() || !seen.insert((n.name.to_lowercase(), n.scope)) {
             continue;
         }
         if let Some(sc) = n.scope

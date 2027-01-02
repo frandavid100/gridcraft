@@ -18,7 +18,7 @@ pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> Stri
     }
     let mut out = s.clone();
     let mut k = 2;
-    while !used.insert(out.to_ascii_lowercase()) {
+    while !used.insert(out.to_lowercase()) {
         out = format!("{s}{k}");
         k += 1;
     }
@@ -34,14 +34,19 @@ pub(super) fn table_columns(t: &Table) -> Vec<String> {
     let mut next: HashMap<String, u32> = HashMap::new();
     (0..w)
         .map(|i| {
-            let base = t.columns.get(i).map(|c| c.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Column{}", i + 1));
+            let base = t
+                .columns
+                .get(i)
+                .map(|c| crate::xml::cut_units(&c.name, 255).to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("Column{}", i + 1));
             let lower = base.to_lowercase();
             if used.insert(lower.clone()) {
                 return base;
             }
             let k = next.entry(lower).or_insert(2);
             loop {
-                let name = format!("{base}{k}");
+                let name = format!("{}{k}", crate::xml::cut_units(&base, 245));
                 *k += 1;
                 if used.insert(name.to_lowercase()) {
                     return name;
