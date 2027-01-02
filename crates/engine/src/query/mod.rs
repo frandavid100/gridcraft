@@ -21,8 +21,8 @@ use gridcraft_core::Value;
 use gridcraft_model::Workbook;
 use gridcraft_model::query::{ColType, Query, QuerySource};
 
-/// Most data rows a query table holds (what a worksheet can show under its header).
-pub const MAX_ROWS: usize = 1_048_575;
+/// Most rows a query table holds: a worksheet's, its header still among them when it is read.
+pub const MAX_ROWS: usize = 1_048_576;
 /// Most columns.
 pub const MAX_COLUMNS: usize = 16_384;
 /// Deepest chain of queries referring to queries.
@@ -124,19 +124,22 @@ pub struct EvalCx<'a> {
     /// A definition that takes precedence over the workbook's query of the same name (one being
     /// previewed before it is saved).
     pub draft: Option<&'a Query>,
+    /// The name `draft` is saved under now, when it is being renamed: what reads that query will
+    /// read `draft`.
+    pub draft_was: Option<&'a str>,
     /// Sources already read.
     ahead: &'a [(QuerySource, Arc<QTable>)],
     stack: Vec<String>,
     /// Queries already evaluated, by lower-case name. Without it, a chain of queries that each
     /// read the one before twice would take twice as long per link.
-    done: HashMap<String, Arc<QTable>>,
+    pub done: HashMap<String, Arc<QTable>>,
     /// What the M formulas evaluated so far share.
     work: m::eval::Work,
 }
 
 impl<'a> EvalCx<'a> {
     pub fn new(wb: &'a Workbook, files: Result<(), String>) -> EvalCx<'a> {
-        EvalCx { wb, files, draft: None, ahead: &[], stack: vec![], done: HashMap::new(), work: Default::default() }
+        EvalCx { wb, files, draft: None, draft_was: None, ahead: &[], stack: vec![], done: HashMap::new(), work: Default::default() }
     }
 
     /// With the sources `ahead` holds, which aren't read again.
@@ -148,7 +151,7 @@ impl<'a> EvalCx<'a> {
     /// Evaluates `q` through its first `steps` applied steps (all of them when `None`; 0 is the
     /// Source step alone).
     pub fn evaluate(&mut self, q: &Query, steps: Option<usize>) -> QResult<Arc<QTable>> {
-        let key = q.name.to_lowercase();
+        let key = q.name.to_ascii_lowercase();
         if self.stack.contains(&key) {
             return Err(format!("A cyclic reference was encountered: the query '{}' refers to itself.", q.name));
         }
@@ -186,7 +189,8 @@ impl<'a> EvalCx<'a> {
     }
 
     fn find(&self, is: impl Fn(&str) -> bool) -> Option<&'a Query> {
-        self.draft.into_iter().chain(&self.wb.queries).find(|q| is(&q.name))
+        let draft = self.draft.filter(|q| is(&q.name) || self.draft_was.is_some_and(&is));
+        draft.or_else(|| self.wb.queries.iter().find(|q| is(&q.name)))
     }
 }
 

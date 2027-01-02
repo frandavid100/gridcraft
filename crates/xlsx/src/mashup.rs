@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use gridcraft_model::query::{LoadTo, MAX_QUERIES, Query, QueryLoad, QuerySource, QueryStatus, RefreshOptions};
-use gridcraft_model::{Table, Workbook};
+use gridcraft_model::{Table, TableColumn, Workbook};
 
 use crate::package::{Package, Rel};
 use crate::read::Ctx;
@@ -69,12 +69,14 @@ pub fn read(cx: &mut Ctx<'_>, wb_rels: &[Rel], wb: &mut Workbook) {
             let (si, ti) = wb.table(hint?)?;
             wb.sheet(si)?.tables.get(ti)
         });
+        let loaded = table.map(loaded_columns).unwrap_or_default();
         queries.push(Query {
             description: m.description,
             load: QueryLoad {
                 to: if table.is_some() { LoadTo::Table } else { LoadTo::ConnectionOnly },
                 table: table.map(|t| t.name.clone()),
-                columns: table.map(loaded_columns).unwrap_or_default(),
+                columns: loaded.iter().map(|c| c.name.clone()).collect(),
+                fields: loaded.iter().filter_map(|c| c.query_field_id).collect(),
                 removed: table.map(deleted_columns).unwrap_or_default(),
                 ..QueryLoad::default()
             },
@@ -89,12 +91,20 @@ pub fn read(cx: &mut Ctx<'_>, wb_rels: &[Rel], wb: &mut Workbook) {
     wb.queries.extend(queries.into_iter().take(room));
 }
 
-/// The columns of `t` that its query gives: those tied to a field of its query table, or without
-/// one all but the calculated columns.
-fn loaded_columns(t: &Table) -> Vec<String> {
+/// The columns of `t` that its query gives: those tied to a field of its query table that holds the
+/// query's data, or without one all but the calculated columns.
+fn loaded_columns(t: &Table) -> Vec<&TableColumn> {
+    let added = added_fields(t);
     let tied = t.columns.iter().any(|c| c.query_field_id.is_some());
-    let loaded = t.columns.iter().filter(|c| if tied { c.query_field_id.is_some() } else { c.formula.is_none() });
-    loaded.map(|c| c.name.clone()).collect()
+    let loads = |c: &&TableColumn| if tied { c.query_field_id.is_some_and(|f| !added.contains(&f)) } else { c.formula.is_none() };
+    t.columns.iter().filter(loads).collect()
+}
+
+/// The fields of the query table of `t` that stand for columns the user added.
+fn added_fields(t: &Table) -> Vec<u32> {
+    let root = t.query_table.as_ref().and_then(|x| xml::parse(x.as_bytes()).ok());
+    let fields = root.as_ref().and_then(|r| r.child("queryTableRefresh")).and_then(|r| r.child("queryTableFields"));
+    fields.iter().flat_map(|f| &f.children).filter(|f| !f.flag("dataBound", true)).filter_map(|f| f.attr_u32("id")).collect()
 }
 
 /// The columns of the query that were deleted from `t`, which Excel doesn't bring back.

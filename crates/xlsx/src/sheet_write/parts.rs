@@ -150,7 +150,40 @@ pub(super) fn remap_query_fields(query: &str, t: &Table) -> String {
     let new_id: HashMap<u32, u32> = t.columns.iter().enumerate().filter_map(|(i, c)| Some((c.query_field_id?, u32::try_from(i + 1).ok()?))).collect();
     let Some((_, counts)) = walk_query_fields(query, &new_id, None) else { return query.to_string() };
     let Some((xml, _)) = walk_query_fields(query, &new_id, Some(&counts)) else { return query.to_string() };
-    with_deleted_fields(xml, query, &new_id)
+    with_new_fields(with_deleted_fields(xml, query, &new_id), t)
+}
+
+/// The ids of the fields of a query table part.
+pub(super) fn query_field_ids(query: &str) -> HashSet<u32> {
+    let root = xml::parse(query.as_bytes()).ok();
+    let fields = root.as_ref().and_then(|r| r.child("queryTableRefresh")).and_then(|r| r.child("queryTableFields"));
+    fields.iter().flat_map(|f| &f.children).filter_map(|f| f.attr_u32("id")).collect()
+}
+
+/// `xml` with a field for each column that a refresh here added to `t`. As it is when the part
+/// writes those elements with a prefix.
+fn with_new_fields(xml: String, t: &Table) -> String {
+    let known = query_field_ids(&xml);
+    let new: Vec<(usize, u32, &str)> =
+        t.columns.iter().enumerate().filter_map(|(i, c)| Some((i + 1, c.query_field_id.filter(|f| !known.contains(f))?, c.name.as_str()))).collect();
+    let Some(last) = new.iter().map(|(_, f, _)| *f).max() else { return xml };
+    let Some((head, tail)) = xml.split_once("</queryTableFields>") else { return xml };
+    let Some((before, fields)) = head.split_once("<queryTableFields") else { return xml };
+    let Some((_, fields)) = fields.split_once('>') else { return xml };
+    // The id the next field takes comes after all of them.
+    let before = match before.split_once(" nextId=\"").and_then(|(a, rest)| Some((a, rest.split_once('"')?))) {
+        Some((a, (next, b))) => {
+            let next = next.parse::<u32>().unwrap_or(0).max(last.saturating_add(1));
+            format!("{a} nextId=\"{next}\"{b}")
+        }
+        None => before.to_string(),
+    };
+    let added: String = new
+        .iter()
+        .map(|(column, id, name)| format!(r#"<queryTableField id="{id}" name="{}" tableColumnId="{column}"/>"#, xml::esc_attr(name)))
+        .collect();
+    let count = known.len() + new.len();
+    format!("{before}<queryTableFields count=\"{count}\">{fields}{added}</queryTableFields>{tail}")
 }
 
 /// `xml`, which [`walk_query_fields`] made from `query`, with the names of the fields it dropped in
@@ -319,7 +352,16 @@ pub(super) fn table_filter(sheet: &Sheet, t: &Table) -> Vec<(u32, FilterCriterio
     criteria
 }
 
-pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter: &[(u32, FilterCriterion)], out: &mut Out) -> String {
+/// The table's part; `fields` are the ids in its query table part.
+pub(super) fn table_xml(
+    t: &Table,
+    cols: &[String],
+    name: &str,
+    id: u32,
+    filter: &[(u32, FilterCriterion)],
+    fields: &HashSet<u32>,
+    out: &mut Out,
+) -> String {
     let mut s =
         format!("{XML_DECL}<table xmlns=\"{NS_MAIN}\" id=\"{id}\" name=\"{0}\" displayName=\"{0}\" ref=\"{1}\"", esc_attr(name), t.range.a1());
     if !t.header_row {
@@ -351,9 +393,7 @@ pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter:
             let _ = write!(s, " uniqueName=\"{}\"", esc_attr(u));
         }
         let _ = write!(s, " name=\"{}\"", esc_attr(&encode_xstring(name)));
-        if t.query_table.is_some()
-            && let Some(f) = col.and_then(|c| c.query_field_id)
-        {
+        if let Some(f) = col.and_then(|c| c.query_field_id).filter(|f| fields.contains(f)) {
             let _ = write!(s, " queryTableFieldId=\"{f}\"");
         }
         let totals = col.map(|c| c.totals).unwrap_or_default();
